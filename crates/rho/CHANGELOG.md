@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.30.0](https://github.com/matthewyjiang/rho/compare/rho-coding-agent-v3.29.0...rho-coding-agent-v3.30.0) (2026-12-22)
+
+
+### Features
+
+* **acp:** remind an agent of its instructions after it compacts ([#2634](https://github.com/matthewyjiang/rho/issues/2634)) ([1a842d2](https://github.com/matthewyjiang/rho/commit/1a842d24d4c86bb14ac22d57700b5570d7dbf29a))
+* **sessions:** run rho's agents, such as lead, on Claude Code ([#2631](https://github.com/matthewyjiang/rho/issues/2631)) ([1ae95bd](https://github.com/matthewyjiang/rho/commit/1ae95bd5a7824a956c10f7a2c399894142a2027b))
+
+
+### Bug Fixes
+
+* **daemon:** keep guest links and agents' tools when out of open files ([#2653](https://github.com/matthewyjiang/rho/issues/2653)) ([24d18fa](https://github.com/matthewyjiang/rho/commit/24d18fa683a329bee66a92960cc2b18d4a81c13e))
+* **daemon:** keep request handlers off the dispatcher's stack ([#2644](https://github.com/matthewyjiang/rho/issues/2644)) ([ad29551](https://github.com/matthewyjiang/rho/commit/ad29551d51cfb1e546168fff41d5ecaf275a4347))
+* **daemon:** stop a read early when an adapter's forge is unreachable ([#2655](https://github.com/matthewyjiang/rho/issues/2655)) ([290130e](https://github.com/matthewyjiang/rho/commit/290130e3bc13df877ccd8c502e3bef5fab768012))
+* **mesh:** keep pair --all waiting for a machine whose bridge is starting ([#2654](https://github.com/matthewyjiang/rho/issues/2654)) ([c47a636](https://github.com/matthewyjiang/rho/commit/c47a6365a154b922acc3ed6fbaf681a419c193b9))
+* **tui:** show the cache-warming counter in the status line ([#2662](https://github.com/matthewyjiang/rho/issues/2662)) ([5077103](https://github.com/matthewyjiang/rho/commit/5077103248a7dfa8277fe738318542b1b1101354))
+
 ## [3.29.0](https://github.com/matthewyjiang/rho/compare/rho-coding-agent-v3.28.0...rho-coding-agent-v3.29.0) (2026-12-22)
 
 

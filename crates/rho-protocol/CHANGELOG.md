@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.30.0](https://github.com/matthewyjiang/rho/compare/rho-protocol-v1.29.0...rho-protocol-v1.30.0) (2026-12-22)
+
+
+### Features
+
+* **sessions:** run rho's agents, such as lead, on Claude Code ([#2631](https://github.com/matthewyjiang/rho/issues/2631)) ([1ae95bd](https://github.com/matthewyjiang/rho/commit/1ae95bd5a7824a956c10f7a2c399894142a2027b))
+
+
+### Bug Fixes
+
+* **daemon:** keep request handlers off the dispatcher's stack ([#2644](https://github.com/matthewyjiang/rho/issues/2644)) ([ad29551](https://github.com/matthewyjiang/rho/commit/ad29551d51cfb1e546168fff41d5ecaf275a4347))
+
 ## [1.29.0](https://github.com/matthewyjiang/rho/compare/rho-protocol-v1.28.0...rho-protocol-v1.29.0) (2026-12-22)
 
 
