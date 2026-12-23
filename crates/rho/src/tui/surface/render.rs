@@ -12,7 +12,7 @@ use super::{
     Editing, Keyboard, SurfaceView,
 };
 use crate::tui::{
-    markdown::{render_markdown, CodeFenceState},
+    markdown::{push_wrapped_markdown_without_copy_button, CodeFenceState, StreamLineStart},
     render::{clip_line, display_width, push_wrapped_text, spans_display_width, LineFill},
     theme::Theme,
 };
@@ -246,7 +246,15 @@ impl Painter<'_> {
     }
 
     fn text(&self, text: &str, role: TextRole, width: usize) -> Vec<Line<'static>> {
-        let mut lines = render_markdown(text, width, &mut CodeFenceState::default()).lines;
+        // A surface's rows register no code blocks, so a COPY there would do nothing.
+        let mut lines = Vec::new();
+        push_wrapped_markdown_without_copy_button(
+            &mut lines,
+            text,
+            width,
+            &mut CodeFenceState::default(),
+            StreamLineStart::Fresh,
+        );
         let style = match role {
             TextRole::Heading => Theme::input_prompt(),
             TextRole::Body => return lines,
@@ -521,8 +529,10 @@ impl Painter<'_> {
         }
     }
 
-    /// Children side by side at their natural widths when they fit, in
-    /// equal columns when those are wide enough, and stacked otherwise.
+    /// Children side by side at their natural widths when they fit, and
+    /// otherwise with each child no wider than an equal share at its own
+    /// width and the others in equal columns of what is left, when those
+    /// are wide enough. Stacked when they are not.
     fn row(&self, children: &[Node], width: usize) -> Vec<Line<'static>> {
         let stacked: Vec<Vec<Line<'static>>> = children
             .iter()
@@ -533,14 +543,21 @@ impl Painter<'_> {
         if natural.iter().sum::<usize>() + gaps <= width {
             return side_by_side(natural.into_iter().zip(stacked).collect());
         }
-        let column = width.saturating_sub(gaps) / children.len().max(1);
-        if column < MIN_COLUMN {
+        let Some(column) = shared_column(&natural, width.saturating_sub(gaps)) else {
             return stacked.into_iter().flatten().collect();
-        }
+        };
         side_by_side(
             children
                 .iter()
-                .map(|child| (column, self.block(child, column)))
+                .zip(natural)
+                .zip(stacked)
+                .map(|((child, natural), lines)| {
+                    if natural <= column {
+                        (natural, lines)
+                    } else {
+                        (column, self.block(child, column))
+                    }
+                })
                 .collect(),
         )
     }
@@ -596,6 +613,30 @@ fn sits_tight(above: &Node, below: &Node) -> bool {
         || matches!(below, Node::Divider)
         || (prose(above) && prose(below))
         || (checkbox(above) && checkbox(below))
+}
+
+/// The width of each column a row gives a child wider than it, when the
+/// children no wider than an equal share keep their own widths, or `None`
+/// when that is under [`MIN_COLUMN`]. A child no wider than the column
+/// keeps its natural width.
+fn shared_column(natural: &[usize], available: usize) -> Option<usize> {
+    let mut kept = 0;
+    let mut sharing = natural.len();
+    let mut column = available / sharing.max(1);
+    loop {
+        let narrow: Vec<usize> = natural
+            .iter()
+            .copied()
+            .filter(|width| *width <= column)
+            .collect();
+        let (now_kept, now_sharing) = (narrow.iter().sum(), natural.len() - narrow.len());
+        if now_sharing == 0 || now_sharing == sharing {
+            break;
+        }
+        (kept, sharing) = (now_kept, now_sharing);
+        column = available.saturating_sub(kept) / sharing;
+    }
+    (column >= MIN_COLUMN).then_some(column)
 }
 
 /// The width a frame `width` columns wide leaves its content.
