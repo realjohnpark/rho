@@ -3,12 +3,13 @@
 //! One cached connection per session root, opened through the shared
 //! owner-only SQLite lifecycle (WAL, synchronous=NORMAL, busy timeout).
 
+use crate::bench_timing::Mutex;
 use std::{
     collections::HashMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, MutexGuard, OnceLock},
 };
 
 use rusqlite::Connection;

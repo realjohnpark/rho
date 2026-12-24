@@ -620,6 +620,7 @@ fn indexed(root: &Path, id: &str) -> anyhow::Result<Option<ResolvedSession>> {
 /// Reads only the first line, so callers can recover a workspace's cwd from
 /// its one-way hashed directory name without parsing whole transcripts.
 pub(super) fn read_session_cwd(path: &Path) -> anyhow::Result<PathBuf> {
+    let _timed = crate::bench_timing::header_read();
     let file = fs::File::open(path)?;
     let line = BufReader::new(file)
         .lines()
@@ -833,6 +834,7 @@ pub(super) fn summarize_session_file(
     path: &Path,
     fallback_cwd: &Path,
 ) -> anyhow::Result<SessionIndexRecord> {
+    let _timed = crate::bench_timing::parse(path);
     match summarize_session_file_with_tree(path, fallback_cwd) {
         Ok((record, _)) => Ok(record),
         Err(error) if error.is::<PreTreeSession>() => {

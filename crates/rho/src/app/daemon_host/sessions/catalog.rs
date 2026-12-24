@@ -83,22 +83,28 @@ impl Sessions {
         &self,
         params: SessionListParams,
     ) -> Result<SessionListDetailedResponse, RpcError> {
+        let asked = std::time::Instant::now();
         let SessionListParams { cwd, cursor, limit } = params;
+        let one_workspace = cwd.is_some();
         let limit = page_size(limit)?;
         // The first page carries the remote children, which never page.
         let (remote, remote_by_holder) = match (&cursor, self.remote_children.get()) {
             (None, Some(children)) => children.listed(cwd.as_deref()),
             _ => (Vec::new(), Vec::new()),
         };
-        let page = store_blocking("list the sessions", move || {
-            Ok(catalog::list(cwd.as_deref(), cursor.as_deref(), limit))
+        let queued = std::time::Instant::now();
+        let (page, timing) = store_blocking("list the sessions", move || {
+            Ok(crate::bench_timing::store(queued, || {
+                catalog::list(cwd.as_deref(), cursor.as_deref(), limit)
+            }))
         })
-        .await?
-        .map_err(catalog_failed("list the sessions"))?;
+        .await?;
+        let page = page.map_err(catalog_failed("list the sessions"))?;
         let seen = self
             .jobs
             .listing_of(page.sessions.iter().map(|summary| summary.id.as_str()));
-        Ok(SessionListDetailedResponse::new(
+        let listed = page.sessions.len();
+        let response = SessionListDetailedResponse::new(
             page.sessions
                 .into_iter()
                 .zip(seen)
@@ -107,7 +113,9 @@ impl Sessions {
             page.next_cursor,
         )
         .with_remote(remote)
-        .with_remote_by_holder(remote_by_holder))
+        .with_remote_by_holder(remote_by_holder);
+        crate::bench_timing::answered(asked, timing, one_workspace, listed);
+        Ok(response)
     }
 
     /// Lists `children`, the sessions this daemon's sessions started on

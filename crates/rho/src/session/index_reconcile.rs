@@ -321,6 +321,7 @@ fn apply_reconciliation_transaction(
     records: &[(IndexKey, SessionIndexRecord)],
     stale_keys: &[IndexKey],
 ) -> anyhow::Result<()> {
+    let _timed = crate::bench_timing::write_rows();
     for ((workspace_key, _), record) in records {
         upsert_record(&transaction, &record.summary.path, workspace_key, record)?;
     }
