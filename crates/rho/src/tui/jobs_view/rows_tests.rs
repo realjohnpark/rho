@@ -34,6 +34,7 @@ fn job(id: &str, kind: JobKind, state: JobState, workspace: &str) -> JobSummary 
         child: None,
         seen: Default::default(),
         prompted_by: None,
+        routine: None,
     }
 }
 

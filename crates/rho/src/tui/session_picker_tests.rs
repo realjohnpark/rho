@@ -50,6 +50,7 @@ fn session_picker_offers_only_other_sessions_with_messages() {
         origin: None,
         agent: None,
         started_by: None,
+        routine: None,
         runs_on: None,
         mark: None,
     };

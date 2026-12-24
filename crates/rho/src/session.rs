@@ -120,6 +120,9 @@ pub struct SessionSummary {
     /// The session that started this one through session control, by id:
     /// see `SessionProvenance::started_by`.
     pub started_by: Option<String>,
+    /// The routine whose run the session is, as its header records it. A
+    /// row a rho before routines indexed again lacks it.
+    pub(crate) routine: Option<rho_protocol::RoutineTag>,
     /// The runtime that runs the session's turns, where its file names one:
     /// the one the latest handoff on the active branch moved them to, else
     /// the one its header names. `None` leaves it to [`Self::agent`]
@@ -207,6 +210,45 @@ pub(crate) struct SessionProvenance {
     /// never follows it: deleting the session that started this one leaves
     /// this one, still naming it.
     pub(crate) started_by: Option<String>,
+    /// The routine whose run this one is, which listings report as they do
+    /// `started_by`; `started_by` is then `None`.
+    pub(crate) routine: Option<rho_protocol::RoutineTag>,
+}
+
+/// What started a session, when no person did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SessionStarter {
+    /// The turn of this session, through session control
+    /// ([`SessionProvenance::started_by`]).
+    Session(rho_sdk::SessionId),
+    /// This run of a routine ([`SessionProvenance::routine`]).
+    Routine(rho_protocol::RoutineTag),
+}
+
+impl SessionStarter {
+    /// The session that started it, if one did.
+    pub(crate) fn session(self) -> Option<rho_sdk::SessionId> {
+        match self {
+            Self::Session(session) => Some(session),
+            Self::Routine(_) => None,
+        }
+    }
+}
+
+impl SessionProvenance {
+    /// It, of a session `starter` started, or a person when `None`.
+    pub(crate) fn started(self, starter: Option<SessionStarter>) -> Self {
+        let (started_by, routine) = match starter {
+            Some(SessionStarter::Session(session)) => (Some(session.to_string()), None),
+            Some(SessionStarter::Routine(routine)) => (None, Some(routine)),
+            None => (None, None),
+        };
+        Self {
+            started_by,
+            routine,
+            ..self
+        }
+    }
 }
 
 impl From<SessionOrigin> for SessionProvenance {
@@ -216,6 +258,7 @@ impl From<SessionOrigin> for SessionProvenance {
             origin,
             parent: None,
             started_by: None,
+            routine: None,
         }
     }
 }

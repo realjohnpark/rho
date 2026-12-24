@@ -48,6 +48,10 @@ pub(super) fn user_view(text: String, origin: Option<&MessageOrigin>) -> DaemonV
                 None => format!("from session {id}"),
             },
         }),
+        Some(MessageOrigin::Routine { title, .. }) => Some(Sender {
+            name: title.clone(),
+            from: "from a routine".to_owned(),
+        }),
         // A notification, or a notice a newer daemon sends: rho's.
         Some(MessageOrigin::Rho { .. }) => Some(Sender {
             name: "rho".to_owned(),

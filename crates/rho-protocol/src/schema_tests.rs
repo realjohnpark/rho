@@ -393,6 +393,7 @@ fn enums_marked_open_read_unknown_values_as_unknown() {
             "PromptTemplateStatus",
             reads_as(unseen_tag(), PromptTemplateStatus::Unknown),
         ),
+        ("ProjectPart", reads_as(unseen(), ProjectPart::Unknown)),
         ("PromptedBy", reads_as(unseen(), PromptedBy::Unknown)),
         (
             "PullRequestActionKind",
@@ -466,6 +467,18 @@ fn enums_marked_open_read_unknown_values_as_unknown() {
             reads_as(unseen_kind(), RewoundFileResult::Unknown),
         ),
         ("RhoNotice", reads_as(unseen(), RhoNotice::Unknown)),
+        (
+            "RoutineProblemKind",
+            reads_as(unseen(), RoutineProblemKind::Unknown),
+        ),
+        (
+            "RoutineRunState",
+            reads_as(unseen(), RoutineRunState::Unknown),
+        ),
+        (
+            "RoutineTrigger",
+            reads_as(unseen_kind(), RoutineTrigger::Unknown),
+        ),
         (
             "RuntimeModels",
             reads_as(

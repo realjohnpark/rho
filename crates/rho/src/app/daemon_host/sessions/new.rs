@@ -67,7 +67,7 @@ use crate::{
         session_runtime::StartedSessionDefaults,
     },
     permission::PermissionMode,
-    session::{Session as StoredSession, SessionTarget},
+    session::{Session as StoredSession, SessionStarter, SessionTarget},
     session_environment::SessionEnvironment,
 };
 
@@ -200,6 +200,8 @@ pub(in crate::app::daemon_host) enum Opener {
     Client,
     /// A linked machine, naming what on it starts the session.
     LinkedMachine(RemoteStarter),
+    /// This daemon, for this run of a routine, with nobody attached.
+    Routine(wire::RoutineTag),
 }
 
 impl Opener {
@@ -210,7 +212,9 @@ impl Opener {
     /// would.
     fn admission(&self, parented: bool) -> Admission {
         match self {
-            Self::LinkedMachine(_) => Admission::SharedBudget,
+            // Nobody waits at a routine's run, so it takes no more than the
+            // agents people started leave.
+            Self::LinkedMachine(_) | Self::Routine(_) => Admission::SharedBudget,
             // A session started from one no daemon job writes still shares
             // the budget, with no parent to show.
             Self::Client if parented => Admission::SharedBudget,
@@ -309,7 +313,9 @@ impl Sessions {
         let (started_by, started_by_machine) = match &opener {
             Opener::LinkedMachine(RemoteStarter::Session(session)) => (Some(session.clone()), None),
             Opener::LinkedMachine(RemoteStarter::Machine(machine)) => (None, Some(machine.clone())),
-            Opener::LinkedMachine(RemoteStarter::Unnamed) | Opener::Client => (None, None),
+            Opener::LinkedMachine(RemoteStarter::Unnamed) | Opener::Client | Opener::Routine(_) => {
+                (None, None)
+            }
         };
         let SessionNewQuery {
             params:
@@ -331,7 +337,7 @@ impl Sessions {
         let permission_mode = permission_mode.map(parse_permission_mode).transpose()?;
         let asked = match (permission_mode, &opener) {
             (None, _) => AskedMode::Unasked,
-            (Some(mode), Opener::Client) => AskedMode::OpensIn(mode),
+            (Some(mode), Opener::Client | Opener::Routine(_)) => AskedMode::OpensIn(mode),
             (Some(mode), Opener::LinkedMachine(_)) => AskedMode::HeldTo(mode),
         };
         let opens_in = match asked {
@@ -495,7 +501,12 @@ impl Sessions {
                 workspace,
                 agent,
                 runtime: engine,
-                started_by: starter.map(|starter| starter.session),
+                started_by: match &opener {
+                    Opener::Routine(routine) => Some(SessionStarter::Routine(routine.clone())),
+                    Opener::Client | Opener::LinkedMachine(_) => {
+                        starter.map(|starter| SessionStarter::Session(starter.session))
+                    }
+                },
                 model: opens_on,
                 permission_mode: opens_in.or(chosen_mode),
             },
@@ -568,7 +579,8 @@ impl Sessions {
                     match (&opener, with.grant.is_root()) {
                         // A person's own session, which nothing started.
                         (Opener::Client, true) => keep_own_runtime(turns, engine),
-                        (Opener::Client, false) | (Opener::LinkedMachine(_), _) => Ok(()),
+                        (Opener::Client, false)
+                        | (Opener::LinkedMachine(_) | Opener::Routine(_), _) => Ok(()),
                     }
                 })
             }
@@ -585,6 +597,10 @@ impl Sessions {
             parent: parent_job,
             parent_address: started_by,
             started_by_machine,
+            routine: match opener {
+                Opener::Routine(routine) => Some(routine),
+                Opener::Client | Opener::LinkedMachine(_) => None,
+            },
             keeping: match opened.engine.persistence() {
                 crate::session::SessionPersistence::Saved => Keeping::Stored,
                 crate::session::SessionPersistence::Ephemeral => Keeping::MemoryOnly,

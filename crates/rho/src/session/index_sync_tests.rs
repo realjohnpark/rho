@@ -374,6 +374,7 @@ fn started_worker(root: &Path, cwd: &Path) -> crate::session::Session {
         origin: SessionOrigin::Daemon,
         parent: None,
         started_by: Some("lead".into()),
+        routine: None,
     };
     crate::session::Session::create_with_id_in_root(
         root,
@@ -829,6 +830,7 @@ fn test_index_record(id: &str, path: &str, first_user: &str) -> SessionIndexReco
             origin: None,
             agent: None,
             started_by: None,
+            routine: None,
             runs_on: None,
             mark: None,
         },

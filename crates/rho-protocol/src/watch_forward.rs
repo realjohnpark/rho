@@ -3,7 +3,8 @@
 //! changes. A settings namespace read with `rho/config/get` sends
 //! `rho/config/changed`; the models read with `rho/model/list` send
 //! `rho/model/changed`; the jobs listed with `rho/job/list` and `follow`
-//! send `rho/job/changed`.
+//! send `rho/job/changed`; the routines listed with `rho/routine/list` and
+//! `follow` send `rho/routine/changed`.
 //!
 //! The daemon publishes each state whole into a watch. A forwarder compares
 //! each state it sees with the last one it sent and sends what differs, so
@@ -29,7 +30,7 @@ use crate::{
     methods::{
         ConfigChangedNotification, ConfigChangedParams, ConfigGetResponse, ConfigNamespace,
         FinishedJobs, JobChangedNotification, JobChangedParams, JobListResponse,
-        ModelChangedNotification, ModelList,
+        ModelChangedNotification, ModelList, RoutineChangedNotification, RoutineListResponse,
     },
     server_outbox::{Outbox, Outgoing},
 };
@@ -70,12 +71,29 @@ impl JobWatch {
     }
 }
 
+/// Every routine, published whole each time one changes.
+/// [`crate::RoutineService::watch`] returns one; the connection answers with
+/// its current list, and sends each later list that differs as a
+/// `rho/routine/changed` notification when the call follows it.
+pub struct RoutineWatch(watch::Receiver<Arc<RoutineListResponse>>);
+
+impl RoutineWatch {
+    pub fn new(receiver: watch::Receiver<Arc<RoutineListResponse>>) -> Self {
+        Self(receiver)
+    }
+
+    pub(crate) fn current(&self) -> Arc<RoutineListResponse> {
+        Arc::clone(&self.0.borrow())
+    }
+}
+
 /// A state a connection watches; reading it again replaces its forwarder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Watched {
     Config(ConfigNamespace),
     Models,
     Jobs,
+    Routines,
 }
 
 /// A watched state's current forwarder.
@@ -163,6 +181,28 @@ impl Forwarders {
                 })
             },
         );
+    }
+
+    /// Answers a followed `rho/routine/list` with `watch`'s current list
+    /// through `answer`, then forwards each later list that differs,
+    /// replacing the connection's earlier routine forwarder. Once the
+    /// connection has ended, it only answers.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime.
+    pub(crate) fn watch_routines(
+        self: &Arc<Self>,
+        RoutineWatch(receiver): RoutineWatch,
+        outbox: Outbox,
+        answer: impl FnOnce(&RoutineListResponse),
+    ) {
+        self.watch(Watched::Routines, receiver, outbox, answer, |sent, next| {
+            (sent != next).then(|| {
+                notification::<RoutineChangedNotification>(next)
+                    .expect("routine notifications hold only JSON data")
+            })
+        });
     }
 
     /// Answers with `receiver`'s current state, then forwards what

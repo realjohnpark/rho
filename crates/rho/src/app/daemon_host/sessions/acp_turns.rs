@@ -124,11 +124,7 @@ pub(super) fn open(
                 SessionId::new(),
                 workspace,
                 agent,
-                SessionProvenance {
-                    origin: SessionOrigin::Daemon,
-                    parent: None,
-                    started_by: started_by.map(|session| session.to_string()),
-                },
+                SessionProvenance::from(SessionOrigin::Daemon).started(started_by),
             )
         }
         Opening::Saved(file) => {

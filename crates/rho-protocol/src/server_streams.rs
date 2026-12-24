@@ -13,13 +13,14 @@ use crate::{
     login_relay::LoginStream,
     methods::{
         AuthLogin, AuthLoginParams, BrowserWatch, BrowserWatchParams, DaemonFeature, JobList,
-        JobListQuery, LoginId, McpLogin, McpLoginParams, RuntimeLogin, RuntimeLoginParams,
-        SessionAttachQueried, SessionAttachQuery, SessionObserveQuery,
+        JobListQuery, LoginId, McpLogin, McpLoginParams, RoutineListParams, RuntimeLogin,
+        RuntimeLoginParams, SessionAttachQueried, SessionAttachQuery, SessionObserveQuery,
     },
     server::Service,
     server_codec::encode_result,
     server_host::{Caller, HostService as _},
     server_outbox::Responder,
+    server_routines,
     server_settings::{self, WatchRequest},
 };
 
@@ -40,6 +41,8 @@ pub(crate) enum StreamRequest {
     Watch(WatchRequest),
     /// `rho/job/list`: then, if it follows the list, the jobs' changes.
     Jobs(JobListQuery),
+    /// `rho/routine/list`: then, if it follows the list, its changes.
+    Routines(RoutineListParams),
     /// `rho/browser/watch`: then the tab's frames.
     BrowserWatch(BrowserWatchParams),
 }
@@ -65,6 +68,9 @@ pub(crate) async fn serve<Svc: Service>(
             server_settings::watch(service, request, responder, forwarders).await;
         }
         StreamRequest::Jobs(query) => list_jobs(service, query, responder, forwarders).await,
+        StreamRequest::Routines(params) => {
+            server_routines::list(service.host().routines(), params, responder, forwarders).await;
+        }
         StreamRequest::BrowserWatch(params) => {
             watch_browser(service, params, responder, forwarders).await;
         }

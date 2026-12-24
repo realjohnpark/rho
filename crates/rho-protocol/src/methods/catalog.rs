@@ -373,6 +373,11 @@ pub struct DetailedSessionSummary {
     /// NEXT_MAJOR(rho-protocol): name a listed session's starter with one field that is a session, a session address or a machine, and remove started_by_machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by_machine: Option<super::MachineStarter>,
+    /// The routine whose run the session is, saved with the session. Absent
+    /// for every other session, and from a daemon that does not name
+    /// [`super::DaemonFeature::Routines`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<super::RoutineTag>,
     /// How the person has marked the session ([`super::SESSION_MARK`]);
     /// absent while it has no mark, and from a daemon that keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,6 +410,7 @@ impl DetailedSessionSummary {
             parent,
             parent_address: None,
             started_by_machine: None,
+            routine: None,
             mark,
             engine: None,
             seen: super::SessionSeen::default(),
@@ -429,6 +435,12 @@ impl DetailedSessionSummary {
             started_by_machine: machine,
             ..self
         }
+    }
+
+    /// It, a run of a routine ([`Self::routine`]).
+    #[must_use]
+    pub fn with_routine(self, routine: Option<super::RoutineTag>) -> Self {
+        Self { routine, ..self }
     }
 
     /// It, run by `engine`.

@@ -336,6 +336,17 @@ error_codes! {
         /// [`crate::ProjectTrustMismatch`] naming the variables that
         /// differ.
         ProjectTrustMismatch = -32020 => crate::ProjectTrustMismatch,
+        /// A routine's `routine.toml` cannot be read, or its files are not
+        /// those the change was made to; the message names the field.
+        /// Nothing was changed.
+        RoutineInvalid = -32062,
+        /// The terms the call agrees to are not the routine's now, or it
+        /// agrees to none and no person agreed to them, so nothing was
+        /// turned on or run ([`crate::ROUTINE_TURN_ON`]). Read the routine
+        /// again and show its card.
+        RoutineNotAgreed = -32050,
+        /// The daemon's machine has no routine of that id.
+        RoutineNotFound = -32072,
         /// The daemon holds no private key for the sealed bundle's
         /// recipient (`rho/sync/*`): it expired, a request already opened a
         /// bundle sealed to it, or the daemon restarted. Nothing was opened.

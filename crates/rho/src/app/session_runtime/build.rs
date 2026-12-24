@@ -318,6 +318,7 @@ impl SessionRole {
             origin,
             parent,
             started_by: None,
+            routine: None,
         }
     }
 }

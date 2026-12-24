@@ -291,6 +291,14 @@ const NEEDS_ANSWER: &[&str] = &[
     // not choose what it says.
     PROMPT_TEMPLATES_FILE_DELETE,
     PROMPT_TEMPLATES_FILE_SET,
+    // Turning a routine on has the daemon run agents with the user's
+    // authority with nobody watching, and what it runs is in its files, so a
+    // model must neither turn one on nor change one.
+    ROUTINE_PAUSE,
+    ROUTINE_REMOVE,
+    ROUTINE_RUN,
+    ROUTINE_SAVE,
+    ROUTINE_TURN_ON,
     // The sign-in of a runtime's agent on this machine acts for the person
     // whose browser approves it, and runs a program for them.
     RUNTIME_LOGIN,

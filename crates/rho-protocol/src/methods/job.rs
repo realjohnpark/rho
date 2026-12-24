@@ -283,6 +283,11 @@ pub struct JobSummary {
     /// prompted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompted_by: Option<PromptedBy>,
+    /// The routine whose run a [`JobKind::Session`] job's session is.
+    /// Absent for every other job, and from a daemon that does not name
+    /// [`super::DaemonFeature::Routines`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<super::RoutineTag>,
 }
 
 /// What a job is to the job that started it, as [`JobSummary::child`]

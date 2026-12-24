@@ -610,6 +610,12 @@ async fn dispatch_enforces_the_handshake_and_rejects_unknown_requests() {
                 (SYNC_EXPORT, None, CAPABILITY_REQUIRED),
                 (WORKTREE_DELETE, None, CAPABILITY_REQUIRED),
                 (WORKTREE_LIST, None, CAPABILITY_REQUIRED),
+                (ROUTINE_PAUSE, None, CAPABILITY_REQUIRED),
+                (ROUTINE_REMOVE, None, CAPABILITY_REQUIRED),
+                (ROUTINE_RUN, None, CAPABILITY_REQUIRED),
+                (ROUTINE_SAVE, None, CAPABILITY_REQUIRED),
+                (ROUTINE_TURN_ON, None, CAPABILITY_REQUIRED),
+                (ROUTINE_LIST, None, Err(Some(ErrorCode::MethodNotFound))),
                 (SYNC_RECIPIENT, None, Err(Some(ErrorCode::MethodNotFound))),
             ],
         ),
@@ -3295,6 +3301,7 @@ fn job(id: &str, state: JobState) -> JobSummary {
         child: None,
         seen: Default::default(),
         prompted_by: None,
+        routine: None,
     }
 }
 

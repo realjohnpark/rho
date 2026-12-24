@@ -33,7 +33,7 @@ use crate::{
     session::{
         tree::{MessageKey, ProjectedMessage},
         Session as StoredSession, SessionOrigin, SessionPersistence, SessionProvenance,
-        SessionTarget,
+        SessionStarter, SessionTarget,
     },
     tools::mcp::config::McpConfig,
 };
@@ -186,23 +186,20 @@ impl<'a> SavedHistory<'a> {
 }
 
 impl SessionRuntime {
-    /// Opens a new session `id` as the build's launch agent, which session
-    /// `started_by` started through session control, if one did. Its file
+    /// Opens a new session `id` as the build's launch agent, which
+    /// `started_by` started, if no person did. Its file
     /// is created by its first save, unless `persistence` says it is never
     /// written, and records `started_by` (see
-    /// `SessionProvenance::started_by`). `model_settles` says whether the
+    /// [`SessionStarter`]). `model_settles` says whether the
     /// host may switch its model before its first turn.
     pub(crate) async fn open_new(
         opening: SessionOpening<'_>,
         id: SessionId,
         persistence: SessionPersistence,
-        started_by: Option<SessionId>,
+        started_by: Option<SessionStarter>,
         model_settles: ModelSettles,
     ) -> anyhow::Result<Self> {
-        let provenance = SessionProvenance {
-            started_by: started_by.map(|session| session.to_string()),
-            ..opening.build.run.role.provenance()
-        };
+        let provenance = opening.build.run.role.provenance().started(started_by);
         Self::open_fresh(
             opening,
             id.clone(),
@@ -236,6 +233,7 @@ impl SessionRuntime {
             origin: SessionOrigin::Fork,
             parent: Some(SessionTarget::new(parent.id(), parent.cwd())),
             started_by: None,
+            routine: None,
         };
         let mut runtime = Self::open_fresh(
             opening,

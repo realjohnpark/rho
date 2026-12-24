@@ -691,6 +691,7 @@ pub(super) fn summary_to_wire(
         origin: _,
         agent,
         started_by,
+        routine,
         runs_on: _,
         mark,
     } = summary;
@@ -712,6 +713,7 @@ pub(super) fn summary_to_wire(
         .with_seen(listing.seen)
         .with_parent_address(listing.parent_address)
         .with_started_by_machine(listing.started_by_machine)
+        .with_routine(routine.or(listing.routine))
 }
 
 fn invalid(message: impl Into<String>) -> RpcError {
