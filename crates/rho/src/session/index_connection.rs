@@ -13,7 +13,7 @@ use std::{
 
 use rusqlite::Connection;
 
-use super::{migrate_index, paths::RootSpelling};
+use super::{checkpoint::checkpoint_in_background, migrate_index, paths::RootSpelling};
 use crate::sqlite_support::{OwnerOnlySqlite, ParentDirectoryPrivacy};
 
 const INDEX_FILE_NAME: &str = "index.sqlite3";
@@ -145,8 +145,10 @@ pub(super) fn open_spelled(session_root: &Path) -> anyhow::Result<OpenIndex> {
         ParentDirectoryPrivacy::EnforcePrivate,
         |connection| migrate_index(connection).map_err(IndexOpenError::from_migration),
     )?;
+    let mut writer = database.into_connection();
+    checkpoint_in_background(&mut writer, &path)?;
     let opened = OpenIndex {
-        db: Arc::new(Mutex::new(database.into_connection())),
+        db: Arc::new(Mutex::new(writer)),
         // Opening made the root if it was missing, so it resolves by now.
         spelling: Arc::new(RootSpelling::of(session_root)),
     };

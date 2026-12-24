@@ -12,6 +12,8 @@ use super::{
     SessionSummary, SessionTarget,
 };
 
+#[path = "index_checkpoint.rs"]
+mod checkpoint;
 #[path = "index_connection.rs"]
 mod connection;
 pub(super) use connection::{open_index, sync_committed_writes};
