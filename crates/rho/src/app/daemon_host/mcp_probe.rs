@@ -59,7 +59,7 @@ pub(super) async fn probe(
 }
 
 /// Server `identity` of `config`, which must hold it and load it.
-pub(super) fn saved_server(
+pub(in crate::app::daemon_host) fn saved_server(
     config: &McpConfig,
     identity: &str,
 ) -> Result<McpServerConfig, RpcError> {

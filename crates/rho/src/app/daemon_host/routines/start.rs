@@ -91,8 +91,11 @@ impl Routines {
         #[cfg(debug_assertions)]
         super::test_hold::at("saved").await;
         let prompted = match saved {
-            Ok(()) => self.prompt(&routine, run, session, environment).await,
-            Err(error) => Err(error),
+            Ok(()) => {
+                self.prompt_once_ready(&routine, run, environment, &session)
+                    .await
+            }
+            Err(error) => Err(error.into()),
         };
         // One that never took its prompt would show as an empty session.
         if prompted.is_err() && !self.stopping.is_cancelled() {
@@ -105,7 +108,25 @@ impl Routines {
         }
         #[cfg(debug_assertions)]
         super::test_hold::at("prompted").await;
-        Ok(prompted?)
+        prompted
+    }
+
+    /// Prompts the run's new session, once the MCP servers it needs
+    /// connected.
+    async fn prompt_once_ready(
+        &self,
+        routine: &StoredRoutine,
+        run: &StoredRun,
+        environment: ClientEnvironment,
+        session: &SessionId,
+    ) -> Result<(), NotStarted> {
+        let needed = &routine.definition.mcp_servers;
+        if let Some(problem) = self.not_ready_in(session, needed).await? {
+            return Err(NotStarted::Stopped(problem));
+        }
+        Ok(self
+            .prompt(routine, run, session.clone(), environment)
+            .await?)
     }
 
     /// Opens a session as `routine` says, tagged `tag`.

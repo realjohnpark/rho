@@ -9,14 +9,17 @@ use std::sync::Arc;
 
 use rho_protocol::{
     self as wire, ClientEnvironment, ErrorCode, IdleWake, MessageOrigin, RpcError,
-    SessionNewResponse, SessionPromptParams, SessionSetup,
+    SessionMcpInventoryAnswer, SessionMcpParams, SessionNewResponse, SessionPromptParams,
+    SessionSetup,
 };
 
 use super::{
+    engine::Engine,
     reopen::{parse_session, saved_to_read, FirstTurn},
     restart_resume,
     start::Behind,
     store::store_blocking,
+    tool_sources::attach_loaded,
     turn::TurnTask,
     worktree::Act,
     OpenWith, SessionJob, Sessions,
@@ -28,6 +31,7 @@ use crate::{
             wire::session_to_wire,
         },
         routines::runs::SessionNow,
+        session_runtime::SessionRuntime,
     },
     caller_context::CallerContext,
     session::Session as StoredSession,
@@ -90,6 +94,31 @@ impl Sessions {
             .spawn_daemon(restart_resume::resume_turn());
         }
         Ok(())
+    }
+
+    /// The MCP servers of session `id`, just opened, once each connected or
+    /// failed to.
+    pub(in crate::app::daemon_host) async fn mcp_once_started(
+        &self,
+        id: &wire::SessionId,
+    ) -> Result<SessionMcpInventoryAnswer, RpcError> {
+        if let Some(session) = self.loaded_session(id).await? {
+            let loading = {
+                let engine = session.engine.lock().await;
+                engine
+                    .as_ref()
+                    .and_then(Engine::as_rho)
+                    .and_then(SessionRuntime::tool_sources_loaded)
+            };
+            if let Some(loading) = loading {
+                loading.await;
+                attach_loaded(&session).await;
+            }
+        }
+        self.mcp(SessionMcpParams {
+            session: id.clone(),
+        })
+        .await
     }
 
     fn at_work(&self, job: &JobId) -> bool {

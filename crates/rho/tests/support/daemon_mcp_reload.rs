@@ -88,6 +88,11 @@ for line in sys.stdin:
         )
     }
 
+    /// The script `python3` runs it from, with its log as its argument.
+    pub(super) fn program(&self) -> &Path {
+        &self.server
+    }
+
     /// The tokens it started with, one line each.
     fn starts(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()

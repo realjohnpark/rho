@@ -9,13 +9,14 @@
 
 mod environment;
 mod restart;
+mod servers;
 mod service;
 mod start;
 #[cfg(debug_assertions)]
 mod test_hold;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -31,13 +32,16 @@ use tokio::sync::{watch, Notify};
 pub(super) use service::RoutineCalls;
 
 use super::{jobs::JobRegistry, sessions::Sessions};
-use crate::app::{
-    routines::{
-        runs::{self, Asker, StartRequest, Started},
-        store::{RoutineStore, StoreError, StoredRoutine, StoredRun, StoredState},
-        terms,
+use crate::{
+    app::{
+        routines::{
+            runs::{self, Asker, StartRequest, Started},
+            store::{RoutineStore, StoreError, StoredRoutine, StoredRun, StoredState},
+            terms,
+        },
+        user_login::UserLogin,
     },
-    user_login::UserLogin,
+    config::Config,
 };
 
 /// How often the routines that are on are checked against what was agreed
@@ -60,6 +64,8 @@ pub(super) struct Routines {
     stopping: CancellationToken,
     /// See [`Self::taking_up`].
     taking_up: Mutex<HashSet<RoutineRunId>>,
+    /// The last try of the MCP servers that stop a routine.
+    tried: Mutex<HashMap<RoutineId, servers::Try>>,
 }
 
 impl Routines {
@@ -78,6 +84,7 @@ impl Routines {
             poked: Notify::new(),
             stopping: sessions.stopping(),
             taking_up: Mutex::default(),
+            tried: Mutex::default(),
         })
     }
 
@@ -162,10 +169,15 @@ impl Routines {
         }
     }
 
+    /// The config new sessions open with.
+    async fn config(&self) -> Result<Arc<Config>, RpcError> {
+        let config = self.sessions.settings().config_to_open().await;
+        config.map_err(|error| RpcError::new(ErrorCode::ConfigInvalid, error.to_string()))
+    }
+
     /// The terms of `routine` now, or what it names that is missing.
     async fn terms(&self, routine: &StoredRoutine) -> Result<RoutineTerms, String> {
-        let config = self.sessions.settings().config_to_open().await;
-        let config = config.map_err(|error| error.to_string())?;
+        let config = self.config().await.map_err(|error| error.message)?;
         let definition = routine.definition.clone();
         super::machine::blocking(move || terms::of(&definition, &config))
             .await
@@ -187,7 +199,7 @@ impl Routines {
     }
 
     /// Checks every routine that is on, or stopped.
-    async fn check_all(&self) -> Result<(), RpcError> {
+    async fn check_all(self: &Arc<Self>) -> Result<(), RpcError> {
         for routine in self.stored(|store| store.to_check()).await? {
             self.check(&routine).await?;
         }
@@ -195,9 +207,13 @@ impl Routines {
     }
 
     /// Sets or clears what stops `routine`, as it is now.
-    async fn check(&self, routine: &StoredRoutine) -> Result<(), RpcError> {
+    async fn check(self: &Arc<Self>, routine: &StoredRoutine) -> Result<(), RpcError> {
         let problem = match (self.disagreement(routine).await, &routine.problem) {
             (Some(problem), _) => Some(problem),
+            (None, Some(problem)) if problem.kind == RoutineProblemKind::McpServer => {
+                self.try_servers_again(routine, problem);
+                return Ok(());
+            }
             // Only its environment is left to have stopped it.
             (None, Some(_)) => self
                 .environment(&routine.definition.trust)

@@ -468,6 +468,10 @@ fn enums_marked_open_read_unknown_values_as_unknown() {
         ),
         ("RhoNotice", reads_as(unseen(), RhoNotice::Unknown)),
         (
+            "RoutineMcpState",
+            reads_as(unseen(), RoutineMcpState::Unknown),
+        ),
+        (
             "RoutineProblemKind",
             reads_as(unseen(), RoutineProblemKind::Unknown),
         ),

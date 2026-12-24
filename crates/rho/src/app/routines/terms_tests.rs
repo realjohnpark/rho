@@ -46,13 +46,14 @@ fn every_change_but_the_title_changes_the_terms() {
     titled.title = "Daily".into();
     assert_eq!(terms(&titled).unwrap(), agreed);
 
-    let changes: [&dyn Fn(&mut RoutineDefinition); 6] = [
+    let changes: [&dyn Fn(&mut RoutineDefinition); 7] = [
         &|d| d.folder = other.0.path().into(),
         &|d| d.task = RoutineTask::prompt("delete"),
         &|d| d.agent = Some("explorer".into()),
         &|d| d.permission_mode = Some(rho_protocol::PermissionMode::Plan),
         &|d| d.worktree = true,
         &|d| d.trust = vec![ProjectPart::Hooks],
+        &|d| d.mcp_servers = vec!["tickets".into()],
     ];
     for (index, change) in changes.iter().enumerate() {
         let mut changed = before.clone();

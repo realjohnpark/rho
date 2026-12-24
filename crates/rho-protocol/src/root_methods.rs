@@ -620,6 +620,8 @@ pub use crate::methods::RoutineId;
 pub use crate::methods::RoutineLastRun;
 pub use crate::methods::RoutineListParams;
 pub use crate::methods::RoutineListResponse;
+pub use crate::methods::RoutineMcpServer;
+pub use crate::methods::RoutineMcpState;
 pub use crate::methods::RoutinePauseParams;
 pub use crate::methods::RoutineProblem;
 pub use crate::methods::RoutineProblemKind;

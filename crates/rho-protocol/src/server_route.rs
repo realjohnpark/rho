@@ -235,6 +235,7 @@ impl Connection {
                             ServiceCall::ListRuntimes(params) => {
                                 declared.permit_runtime_list(params)?
                             }
+                            ServiceCall::Routine(call) => declared.permit_routine(call)?,
                             _ => {}
                         }
                         Ok(Route::Call(Box::new(call), caller.for_call()))

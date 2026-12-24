@@ -6,8 +6,9 @@ use anyhow::Context as _;
 use rho_protocol::{
     methods, Client, ClientError, DaemonFeature, ErrorCode, ProjectPart, RoutineCard,
     RoutineDefinition, RoutineGetParams, RoutineGetResponse, RoutineId, RoutineListParams,
-    RoutinePauseParams, RoutineRemoveParams, RoutineRun, RoutineRunParams, RoutineRunState,
-    RoutineSaveParams, RoutineSummary, RoutineTask, RoutineTerms, RoutineTurnOnParams,
+    RoutineMcpServer, RoutineMcpState, RoutinePauseParams, RoutineRemoveParams, RoutineRun,
+    RoutineRunParams, RoutineRunState, RoutineSaveParams, RoutineSummary, RoutineTask,
+    RoutineTerms, RoutineTurnOnParams,
 };
 
 use super::daemon_cli::{self, Reach};
@@ -61,10 +62,8 @@ async fn connect() -> anyhow::Result<Client> {
     Ok(client)
 }
 
-async fn get(client: &Client, id: &RoutineId) -> Result<RoutineGetResponse, ClientError> {
-    client
-        .request::<methods::RoutineGet>(&RoutineGetParams::new(id.clone()))
-        .await
+async fn get(client: &Client, params: RoutineGetParams) -> Result<RoutineGetResponse, ClientError> {
+    client.request::<methods::RoutineGet>(&params).await
 }
 
 async fn list(json: bool) -> anyhow::Result<()> {
@@ -87,6 +86,9 @@ async fn list(json: bool) -> anyhow::Result<()> {
 /// A routine on one line: its id, what it is doing or needs, its title.
 fn row(routine: &RoutineSummary) -> String {
     let state = match (&routine.problem, routine.on) {
+        (Some(problem), _) if problem.needs_you_at > unix_now() => {
+            format!("trying again: {}", problem.text)
+        }
         (Some(problem), _) => format!("stopped: {}", problem.text),
         (None, true) => "on".to_owned(),
         (None, false) => "off".to_owned(),
@@ -115,14 +117,14 @@ fn row(routine: &RoutineSummary) -> String {
 
 async fn show(id: String, json: bool) -> anyhow::Result<()> {
     let client = connect().await?;
-    let shown = get(&client, &RoutineId::new(id)).await?;
+    let shown = get(&client, RoutineGetParams::new(RoutineId::new(id))).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&shown)?);
         return Ok(());
     }
     println!("{}", row(&shown.routine));
     match (&shown.card, &shown.blocked) {
-        (Some(card), _) => print!("{}", terms_text(&card.terms)),
+        (Some(card), _) => print!("{}", card_text(card)),
         (None, blocked) => println!(
             "it can't run: {}",
             line(
@@ -185,6 +187,7 @@ async fn new(args: NewRoutineArgs) -> anyhow::Result<()> {
     definition.permission_mode = args.permission_mode.map(Into::into);
     definition.worktree = args.worktree;
     definition.trust = trusted(ProjectTrusts::of_this_process());
+    definition.mcp_servers = args.needs_mcp;
     let client = connect().await?;
     client
         .request::<methods::RoutineSave>(&RoutineSaveParams::new(
@@ -232,6 +235,15 @@ async fn turn_on(id: RoutineId) -> anyhow::Result<()> {
     may_agree()?;
     let client = connect().await?;
     let (_, card) = card(&client, &id).await?;
+    let unready = |server: &RoutineMcpServer| {
+        server
+            .state
+            .is_some_and(|state| state != RoutineMcpState::Ready)
+    };
+    if card.mcp_servers.iter().any(unready) {
+        print!("{}", card_text(&card));
+        anyhow::bail!("could not turn {id} on: an MCP server it needs is not ready");
+    }
     if !agrees(&card, &format!("turn {id} on?"))? {
         println!("{id} stays as it was");
         return Ok(());
@@ -281,7 +293,7 @@ async fn run_now(id: RoutineId) -> anyhow::Result<()> {
 
 /// The routine, and what a person agrees to.
 async fn card(client: &Client, id: &RoutineId) -> anyhow::Result<(RoutineSummary, RoutineCard)> {
-    let shown = get(client, id).await?;
+    let shown = get(client, RoutineGetParams::new(id.clone()).probing()).await?;
     let blocked = shown.blocked.unwrap_or_default();
     let card = shown
         .card
@@ -305,13 +317,39 @@ fn agrees(card: &RoutineCard, question: &str) -> anyhow::Result<bool> {
     if let Some(agreed) = &card.agreed {
         println!("it changed. before:\n{}\nnow:", terms_text(agreed));
     }
-    print!("{}", terms_text(&card.terms));
+    print!("{}", card_text(card));
     print!("{question} [y/N] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     let answer = answer.trim();
     Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
+}
+
+/// The terms of `card`, and how the MCP servers its runs have are.
+fn card_text(card: &RoutineCard) -> String {
+    let mut text = terms_text(&card.terms);
+    let servers: Vec<&RoutineMcpServer> = card
+        .mcp_servers
+        .iter()
+        .filter(|server| server.state.is_some())
+        .collect();
+    if !servers.is_empty() {
+        text += "  mcp servers it needs:\n";
+    }
+    for server in servers {
+        let state = match (server.state, &server.error) {
+            (Some(RoutineMcpState::Ready), _) => "ready",
+            (_, Some(error)) => error,
+            (_, None) => "not ready",
+        };
+        text += &format!("    {}: {}\n", line(&server.identity), line(state));
+    }
+    if !card.other_mcp_servers.is_empty() {
+        let others = card.other_mcp_servers.join(", ");
+        text += &format!("  other mcp servers it can use: {}\n", line(&others));
+    }
+    text
 }
 
 /// Everything a person agrees to, whatever text it holds shown so that none
@@ -330,6 +368,9 @@ fn terms_text(terms: &RoutineTerms) -> String {
     if !terms.trust.is_empty() {
         let parts: Vec<&str> = terms.trust.iter().map(|part| part_name(*part)).collect();
         field("trusts", &format!("the project's {}", parts.join(", ")));
+    }
+    if !terms.mcp_servers.is_empty() {
+        field("needs mcp", &terms.mcp_servers.join(", "));
     }
     let mut blocks = Vec::new();
     match &terms.task {
@@ -391,6 +432,10 @@ fn state_name(state: RoutineRunState) -> &'static str {
         // `RoutineRunState` is non-exhaustive.
         _ => "unknown",
     }
+}
+
+fn unix_now() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp()).unwrap_or_default()
 }
 
 fn when(at: u64) -> String {

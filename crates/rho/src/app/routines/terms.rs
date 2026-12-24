@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rho_protocol::{ProjectPart, RoutineDefinition, RoutineTask, RoutineTerms};
 
 use crate::{
-    agent::{AgentCatalog, AgentCatalogEntry, AgentOrigin, DEFAULT_AGENT_ID},
+    agent::{AgentCatalog, AgentCatalogEntry, AgentOrigin, AgentRuntime, DEFAULT_AGENT_ID},
     app::workflow_cli::discover::{discover_workflow_sources, DiscoveredWorkflow},
     config::Config,
     workspace::{ProjectTrust, ProjectTrusts},
@@ -42,7 +42,19 @@ pub(crate) fn of(definition: &RoutineDefinition, config: &Config) -> Result<Rout
     terms.trust.clone_from(&definition.trust);
     terms.trust.sort_unstable();
     terms.trust.dedup();
+    terms.mcp_servers.clone_from(&definition.mcp_servers);
+    terms.mcp_servers.sort_unstable();
+    terms.mcp_servers.dedup();
     Ok(terms)
+}
+
+/// The runtime of the agent `definition`'s runs are.
+pub(crate) fn runtime(definition: &RoutineDefinition) -> Result<AgentRuntime, String> {
+    let agent = definition.agent.as_deref().unwrap_or(DEFAULT_AGENT_ID);
+    let catalog = AgentCatalog::discover(&definition.folder, trusts(&definition.trust))
+        .map_err(|error| error.to_string())?;
+    let agent = catalog.find(agent).map_err(|error| error.to_string())?;
+    Ok(agent.definition.runtime.runtime())
 }
 
 /// The project trust `parts` grant.

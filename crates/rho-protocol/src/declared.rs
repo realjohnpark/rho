@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::methods::*;
-use crate::{server_host::HostCall, ErrorCode, ProtocolVersion, RpcError};
+use crate::{
+    server_host::HostCall, server_routines::RoutineCall, ErrorCode, ProtocolVersion, RpcError,
+};
 
 /// The role and capabilities an accepted hello declared, and whether a
 /// linked machine opened its connection, which hold until it ends.
@@ -140,6 +142,18 @@ impl Declared {
             return Err(RpcError::new(
                 ErrorCode::CapabilityRequired,
                 format!("{RUNTIME_LIST} with `probe_sign_in` needs capability `answer`"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reading a routine is open. Starting its MCP servers runs commands.
+    pub(crate) fn permit_routine(&self, call: &RoutineCall) -> Result<(), RpcError> {
+        let probes = matches!(call, RoutineCall::Get(params) if params.probe_mcp);
+        if probes && !self.capabilities.contains(&ClientCapability::Answer) {
+            return Err(RpcError::new(
+                ErrorCode::CapabilityRequired,
+                format!("{ROUTINE_GET} with `probe_mcp` needs capability `answer`"),
             ));
         }
         Ok(())

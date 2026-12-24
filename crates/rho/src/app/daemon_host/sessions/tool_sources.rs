@@ -42,22 +42,26 @@ pub(super) fn attach_when_loaded(
     let session = Arc::downgrade(session);
     tokio::spawn(async move {
         loaded.await;
-        let Some(session) = session.upgrade() else {
-            return;
-        };
-        let mut runtime = session.engine.lock().await;
-        let Some(runtime) = runtime.as_mut().and_then(super::engine::Engine::as_rho_mut) else {
-            return;
-        };
-        match runtime.attach_loaded_tool_sources(&session.config()).await {
-            Ok(true) => session.tool_sources_attached(runtime).await,
-            Ok(false) => {}
-            // The tools attached, but the runtime kept its list: clients
-            // still see where the servers ended up.
-            Err(error) => {
-                tracing::warn!(session = %session.id, "could not attach tool sources: {error:#}");
-                session.tool_sources_attached(runtime).await;
-            }
+        if let Some(session) = session.upgrade() {
+            attach_loaded(&session).await;
         }
     });
+}
+
+/// Attaches `session`'s tool sources, which loaded, unless they are already.
+pub(super) async fn attach_loaded(session: &LoadedSession) {
+    let mut runtime = session.engine.lock().await;
+    let Some(runtime) = runtime.as_mut().and_then(super::engine::Engine::as_rho_mut) else {
+        return;
+    };
+    match runtime.attach_loaded_tool_sources(&session.config()).await {
+        Ok(true) => session.tool_sources_attached(runtime).await,
+        Ok(false) => {}
+        // The tools attached, but the runtime kept its list: clients
+        // still see where the servers ended up.
+        Err(error) => {
+            tracing::warn!(session = %session.id, "could not attach tool sources: {error:#}");
+            session.tool_sources_attached(runtime).await;
+        }
+    }
 }

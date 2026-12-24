@@ -41,7 +41,7 @@ impl RoutineService for RoutineCalls {
     }
 
     async fn get(&self, params: RoutineGetParams) -> Result<RoutineGetResponse, RpcError> {
-        self.routines()?.get(params.routine).await
+        self.routines()?.get(params).await
     }
 
     async fn save(&self, params: RoutineSaveParams) -> Result<RoutineChangeResponse, RpcError> {
@@ -79,7 +79,12 @@ impl RoutineService for RoutineCalls {
 }
 
 impl Routines {
-    async fn get(&self, id: RoutineId) -> Result<RoutineGetResponse, RpcError> {
+    async fn get(&self, params: RoutineGetParams) -> Result<RoutineGetResponse, RpcError> {
+        let RoutineGetParams {
+            routine: id,
+            probe_mcp,
+            ..
+        } = params;
         let (routine, summary, runs) = self
             .stored(move |store| {
                 Ok((
@@ -94,9 +99,12 @@ impl Routines {
             RoutineGetResponse::new(summary, routine.definition.clone(), routine.revision());
         match self.terms(&routine).await {
             Ok(terms) => {
+                let servers = self.servers_shown(&routine, &terms, probe_mcp).await?;
                 let agreed = routine.agreed.filter(|agreed| *agreed != terms);
                 let mut card = RoutineCard::new(digest(&terms), terms);
                 card.agreed = agreed;
+                card.mcp_servers = servers.needed;
+                card.other_mcp_servers = servers.others;
                 answer.card = Some(card);
             }
             Err(missing) => answer.blocked = Some(missing),
@@ -105,7 +113,10 @@ impl Routines {
         Ok(answer)
     }
 
-    async fn save(&self, params: RoutineSaveParams) -> Result<RoutineChangeResponse, RpcError> {
+    async fn save(
+        self: &Arc<Self>,
+        params: RoutineSaveParams,
+    ) -> Result<RoutineChangeResponse, RpcError> {
         let RoutineSaveParams {
             routine: id,
             mut definition,
@@ -116,10 +127,7 @@ impl Routines {
             .and_then(|()| record::check(&definition))
             .map_err(|refused| RpcError::new(ErrorCode::RoutineInvalid, refused.to_string()))?;
         if definition.permission_mode.is_none() {
-            let config = self.sessions.settings().config_to_open().await;
-            let config = config
-                .map_err(|error| RpcError::new(ErrorCode::ConfigInvalid, error.to_string()))?;
-            definition.permission_mode = Some(config.permission_mode.into());
+            definition.permission_mode = Some(self.config().await?.permission_mode.into());
         }
         let routine = {
             let id = id.clone();
@@ -214,9 +222,9 @@ impl Routines {
             .await
     }
 
-    /// Opens a session as a run's opens, and drops it: a missing sign-in or
-    /// setting shows to the person who turns the routine on, not later to
-    /// nobody.
+    /// Opens a session as a run's opens, and drops it: a missing sign-in,
+    /// setting or MCP server shows to the person who turns the routine on,
+    /// not later to nobody.
     async fn check_opens(&self, routine: &StoredRoutine) -> Result<(), RpcError> {
         let environment = self
             .environment(&routine.definition.trust)
@@ -228,8 +236,13 @@ impl Routines {
         let run = rho_protocol::RoutineRunId::new("check");
         let tag = RoutineTag::new(routine.id.clone(), run);
         let opened = self.open(&in_folder, tag, environment).await?;
+        let needed = &routine.definition.mcp_servers;
+        let problem = self.not_ready_in(&opened.session, needed).await;
         self.sessions.drop_unprompted(&opened).await;
-        Ok(())
+        match problem? {
+            Some(problem) => Err(RpcError::new(ErrorCode::RoutineInvalid, problem.text)),
+            None => Ok(()),
+        }
     }
 
     /// Answers a change of routine `id`, and tells the clients that follow.

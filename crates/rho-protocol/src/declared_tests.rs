@@ -102,3 +102,28 @@ fn only_a_persons_frontend_may_set_up_inference_vouch_manage_guests_or_change_pl
         );
     }
 }
+
+// Covers: an agent reads a routine, but starts none of its MCP servers.
+// Owner: protocol capability gate.
+#[test]
+fn only_a_persons_frontend_may_start_a_routines_mcp_servers() {
+    let read = RoutineGetParams::new(RoutineId::new("nightly"));
+    let probe = RoutineCall::Get(read.clone().probing());
+    let read = RoutineCall::Get(read);
+    for (role, capabilities, may_probe) in [
+        (
+            ClientRole::Frontend,
+            BTreeSet::from([ClientCapability::Answer]),
+            true,
+        ),
+        (ClientRole::Agent, BTreeSet::new(), false),
+    ] {
+        let client = Declared {
+            role,
+            capabilities,
+            opener: Opener::Client,
+        };
+        assert_eq!(client.permit_routine(&read), Ok(()));
+        assert_eq!(client.permit_routine(&probe).is_ok(), may_probe, "{role:?}");
+    }
+}

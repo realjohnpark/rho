@@ -71,6 +71,13 @@ pub(crate) fn check(definition: &RoutineDefinition) -> Result<(), Refused> {
     if definition.trust.contains(&ProjectPart::Unknown) {
         return Err(refused("trust", "this rho does not know a part it names"));
     }
+    if definition
+        .mcp_servers
+        .iter()
+        .any(|server| server.trim().is_empty())
+    {
+        return Err(refused("mcp_servers", "one has no name"));
+    }
     Ok(())
 }
 

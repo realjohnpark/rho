@@ -124,26 +124,57 @@ impl Routines {
             .await
     }
 
-    /// What `run`'s session opens with. While the login shell gives nothing
-    /// the routine is stopped, and this waits: the run did nothing wrong.
+    /// What `run`'s session opens with. While the login shell gives nothing,
+    /// or an MCP server it needs is not ready, the routine is stopped, and
+    /// this waits: the run did nothing wrong.
     async fn environment_of(&self, run: &StoredRun) -> Result<ClientEnvironment, RpcError> {
+        let mut stopped = false;
         loop {
             let id = run.routine.clone();
             let routine = self.stored(move |store| store.get(&id)).await?;
+            // The routines' checks try its servers again.
+            let tried_elsewhere = stopped
+                && routine
+                    .problem
+                    .as_ref()
+                    .is_some_and(|problem| problem.kind == RoutineProblemKind::McpServer);
+            if tried_elsewhere {
+                self.wait_to_check().await?;
+                continue;
+            }
             // What it was agreed to with, not what its record says since.
-            let trust = routine.agreed.map(|terms| terms.trust).unwrap_or_default();
-            let text = match self.environment(&trust).await {
-                Ok(environment) => return Ok(environment),
-                Err(text) => text,
+            let agreed = routine.agreed.as_ref();
+            let trust = agreed.map(|terms| terms.trust.as_slice());
+            let needed = agreed.map(|terms| terms.mcp_servers.as_slice());
+            let needed = needed.unwrap_or_default();
+            let problem = match self.environment(trust.unwrap_or_default()).await {
+                Ok(environment) => match self.not_ready(&routine, needed, &environment).await? {
+                    None => return Ok(environment),
+                    Some(problem) => problem,
+                },
+                Err(text) => RoutineProblem::new(RoutineProblemKind::Environment, text, unix_now()),
             };
-            let problem =
-                RoutineProblem::new(RoutineProblemKind::Environment, text.clone(), unix_now());
-            self.stop_for(&run.routine, Some(problem)).await?;
-            tokio::select! {
-                () = tokio::time::sleep(CHECK_EVERY) => {}
-                () = self.stopping.cancelled() => {
-                    return Err(RpcError::new(ErrorCode::DaemonStopping, text));
-                }
+            // What a person has to settle first stays what the list shows.
+            let replaces = routine.problem.is_none_or(|current| {
+                [
+                    RoutineProblemKind::Environment,
+                    RoutineProblemKind::McpServer,
+                ]
+                .contains(&current.kind)
+            });
+            if replaces {
+                self.stop_for(&run.routine, Some(problem)).await?;
+            }
+            stopped = true;
+            self.wait_to_check().await?;
+        }
+    }
+
+    async fn wait_to_check(&self) -> Result<(), RpcError> {
+        tokio::select! {
+            () = tokio::time::sleep(CHECK_EVERY) => Ok(()),
+            () = self.stopping.cancelled() => {
+                Err(RpcError::new(ErrorCode::DaemonStopping, "the daemon stops"))
             }
         }
     }

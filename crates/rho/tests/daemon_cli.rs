@@ -150,6 +150,10 @@ mod git_repo;
 #[path = "support/daemon_routines.rs"]
 mod routines;
 
+#[cfg(unix)]
+#[path = "support/daemon_routine_servers.rs"]
+mod routine_servers;
+
 #[path = "support/daemon_tool_output.rs"]
 mod tool_output;
 

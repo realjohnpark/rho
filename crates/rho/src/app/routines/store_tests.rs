@@ -256,3 +256,26 @@ fn a_file_of_a_newer_rho_is_left_alone() {
     let store = RoutineStore::new(kept.dir.path());
     assert!(matches!(store.summaries(), Err(StoreError::Newer(_))));
 }
+
+#[test]
+fn a_problem_of_the_same_kind_began_when_the_first_did() {
+    let kept = kept();
+    let of = |kind, text: &str, since| RoutineProblem::new(kind, text, since);
+    let server = RoutineProblemKind::McpServer;
+    let environment = RoutineProblemKind::Environment;
+    for (problem, expected) in [
+        (
+            of(server, "slow", 100).after(600),
+            of(server, "slow", 100).after(600),
+        ),
+        (
+            of(server, "down", 300).after(600),
+            of(server, "down", 100).after(600),
+        ),
+        (of(server, "signed out", 400), of(server, "signed out", 100)),
+        (of(environment, "none", 500), of(environment, "none", 500)),
+    ] {
+        kept.store.set_problem(&kept.id, Some(problem)).unwrap();
+        assert_eq!(kept.store.get(&kept.id).unwrap().problem, Some(expected));
+    }
+}

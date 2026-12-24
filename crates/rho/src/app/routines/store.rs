@@ -332,19 +332,22 @@ impl RoutineStore {
         })
     }
 
-    /// Sets what stops the routine; one like the last keeps when it began.
-    /// Returns whether it changed.
+    /// Sets what stops the routine; one of the last's kind keeps when that
+    /// began. Returns whether it changed.
     pub(crate) fn set_problem(
         &self,
         id: &RoutineId,
-        problem: Option<RoutineProblem>,
+        mut problem: Option<RoutineProblem>,
     ) -> Result<bool, StoreError> {
         self.on_routine(id, |db, routine| {
-            let same = match (&routine.problem, &problem) {
-                (None, None) => true,
-                (Some(old), Some(new)) => old.kind == new.kind && old.text == new.text,
-                _ => false,
-            };
+            if let (Some(old), Some(new)) = (&routine.problem, &mut problem) {
+                if old.kind == new.kind {
+                    let quiet = new.needs_you_at.saturating_sub(new.since);
+                    new.since = old.since;
+                    *new = new.clone().after(quiet);
+                }
+            }
+            let same = routine.problem == problem;
             if !same {
                 db.execute(
                     "UPDATE routine SET problem = ?2 WHERE id = ?1",

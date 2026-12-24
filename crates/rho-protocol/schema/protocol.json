@@ -19056,6 +19056,20 @@
           ],
           "description": "What was agreed to before, when these terms differ from it."
         },
+        "mcp_servers": {
+          "description": "How each of the terms' [`RoutineTerms::mcp_servers`] is.",
+          "items": {
+            "$ref": "#/$defs/RoutineMcpServer"
+          },
+          "type": "array"
+        },
+        "other_mcp_servers": {
+          "description": "The other MCP servers its runs can use, by identity. They are not in\nthe terms: one more or less stops nothing.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "revision": {
           "description": "Stands for exactly these [`Self::terms`], for\n[`RoutineTurnOnParams::agree`]. Opaque.",
           "type": "string"
@@ -19133,6 +19147,13 @@
           "description": "Where its runs work, an absolute path.",
           "type": "string"
         },
+        "mcp_servers": {
+          "description": "The MCP servers its runs can't do without, by identity as in\n[`super::MCP_LIST`]. A run starts only once each connected.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "permission_mode": {
           "anyOf": [
             {
@@ -19172,6 +19193,10 @@
     "RoutineGetParams": {
       "description": "Params of [`ROUTINE_GET`].",
       "properties": {
+        "probe_mcp": {
+          "description": "Start each MCP server the routine needs once, to fill in\n[`RoutineMcpServer::state`]. It takes as long as the slowest. Needs\n[`super::ClientCapability::Answer`], since it runs commands.",
+          "type": "boolean"
+        },
         "routine": {
           "$ref": "#/$defs/RoutineId"
         }
@@ -19276,6 +19301,64 @@
       ],
       "type": "object"
     },
+    "RoutineMcpServer": {
+      "description": "An MCP server a routine needs.",
+      "properties": {
+        "error": {
+          "description": "What is wrong and how to fix it, on one line, for one that is not\nready.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineMcpState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when it was not started to find out: the call did not ask to\n([`RoutineGetParams::probe_mcp`]), or it is the project's and nobody\nagreed to trust it yet. [`ROUTINE_TURN_ON`] starts it then."
+        }
+      },
+      "required": [
+        "identity"
+      ],
+      "type": "object"
+    },
+    "RoutineMcpState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "needs_secret",
+            "needs_login"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "not_configured",
+          "description": "The routine's runs have no such server, or it is disabled or invalid.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It did not start or answer.",
+          "type": "string"
+        },
+        {
+          "description": "Any other value: one a later protocol minor adds.",
+          "type": "string",
+          "x-rho-other": true
+        }
+      ],
+      "description": "How an MCP server a routine needs is. Protocol minors may add values."
+    },
     "RoutinePauseParams": {
       "description": "Params of [`ROUTINE_PAUSE`].",
       "properties": {
@@ -19294,6 +19377,12 @@
         "kind": {
           "$ref": "#/$defs/RoutineProblemKind"
         },
+        "needs_you_at": {
+          "description": "When it needs a person, in Unix seconds: at once, or later for one\nthat may end by itself. Until then nobody has to be told.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "since": {
           "description": "Since when, in Unix seconds.",
           "format": "uint64",
@@ -19308,7 +19397,8 @@
       "required": [
         "kind",
         "text",
-        "since"
+        "since",
+        "needs_you_at"
       ],
       "type": "object"
     },
@@ -19327,6 +19417,11 @@
         {
           "const": "environment",
           "description": "The login shell its runs take their environment from failed.",
+          "type": "string"
+        },
+        {
+          "const": "mcp_server",
+          "description": "An MCP server it needs is not ready\n([`RoutineDefinition::mcp_servers`]). The daemon keeps trying it.",
           "type": "string"
         },
         {
@@ -19671,6 +19766,13 @@
         "folder": {
           "description": "Where its runs work.",
           "type": "string"
+        },
+        "mcp_servers": {
+          "description": "The MCP servers its runs can't do without, by identity, sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "permission_mode": {
           "$ref": "#/$defs/PermissionMode",

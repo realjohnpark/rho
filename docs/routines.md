@@ -36,17 +36,26 @@ rho routines run nightly-tests
 | `--agent <agent>` | The [agent](/subagents) its runs are. The default agent without one. |
 | `--permission-mode <mode>` | The [permission mode](/configuration/permissions) its runs open in. Without one, the mode your new sessions open in now. |
 | `--worktree` | Give each run a [git worktree](/daemon#sessions-in-worktrees) of its own. |
+| `--needs-mcp <server>` | An [MCP server](/integrations/mcp) its runs can't do without. Repeat it for more. |
 | `--workflow <name>`, `--inputs <json>` | Start this workflow of the folder, with these inputs, in place of a prompt. |
 
 The project's hooks, agents, plugins and OpenAPI tools load in its runs only if you trust them when you write the routine, with the same `RHO_TRUST_PROJECT_*` variables as [any session](/daemon#environment).
 
 ## What you agree to
 
-A routine acts for you while you are away, so Rho shows you everything it will do before its first run and before you turn it on: the folder, the agent, the permission mode, what it trusts, and the whole prompt or the workflow's source. Only you can say yes, at a terminal: Rho refuses a command an agent runs.
+A routine acts for you while you are away, so Rho shows you everything it will do before its first run and before you turn it on: the folder, the agent, the permission mode, what it trusts, the MCP servers it needs, and the whole prompt or the workflow's source. Only you can say yes, at a terminal: Rho refuses a command an agent runs.
 
 When any of that changes, such as its workflow's source or the file of an agent of yours that it runs as, the routine stops until you agree again. `rho routines` then shows it as stopped, and `rho routines on <id>` shows what it was before and what it is now. An update of the agents that come with Rho doesn't stop it.
 
-A routine also stops while something it names is missing, such as its folder, or while your login shell gives no environment. It goes on by itself once that is settled. What was asked for meanwhile waits.
+A routine also stops while something it names is missing, such as its folder, while your login shell gives no environment, or while an MCP server it needs is not ready. It goes on by itself once that is settled. What was asked for meanwhile waits.
+
+## MCP servers
+
+A routine's runs get the [MCP servers](/integrations/mcp) in your config and in your plugins. A server that only your editor passes to its own sessions is not among them. An agent on another runtime, such as Claude Code, gets none from Rho.
+
+Name those a run can't do without with `--needs-mcp`. Before you turn the routine on, Rho starts each once and shows how it is, with the way to fix one that is not ready, such as `rho mcp secret set` for a missing secret or `/mcp login` for a sign-in. The routine stays off until all are ready. The other servers its runs can use are listed too, since its agent may call them.
+
+A run sends nothing to its agent until each needed server connected. If one did not, the run waits, and Rho tries again. When a secret or a sign-in is missing, `rho routines` shows the routine as stopped at once. When a server only fails to start, it shows `trying again` for the first 10 minutes, and tries stay between a minute and 15 minutes apart.
 
 ## Runs
 

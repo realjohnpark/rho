@@ -240,14 +240,27 @@ pub struct RoutineProblem {
     pub text: String,
     /// Since when, in Unix seconds.
     pub since: u64,
+    /// When it needs a person, in Unix seconds: at once, or later for one
+    /// that may end by itself. Until then nobody has to be told.
+    pub needs_you_at: u64,
 }
 
 impl RoutineProblem {
+    /// One that needs a person at once.
     pub fn new(kind: RoutineProblemKind, text: impl Into<String>, since: u64) -> Self {
         Self {
             kind,
             text: text.into(),
             since,
+            needs_you_at: since,
+        }
+    }
+
+    /// It, needing a person only once it lasted `seconds`.
+    pub fn after(self, seconds: u64) -> Self {
+        Self {
+            needs_you_at: self.since.saturating_add(seconds),
+            ..self
         }
     }
 }
@@ -265,6 +278,9 @@ pub enum RoutineProblemKind {
     NotAgreed,
     /// The login shell its runs take their environment from failed.
     Environment,
+    /// An MCP server it needs is not ready
+    /// ([`RoutineDefinition::mcp_servers`]). The daemon keeps trying it.
+    McpServer,
     /// A kind a newer daemon sends that this crate does not know: show the
     /// text.
     #[serde(other)]
@@ -303,11 +319,28 @@ impl RoutineCounts {
 #[non_exhaustive]
 pub struct RoutineGetParams {
     pub routine: RoutineId,
+    /// Start each MCP server the routine needs once, to fill in
+    /// [`RoutineMcpServer::state`]. It takes as long as the slowest. Needs
+    /// [`super::ClientCapability::Answer`], since it runs commands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub probe_mcp: bool,
 }
 
 impl RoutineGetParams {
     pub fn new(routine: RoutineId) -> Self {
-        Self { routine }
+        Self {
+            routine,
+            probe_mcp: false,
+        }
+    }
+
+    /// It, with [`Self::probe_mcp`]: for a card a person is about to agree
+    /// to.
+    pub fn probing(self) -> Self {
+        Self {
+            probe_mcp: true,
+            ..self
+        }
     }
 }
 
@@ -388,6 +421,10 @@ pub struct RoutineDefinition {
     /// What it trusts the project in its folder with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trust: Vec<ProjectPart>,
+    /// The MCP servers its runs can't do without, by identity as in
+    /// [`super::MCP_LIST`]. A run starts only once each connected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
 }
 
 impl RoutineDefinition {
@@ -401,6 +438,7 @@ impl RoutineDefinition {
             permission_mode: None,
             worktree: false,
             trust: Vec::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -451,17 +489,72 @@ pub struct RoutineCard {
     /// What was agreed to before, when these terms differ from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed: Option<RoutineTerms>,
+    /// How each of the terms' [`RoutineTerms::mcp_servers`] is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<RoutineMcpServer>,
+    /// The other MCP servers its runs can use, by identity. They are not in
+    /// the terms: one more or less stops nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_mcp_servers: Vec<String>,
 }
 
 impl RoutineCard {
-    /// `terms`, which `revision` stands for, never agreed to before.
+    /// `terms`, which `revision` stands for, never agreed to before, with no
+    /// MCP servers.
     pub fn new(revision: String, terms: RoutineTerms) -> Self {
         Self {
             revision,
             terms,
             agreed: None,
+            mcp_servers: Vec::new(),
+            other_mcp_servers: Vec::new(),
         }
     }
+}
+
+/// An MCP server a routine needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct RoutineMcpServer {
+    pub identity: String,
+    /// Absent when it was not started to find out: the call did not ask to
+    /// ([`RoutineGetParams::probe_mcp`]), or it is the project's and nobody
+    /// agreed to trust it yet. [`ROUTINE_TURN_ON`] starts it then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<RoutineMcpState>,
+    /// What is wrong and how to fix it, on one line, for one that is not
+    /// ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl RoutineMcpServer {
+    /// `identity`, not started to find out how it is.
+    pub fn new(identity: impl Into<String>) -> Self {
+        Self {
+            identity: identity.into(),
+            state: None,
+            error: None,
+        }
+    }
+}
+
+/// How an MCP server a routine needs is. Protocol minors may add values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RoutineMcpState {
+    Ready,
+    /// The routine's runs have no such server, or it is disabled or invalid.
+    NotConfigured,
+    NeedsSecret,
+    NeedsLogin,
+    /// It did not start or answer.
+    Failed,
+    /// A state a newer daemon sends that this crate does not know.
+    #[serde(other)]
+    #[schemars(extend("x-rho-other" = true))]
+    Unknown,
 }
 
 /// Everything about a routine a person agrees to by turning it on. A change
@@ -491,6 +584,9 @@ pub struct RoutineTerms {
     /// What it trusts the project in its folder with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trust: Vec<ProjectPart>,
+    /// The MCP servers its runs can't do without, by identity, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
 }
 
 impl RoutineTerms {
@@ -511,6 +607,7 @@ impl RoutineTerms {
             agent_definition: None,
             permission_mode,
             trust: Vec::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }

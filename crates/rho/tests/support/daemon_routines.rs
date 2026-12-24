@@ -21,10 +21,10 @@ use super::{
     sessions::{Sandbox, WORKFLOW, WORKFLOW_AGENT},
 };
 
-const PROMPT: &str = "look at the build";
+pub(super) const PROMPT: &str = "look at the build";
 const TITLE: &str = "Build watch";
 
-fn id() -> RoutineId {
+pub(super) fn id() -> RoutineId {
     RoutineId::new("build-watch")
 }
 
@@ -32,14 +32,14 @@ fn origin() -> Option<MessageOrigin> {
     Some(MessageOrigin::routine(id(), TITLE))
 }
 
-fn definition(sandbox: &Sandbox, prompt: &str) -> RoutineDefinition {
+pub(super) fn definition(sandbox: &Sandbox, prompt: &str) -> RoutineDefinition {
     let task = RoutineTask::prompt(prompt);
     let mut definition = RoutineDefinition::new(TITLE.into(), sandbox.workspace.clone(), task);
     definition.permission_mode = Some(PermissionMode::Plan);
     definition
 }
 
-async fn show(client: &Client) -> RoutineGetResponse {
+pub(super) async fn show(client: &Client) -> RoutineGetResponse {
     client
         .request::<RoutineGet>(&RoutineGetParams::new(id()))
         .await
@@ -51,7 +51,7 @@ async fn card(client: &Client) -> RoutineCard {
 }
 
 /// Writes the routine and turns it on, as a person who read its card.
-async fn turn_on(sandbox: &Sandbox, client: &Client, definition: RoutineDefinition) {
+pub(super) async fn turn_on(sandbox: &Sandbox, client: &Client, definition: RoutineDefinition) {
     client
         .request::<RoutineSave>(&RoutineSaveParams::new(
             id(),
@@ -68,7 +68,7 @@ async fn turn_on(sandbox: &Sandbox, client: &Client, definition: RoutineDefiniti
 }
 
 /// Asks for a run under what was agreed to before.
-async fn run(client: &Client) -> Result<RoutineRun, Option<ErrorCode>> {
+pub(super) async fn run(client: &Client) -> Result<RoutineRun, Option<ErrorCode>> {
     client
         .request::<RoutineRunNow>(&RoutineRunParams::new(id(), /*agree*/ None))
         .await
@@ -80,7 +80,11 @@ async fn run(client: &Client) -> Result<RoutineRun, Option<ErrorCode>> {
 }
 
 /// The routine once its one run is in `state`.
-async fn ran(sandbox: &Sandbox, client: &Client, state: RoutineRunState) -> RoutineGetResponse {
+pub(super) async fn ran(
+    sandbox: &Sandbox,
+    client: &Client,
+    state: RoutineRunState,
+) -> RoutineGetResponse {
     let last = std::sync::Mutex::new(String::new());
     let seen = || format!(" (last seen: {})", last.lock().unwrap());
     let what = format!("the run to be {state:?}");
@@ -95,14 +99,14 @@ async fn ran(sandbox: &Sandbox, client: &Client, state: RoutineRunState) -> Rout
 }
 
 /// The jobs of sessions a routine started.
-async fn tagged_jobs(client: &Client) -> Vec<JobSummary> {
+pub(super) async fn tagged_jobs(client: &Client) -> Vec<JobSummary> {
     let listed = client.request::<JobList>(&JobListParams {}).await.unwrap();
     let jobs = listed.jobs.into_iter();
     jobs.filter(|job| job.routine.is_some()).collect()
 }
 
 /// The tag of each saved session.
-async fn saved_tags(client: &Client) -> Vec<Option<RoutineTag>> {
+pub(super) async fn saved_tags(client: &Client) -> Vec<Option<RoutineTag>> {
     let listed = client
         .request::<SessionListDetailed>(&SessionListParams::default())
         .await
@@ -181,7 +185,7 @@ impl Hold {
     }
 }
 
-fn kill(mut daemon: Child) {
+pub(super) fn kill(mut daemon: Child) {
     daemon.kill().unwrap();
     daemon.wait().unwrap();
 }

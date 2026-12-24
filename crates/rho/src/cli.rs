@@ -645,6 +645,10 @@ pub struct NewRoutineArgs {
     /// Give each run a git worktree of its own.
     #[arg(long)]
     pub worktree: bool,
+    /// An MCP server its runs can't do without, by its name in `rho mcp
+    /// list`. May be repeated.
+    #[arg(long = "needs-mcp", value_name = "SERVER")]
+    pub needs_mcp: Vec<String>,
     /// Start this workflow of the folder instead of a prompt.
     #[arg(long, value_name = "NAME", conflicts_with = "prompt")]
     pub workflow: Option<String>,

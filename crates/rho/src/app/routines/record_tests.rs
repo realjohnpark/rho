@@ -29,7 +29,7 @@ fn a_refused_routine_names_the_field() {
         change(&mut changed);
         check(&changed).err().map(|refused| refused.field)
     };
-    let cases: [(fn(&mut RoutineDefinition), _); 9] = [
+    let cases: [(fn(&mut RoutineDefinition), _); 10] = [
         (|_| {}, None),
         (|d| d.title = " ".into(), Some("title")),
         (|d| d.title = "a\nb".into(), Some("title")),
@@ -42,6 +42,7 @@ fn a_refused_routine_names_the_field() {
         (|d| d.task = RoutineTask::Unknown, Some("task")),
         (|d| d.agent = Some(String::new()), Some("agent")),
         (|d| d.trust = vec![ProjectPart::Unknown], Some("trust")),
+        (|d| d.mcp_servers = vec![" ".into()], Some("mcp_servers")),
     ];
     for (index, (change, field)) in cases.into_iter().enumerate() {
         assert_eq!(refused_by(change), field, "case {index}");
