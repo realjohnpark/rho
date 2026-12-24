@@ -28,7 +28,8 @@
 //! which clients list, show, link and unlink, are in [`pull_requests`]; the
 //! ids of a session's input requests across its reloads are in
 //! [`input_ids`]; a session's ended background work, which a client that
-//! came later lists, is in [`ended_background`]; a secret a person gives a
+//! came later lists, is in [`ended_background`]; what a routine runs with
+//! nobody attached, also across the daemon's end, is in `routines`; a secret a person gives a
 //! session's commands is in [`session_secrets`]; a daemon that runs out of
 //! open files is in [`open_files`].
 
@@ -143,6 +144,11 @@ mod steer_retries;
 
 #[path = "support/git_repo.rs"]
 mod git_repo;
+
+// Its runs hold still where a test kills the daemon.
+#[cfg(unix)]
+#[path = "support/daemon_routines.rs"]
+mod routines;
 
 #[path = "support/daemon_tool_output.rs"]
 mod tool_output;

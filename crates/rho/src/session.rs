@@ -31,6 +31,7 @@ mod lease;
 mod loaded_history;
 mod mark;
 mod persistence;
+mod provenance;
 pub(crate) mod recall;
 pub(crate) mod search;
 mod search_evidence;
@@ -82,6 +83,7 @@ pub(crate) use lease::{is_held_alone, InUseBy, SessionInUse};
 use lease::{LeasePurpose, SessionLease};
 pub(crate) use mark::{MarkChange, NewMark, SessionMark};
 pub(crate) use persistence::NoSessionFound;
+pub(crate) use provenance::{SessionProvenance, SessionStarter};
 pub(crate) use title::TitleRejected;
 pub(crate) use transcript::SnapshotError;
 pub(crate) use tree_reader::{read_saved_tree, KeptByAgent, TreeReader};
@@ -122,6 +124,9 @@ pub struct SessionSummary {
     /// The session that started this one through session control, by id:
     /// see `SessionProvenance::started_by`.
     pub started_by: Option<String>,
+    /// The routine whose run the session is, as its header records it. A
+    /// row a rho before routines indexed again lacks it.
+    pub(crate) routine: Option<rho_protocol::RoutineTag>,
     /// The runtime that runs the session's turns, where its file names one:
     /// the one the latest handoff on the active branch moved them to, else
     /// the one its header names. `None` leaves it to [`Self::agent`]
@@ -189,35 +194,6 @@ impl SessionOrigin {
         match self {
             Self::Interactive | Self::Acp | Self::Daemon | Self::Unknown => true,
             Self::Run | Self::Subagent | Self::WorkflowNode | Self::Fork => false,
-        }
-    }
-}
-
-/// Where a new session came from, as its header records it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SessionProvenance {
-    /// The host that created it.
-    pub(crate) origin: SessionOrigin,
-    /// The saved session that owns it, such as a subagent's parent or the
-    /// session a fork forks, by its id and workspace: the same id can be
-    /// saved in two workspaces. Deleting that session deletes this one with
-    /// it.
-    pub(crate) parent: Option<SessionTarget>,
-    /// The session whose turn started this one through session control
-    /// (`rho/session/new`'s `parent`), by id, which listings report so a
-    /// client can show it under that session. Unlike `parent`, a delete
-    /// never follows it: deleting the session that started this one leaves
-    /// this one, still naming it.
-    pub(crate) started_by: Option<String>,
-}
-
-impl From<SessionOrigin> for SessionProvenance {
-    /// A session no other session started.
-    fn from(origin: SessionOrigin) -> Self {
-        Self {
-            origin,
-            parent: None,
-            started_by: None,
         }
     }
 }

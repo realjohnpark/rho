@@ -24,6 +24,7 @@ There is one daemon per user and Rho home (`~/.rho`, or `$RHO_HOME`). Rho starts
 | `rho worktrees prune [--dry-run]` | Remove worktrees that are clean and merged ([Sessions in worktrees](#sessions-in-worktrees)). |
 | `rho worktrees status` | Show each worktree's size and what a prune would free. |
 | `rho worktrees delete <WORKTREE>...` | Delete worktrees and their uncommitted changes, after showing what each loses ([Deleting worktrees](/automation-cli#deleting-worktrees)). |
+| `rho routines` | Keep prompts and workflows that run with nobody attached ([Routines](/routines)). |
 | `rho mcp serve` | Let another agent start and follow your sessions ([MCP server](/mcp-server)). |
 
 `rho daemon status`, `rho daemon stop`, and `rho attach` never start a daemon. With none running, they print `rho daemon is not running` and exit with status 1.

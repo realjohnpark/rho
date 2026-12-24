@@ -338,6 +338,10 @@ pub(super) enum SessionEntry {
         /// recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_by: Option<String>,
+        /// The routine whose run the session is (see
+        /// `SessionProvenance::routine`); `None` for any other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<rho_protocol::RoutineTag>,
         /// What runs the session's turns; `None` for Rho's own loop, and in
         /// a file written before engines were recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -530,6 +534,7 @@ impl Session {
             origin: Some(provenance.origin),
             parent_session: provenance.parent.clone(),
             started_by: provenance.started_by.clone(),
+            routine: provenance.routine.clone(),
             engine: engine.cloned(),
         })?;
         let id = agent.map(|agent| agent.id.as_str());
@@ -776,6 +781,7 @@ pub(super) fn test_transcript(cwd: &Path, id: &str, created_at: u64, prompts: &[
         origin: None,
         parent_session: None,
         started_by: None,
+        routine: None,
         engine: None,
     };
     let mut entries = vec![header];

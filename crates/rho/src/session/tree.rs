@@ -376,6 +376,7 @@ pub(crate) struct SessionTree {
     /// The header's `agent_id`: the agent the session runs as.
     agent: Option<String>,
     started_by: Option<String>,
+    routine: Option<rho_protocol::RoutineTag>,
     /// The runtime the header names ([`SessionEngine::runtime`]).
     runtime: Option<rho_protocol::AgentRuntime>,
     created_at: Option<u64>,
@@ -730,6 +731,7 @@ impl SessionTree {
             origin,
             parent_session,
             started_by,
+            routine,
             engine,
             ..
         } = serde_json::from_str(&header)?
@@ -743,6 +745,7 @@ impl SessionTree {
             parent_session,
             agent: agent_id,
             started_by,
+            routine,
             runtime: engine.as_ref().and_then(SessionEngine::runtime),
             created_at: parse_timestamp(&timestamp),
             version: Some(version),
@@ -801,6 +804,7 @@ impl SessionTree {
                 agent: self.agent.clone(),
                 started_by: self.started_by.clone(),
                 runs_on: self.named_runtime()?,
+                routine: self.routine.clone(),
                 mark: None,
             },
             file_size,
@@ -831,6 +835,7 @@ impl SessionTree {
                 origin,
                 parent_session,
                 started_by,
+                routine,
                 engine,
                 ..
             } => {
@@ -851,6 +856,7 @@ impl SessionTree {
                 self.parent_session = parent_session;
                 self.agent = agent_id;
                 self.started_by = started_by;
+                self.routine = routine;
                 self.runtime = engine.as_ref().and_then(SessionEngine::runtime);
                 if let Some(created) = parse_timestamp(&timestamp) {
                     self.created_at = Some(created);

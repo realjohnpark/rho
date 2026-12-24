@@ -719,6 +719,12 @@ pub enum DaemonFeature {
     /// A daemon of an earlier minor does not serve the method, so a client
     /// tells one that does by this name until then.
     HostFsWrite,
+    /// It serves the `rho/routine/*` methods, such as
+    /// [`super::ROUTINE_LIST`], runs the routines, and names the routine of
+    /// each session one started ([`super::JobSummary::routine`],
+    /// [`super::DetailedSessionSummary::routine`]). A daemon that does not
+    /// name it answers them with [`crate::ErrorCode::MethodNotFound`].
+    Routines,
     /// A feature a newer daemon names that this crate does not know.
     #[serde(other)]
     #[schemars(extend("x-rho-other" = true))]

@@ -17,6 +17,7 @@ use crate::{
     server_host::{Caller, HostCall, HostService as _},
     server_mcp_status::McpStatusService as _,
     server_mesh::MeshCall,
+    server_routines::RoutineCall,
     server_skills::SkillsCall,
     server_sync::SyncCall,
     server_worktrees::WorktreeService as _,
@@ -159,6 +160,7 @@ pub(crate) enum ServiceCall {
     RefreshModels(ModelRefreshParams),
     GlobalFiles(GlobalFilesCall),
     Skills(SkillsCall),
+    Routine(RoutineCall),
     Sync(SyncCall),
     Browser(BrowserCall),
     Mesh(MeshCall),
@@ -191,6 +193,9 @@ impl ServiceCall {
             }
             method if method.starts_with(SkillsCall::PREFIX) => {
                 SkillsCall::decode(method, params).map(Self::Skills)
+            }
+            method if method.starts_with(RoutineCall::PREFIX) => {
+                RoutineCall::decode(method, params).map(Self::Routine)
             }
             method if method.starts_with(SyncCall::PREFIX) => {
                 SyncCall::decode(method, params).map(Self::Sync)
@@ -492,6 +497,7 @@ impl ServiceCall {
             | Self::SeeSession(_)
             | Self::GlobalFiles(_)
             | Self::Skills(_)
+            | Self::Routine(_)
             | Self::Sync(_) => None,
         }
     }
@@ -616,6 +622,7 @@ impl ServiceCall {
             | Self::RefreshModels(_)
             | Self::GlobalFiles(_)
             | Self::Skills(_)
+            | Self::Routine(_)
             | Self::Sync(_)
             | Self::Mesh(_) => Schedule::OwnTask,
             Self::Host(call) if call.in_place() => Schedule::InPlace,
@@ -924,6 +931,7 @@ impl ServiceCall {
             }
             Self::GlobalFiles(call) => call.run(service),
             Self::Skills(call) => call.run(service),
+            Self::Routine(call) => call.run(service.host().routines()),
             Self::Sync(call) => call.run(service),
             Self::Mesh(call) => boxed(|| call.run(service.host().mesh(), caller.clone())),
             Self::Browser(call) => boxed(|| call.run(service, caller.connection)),

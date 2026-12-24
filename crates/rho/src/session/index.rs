@@ -262,6 +262,7 @@ pub(super) fn record_created(
             origin: Some(provenance.origin),
             agent: agent.map(str::to_owned),
             started_by: provenance.started_by,
+            routine: provenance.routine,
             runs_on: engine.and_then(SessionEngine::runtime),
             mark: None,
         },
@@ -457,6 +458,12 @@ struct StampedAgentStarter {
     read_at: FileStamp,
     agent: Option<String>,
     started_by: Option<String>,
+    /// [`SessionSummary::routine`]. A row an older build stamped lacks it
+    /// and still reads as current: that build knows no routine, so only a
+    /// routine's session it indexed again is missing it, which a listing
+    /// then reads from the session's job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routine: Option<rho_protocol::RoutineTag>,
     /// [`SessionSummary::runs_on`], a transcript fact read with these at the
     /// same stamp, under the name an older build reads it by.
     #[serde(
@@ -481,6 +488,7 @@ impl StampedAgentStarter {
             read_at: FileStamp(record.file_size, record.file_mtime),
             agent: record.summary.agent.clone(),
             started_by: record.summary.started_by.clone(),
+            routine: record.summary.routine.clone(),
             runs_on: record.summary.runs_on,
             reads_handoff: true,
             reads_runtime: true,
@@ -677,8 +685,15 @@ fn summary_from_row(
     spelling: &RootSpelling,
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<SessionSummary> {
-    let (agent, started_by, runs_on) = StampedAgentStarter::decode(row.get(11)?)
-        .map(|stamped| (stamped.agent, stamped.started_by, stamped.runs_on))
+    let (agent, started_by, routine, runs_on) = StampedAgentStarter::decode(row.get(11)?)
+        .map(|stamped| {
+            (
+                stamped.agent,
+                stamped.started_by,
+                stamped.routine,
+                stamped.runs_on,
+            )
+        })
         .unwrap_or_default();
     Ok(SessionSummary {
         id: row.get(0)?,
@@ -696,6 +711,7 @@ fn summary_from_row(
         origin: row.get::<_, Option<String>>(10)?.and_then(decode_origin),
         agent,
         started_by,
+        routine,
         runs_on,
         mark: SessionMark::decode(row.get(12)?),
     })

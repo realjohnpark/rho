@@ -166,6 +166,7 @@ fn v4_tree_session_summary_matches_active_display() {
                 origin: None,
                 parent_session: None,
                 started_by: None,
+                routine: None,
                 engine: None,
             },
             SessionEntry::Node {

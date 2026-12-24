@@ -58,6 +58,7 @@ mod control;
 mod http_server;
 mod lasts;
 pub(crate) mod remotes;
+mod routines;
 mod status;
 pub(crate) mod token_store;
 pub(crate) mod tokens;
@@ -254,6 +255,9 @@ impl ServerHandler for SessionTools {
                 tool
             }));
         }
+        if routines::any_kept() {
+            tools.push(routines::tool());
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -263,6 +267,15 @@ impl ServerHandler for SessionTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         self.note_use(&context, request_client(&context).as_ref());
+        if request.name == routines::NAME {
+            let caller = self.caller(&context)?;
+            let arguments = request.arguments.unwrap_or_default();
+            return Ok(match routines::call(caller.scope(), arguments).await {
+                Ok(value) => CallToolResult::success(vec![ContentBlock::text(value)]),
+                Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
+            }
+            .into());
+        }
         // Refused before anything runs. Stdio serves no watch tools.
         let tool = match &self.transport {
             Transport::Stdio { .. } => ServedTool::core(&request.name),

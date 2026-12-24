@@ -184,6 +184,10 @@ pub(super) struct JobRecord {
     /// `None` for every other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) started_by_machine: Option<rho_protocol::MachineStarter>,
+    /// The routine whose run a session job's session is. `None` for every
+    /// other job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) routine: Option<rho_protocol::RoutineTag>,
     /// What a session job's turn under way, or its last, may do through
     /// session control (#1780): the session's own depth and the scope the
     /// request that started the turn asked for, held to `grant_limit` (see
@@ -602,6 +606,7 @@ impl JobRecord {
             parent,
             parent_address: None,
             started_by_machine: None,
+            routine: None,
             grant: CallerContext::ROOT,
             grant_limit: None,
             admission: Admission::Immediate,

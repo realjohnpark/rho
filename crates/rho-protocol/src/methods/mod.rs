@@ -101,6 +101,13 @@
 //! | [`WORKTREE_PRUNE`] | [`WorktreePruneParams`] | [`WorktreePruneResponse`] |
 //! | [`WORKTREE_LIST`] | [`WorktreeListParams`] | [`WorktreeListResponse`] |
 //! | [`WORKTREE_DELETE`] | [`WorktreeDeleteParams`] | [`WorktreeDeleteResponse`] |
+//! | [`ROUTINE_LIST`] | [`RoutineListParams`] | [`RoutineListResponse`] |
+//! | [`ROUTINE_GET`] | [`RoutineGetParams`] | [`RoutineGetResponse`] |
+//! | [`ROUTINE_SAVE`] | [`RoutineSaveParams`] | [`RoutineChangeResponse`] |
+//! | [`ROUTINE_TURN_ON`] | [`RoutineTurnOnParams`] | [`RoutineChangeResponse`] |
+//! | [`ROUTINE_PAUSE`] | [`RoutinePauseParams`] | [`RoutineChangeResponse`] |
+//! | [`ROUTINE_RUN`] | [`RoutineRunParams`] | [`RoutineRunResponse`] |
+//! | [`ROUTINE_REMOVE`] | [`RoutineRemoveParams`] | [`RoutineRemoveResponse`] |
 //! | [`RUNTIME_LIST`] | [`RuntimeListParams`] | [`RuntimeListResponse`] |
 //! | [`RUNTIME_INSTALL`] | [`RuntimeInstallParams`] | [`RuntimeInstallResponse`] |
 //! | [`RUNTIME_SIGN_IN_STATUS`] | [`RuntimeSignInStatusParams`] | [`RuntimeSignInStatusResponse`] |
@@ -199,6 +206,7 @@
 //! | [`CONFIG_CHANGED`] | [`ConfigChangedParams`] |
 //! | [`MODEL_CHANGED`] | [`ModelList`] |
 //! | [`JOB_CHANGED`] | [`JobChangedParams`] |
+//! | [`ROUTINE_CHANGED`] | [`RoutineListResponse`] |
 //! | [`DAEMON_STOPPING`] | [`DaemonStoppingParams`] |
 //! | [`BROWSER_FRAME`] | [`BrowserFrameParams`] |
 //! | [`BROWSER_CURSOR`] | [`BrowserCursorParams`] |
@@ -274,6 +282,7 @@ mod providers;
 mod pull_request;
 mod pull_request_custom;
 mod pull_request_detail;
+mod routine;
 mod runtime;
 mod runtime_login;
 mod seen;
@@ -357,6 +366,7 @@ pub use providers::*;
 pub use pull_request::*;
 pub use pull_request_custom::*;
 pub use pull_request_detail::*;
+pub use routine::*;
 pub use runtime::*;
 pub use runtime_login::*;
 pub use seen::*;
@@ -807,6 +817,13 @@ protocol! {
         WorktreePrune = WORKTREE_PRUNE: WorktreePruneParams => WorktreePruneResponse,
         WorktreeList = WORKTREE_LIST: WorktreeListParams => WorktreeListResponse,
         WorktreeDelete = WORKTREE_DELETE: WorktreeDeleteParams => WorktreeDeleteResponse,
+        RoutineList = ROUTINE_LIST: RoutineListParams => RoutineListResponse,
+        RoutineGet = ROUTINE_GET: RoutineGetParams => RoutineGetResponse,
+        RoutineSave = ROUTINE_SAVE: RoutineSaveParams => RoutineChangeResponse,
+        RoutineTurnOn = ROUTINE_TURN_ON: RoutineTurnOnParams => RoutineChangeResponse,
+        RoutinePause = ROUTINE_PAUSE: RoutinePauseParams => RoutineChangeResponse,
+        RoutineRunNow = ROUTINE_RUN: RoutineRunParams => RoutineRunResponse,
+        RoutineRemove = ROUTINE_REMOVE: RoutineRemoveParams => RoutineRemoveResponse,
         RuntimeList = RUNTIME_LIST: RuntimeListParams => RuntimeListResponse,
         RuntimeInstallMethod = RUNTIME_INSTALL: RuntimeInstallParams => RuntimeInstallResponse,
         RuntimeSignInStatus = RUNTIME_SIGN_IN_STATUS: RuntimeSignInStatusParams => RuntimeSignInStatusResponse,
@@ -926,6 +943,7 @@ protocol! {
         ConfigChangedNotification = CONFIG_CHANGED: ConfigChangedParams,
         ModelChangedNotification = MODEL_CHANGED: ModelList,
         JobChangedNotification = JOB_CHANGED: JobChangedParams,
+        RoutineChangedNotification = ROUTINE_CHANGED: RoutineListResponse,
         DaemonStoppingNotification = DAEMON_STOPPING: DaemonStoppingParams,
         BrowserFrameNotification = BROWSER_FRAME: BrowserFrameParams,
         BrowserCursorNotification = BROWSER_CURSOR: BrowserCursorParams,

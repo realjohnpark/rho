@@ -24,6 +24,7 @@ fn summary(id: &str, cwd: &Path, updated_at: u64, message_count: u64) -> Session
         origin: None,
         agent: None,
         started_by: None,
+        routine: None,
         runs_on: None,
         mark: None,
     }
@@ -208,6 +209,7 @@ fn an_owner_lists_the_sessions_it_owns_and_no_others() {
         origin,
         parent: Some(parent.clone()),
         started_by: None,
+        routine: None,
     };
     saved(root.path(), &here, "owner", SessionOrigin::Daemon.into());
     saved(
@@ -238,6 +240,7 @@ fn an_owner_lists_the_sessions_it_owns_and_no_others() {
         origin: SessionOrigin::Daemon,
         parent: None,
         started_by: Some("owner".to_owned()),
+        routine: None,
     };
     saved(root.path(), &here, "started", started);
     saved(root.path(), &here, "other", SessionOrigin::Daemon.into());

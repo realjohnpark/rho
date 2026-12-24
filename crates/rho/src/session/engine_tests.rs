@@ -27,6 +27,7 @@ fn an_engine_sessions_file_keeps_its_engine_and_its_one_turn() {
         origin: SessionOrigin::Subagent,
         parent: Some(SessionTarget::new("parent", workspace.path())),
         started_by: None,
+        routine: None,
     };
     let id = rho_sdk::SessionId::new().to_string();
     let session = Session::create_on_engine_in_root(
@@ -95,6 +96,7 @@ fn an_engine_sessions_reply_shows_under_its_prompt() {
                 origin: SessionOrigin::Subagent,
                 parent: Some(SessionTarget::new("parent", workspace.path())),
                 started_by: None,
+                routine: None,
             },
             &engine,
         )

@@ -133,6 +133,7 @@ mod server_mesh;
 mod server_outbox;
 mod server_read;
 mod server_route;
+mod server_routines;
 mod server_session_order;
 mod server_settings;
 mod server_skills;
@@ -161,7 +162,7 @@ pub use compression_switch::COMPRESSION_ENV;
 #[cfg(not(target_family = "wasm"))]
 pub use endpoint::{DaemonEndpoint, SocketPathTooLong};
 pub use error::ErrorCode;
-pub use forward::{ConfigWatch, JobWatch, ModelWatch};
+pub use forward::{ConfigWatch, JobWatch, ModelWatch, RoutineWatch};
 pub use frame_stream::{frame_channel, FrameReceiver, FrameSender, FrameStream, FrameStreamClosed};
 pub use host_streams::{HostStreamClosed, HostStreamWriter, StreamPacing, TryWriteError};
 pub use jsonrpc::{
@@ -203,6 +204,7 @@ pub use server_host_shell::ShellService;
 pub use server_linked::LinkedService;
 pub use server_mcp_status::McpStatusService;
 pub use server_mesh::MeshService;
+pub use server_routines::RoutineService;
 pub use server_session_order::{InTurnCall, SessionOrder};
 pub use server_settings::SettingsService;
 pub use server_upload::UploadService;

@@ -25,6 +25,7 @@ use crate::{
     server_linked::LinkedService,
     server_mcp_status::McpStatusService,
     server_mesh::MeshService,
+    server_routines::RoutineService,
     server_worktrees::WorktreeService,
     ConnectionId, DaemonIdentity, ErrorCode, RpcError,
 };
@@ -502,6 +503,12 @@ pub trait HostService: Send + Sync {
     fn worktrees(&self) -> &impl WorktreeService {
         &NoHost
     }
+
+    /// What answers `rho/routine/*`: see [`crate::RoutineService`]. A host
+    /// that keeps this answers each with [`ErrorCode::MethodNotFound`].
+    fn routines(&self) -> &impl RoutineService {
+        &NoHost
+    }
 }
 
 /// What [`crate::Service::host`] hands out unless overridden: a service
@@ -531,6 +538,8 @@ impl ControlService for NoHost {}
 impl McpStatusService for NoHost {}
 
 impl WorktreeService for NoHost {}
+
+impl RoutineService for NoHost {}
 
 /// A host call whose params decoded.
 pub(crate) enum HostCall {

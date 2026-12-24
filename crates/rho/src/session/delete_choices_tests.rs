@@ -19,6 +19,7 @@ fn save(root: &Path, cwd: &Path, id: &str, starter: Option<&str>, choice: &Saved
             origin: SessionOrigin::Daemon,
             parent: None,
             started_by: starter.map(str::to_owned),
+            routine: None,
         },
     )
     .unwrap();
@@ -114,6 +115,7 @@ fn preflight_refuses_a_header_only_follower_needing_a_copy() {
             origin: SessionOrigin::Daemon,
             parent: None,
             started_by: Some("lead".into()),
+            routine: None,
         },
     )
     .unwrap();

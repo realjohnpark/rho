@@ -148,6 +148,11 @@ impl Sessions {
         drained
     }
 
+    /// Cancelled once the daemon starts stopping.
+    pub(in crate::app::daemon_host) fn stopping(&self) -> rho_sdk::CancellationToken {
+        self.stopping.clone()
+    }
+
     /// `Ok` until the daemon starts stopping, then the refusal every new
     /// session, prompt, and attach gets.
     pub(super) fn refuse_when_stopping(&self) -> Result<(), RpcError> {

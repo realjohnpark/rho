@@ -298,6 +298,7 @@ async fn an_agents_session_opens_in_no_looser_a_mode_than_it_had() {
             origin: SessionOrigin::Daemon,
             parent: None,
             started_by: None,
+            routine: None,
         },
     )
     .unwrap();

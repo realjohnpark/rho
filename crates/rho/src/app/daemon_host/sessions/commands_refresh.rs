@@ -4,14 +4,26 @@
 //! since the session's options were last listed joins its menu, and its
 //! clients hear of it as an options change.
 
-use std::sync::PoisonError;
+use std::{path::Path, sync::PoisonError};
 
 use rho_protocol::{
     ErrorCode, RpcError, SessionCommandsRefreshParams, SessionCommandsRefreshResponse,
 };
 
-use super::{inspect, Sessions};
+use super::{inspect, turn::DAEMON_COMMANDS, Sessions};
 use crate::app::session_options::CommandMenu;
+
+/// The commands a new daemon session in `cwd`, on the process config
+/// `config`, lists as it opens, before its MCP servers connect: with the
+/// tools `capabilities` grants its agent, none for an agent on another
+/// runtime. Reads the files, so not for a runtime thread.
+pub(crate) fn new_session_commands(
+    cwd: &Path,
+    capabilities: Option<&crate::agent::AgentCapabilities>,
+    config: &crate::config::Config,
+) -> Vec<rho_protocol::SessionCommand> {
+    CommandMenu::new_session(cwd, capabilities, DAEMON_COMMANDS).list(config)
+}
 
 /// What a session of Rho's loop lists its command menu from, and which
 /// listing its feed shows: each listing that reaches the feed bumps

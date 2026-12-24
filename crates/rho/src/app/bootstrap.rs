@@ -27,6 +27,7 @@ use super::{
     automation, cli_config,
     config_repository::ConfigRepository,
     daemon_cli, doctor_cli, forge_cli, interactive, login, machines_cli, mcp_cli, plugins_cli,
+    routines_cli,
     sdk_config::SdkBootstrapOptions,
     session_runtime::LeftOut,
     sessions_cli, workflow_cli, worktrees_cli,
@@ -233,6 +234,11 @@ async fn dispatch_early_command(cli: &Cli) -> anyhow::Result<EarlyDispatch> {
     if let Some(Command::Machines { command, json }) = &cli.command {
         return Ok(EarlyDispatch::Handled(
             machines_cli::run(command.clone(), *json).await,
+        ));
+    }
+    if let Some(Command::Routines { command, json }) = &cli.command {
+        return Ok(EarlyDispatch::Handled(
+            routines_cli::run(command.clone(), *json).await,
         ));
     }
     if let Some(Command::Worktrees { command }) = &cli.command {

@@ -32,6 +32,7 @@ use super::{
     machine_shell::Shells,
     machine_update::{self, Daemon, RhoInstall, Updates},
     mesh::Mesh,
+    routines::{RoutineCalls, Routines},
     runtime_installs::{LoginEnvironment, RuntimeInstalls},
     runtime_logins, runtime_sign_in,
     sessions::session_environment,
@@ -74,6 +75,8 @@ pub(super) struct Machine {
     /// Shared with the sessions, which remove those of dropped ones.
     made_folders: std::sync::Arc<super::machine_fs::MadeFolders>,
     pub(super) uploads: super::sessions::uploads::Service,
+    /// Answers `rho/routine/*`.
+    routines: RoutineCalls,
 }
 
 impl Machine {
@@ -96,6 +99,14 @@ impl Machine {
     /// `logins`, the daemon's.
     pub(super) fn with_logins(self, logins: std::sync::Arc<Logins>) -> Self {
         Self { logins, ..self }
+    }
+
+    /// The machine, whose `rho/routine/*` reaches `routines`.
+    pub(super) fn with_routines(self, routines: std::sync::Arc<Routines>) -> Self {
+        Self {
+            routines: RoutineCalls::of(routines),
+            ..self
+        }
     }
 
     /// The machine of the daemon `this_machine`, which its links name,
@@ -193,6 +204,8 @@ impl Machine {
             sessions: Default::default(),
             made_folders: std::sync::Arc::new(super::machine_fs::MadeFolders::new(rho_home)),
             uploads: super::sessions::uploads::Service::default(),
+            // None; the daemon's machine hands over its own.
+            routines: RoutineCalls::default(),
             login,
         }
     }
@@ -320,6 +333,10 @@ impl HostService for Machine {
 
     fn uploads(&self) -> &impl rho_protocol::UploadService {
         &self.uploads
+    }
+
+    fn routines(&self) -> &impl rho_protocol::RoutineService {
+        &self.routines
     }
 
     fn restart_asked(&self, caller: &Caller) {

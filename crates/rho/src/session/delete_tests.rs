@@ -111,6 +111,7 @@ fn delete_takes_child_sessions_recursively() {
                     origin: SessionOrigin::Subagent,
                     parent: Some(target(parent)),
                     started_by: None,
+                    routine: None,
                 },
                 None => SessionOrigin::Interactive.into(),
             };
@@ -181,6 +182,7 @@ fn deleting_a_starter_leaves_the_sessions_it_started() {
         origin: SessionOrigin::Daemon,
         parent: None,
         started_by: Some("lead".into()),
+        routine: None,
     };
     Session::create_with_id_in_root(sessions.path(), workspace.path(), "worker", None, started)
         .unwrap();
@@ -225,6 +227,7 @@ fn refused_child_session_keeps_its_parent() {
                 origin: SessionOrigin::Subagent,
                 parent: Some(parent.clone()),
                 started_by: None,
+                routine: None,
             },
         };
         Session::create_with_id_in_root(sessions.path(), workspace.path(), id, None, provenance)
@@ -334,6 +337,7 @@ fn delete_check_refuses_as_the_delete_would_and_deletes_nothing() {
                     origin: SessionOrigin::Subagent,
                     parent: Some(parent.clone()),
                     started_by: None,
+                    routine: None,
                 },
             };
             Session::create_with_id_in_root(sessions.path(), workspace.path(), id, None, provenance)

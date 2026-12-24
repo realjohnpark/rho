@@ -76,7 +76,7 @@ use crate::{
     caller_context::CallerContext,
     config::Config,
     permission::PermissionMode,
-    session::{SavedAgent, SavedRoot, Session as StoredSession},
+    session::{SavedAgent, SavedRoot, Session as StoredSession, SessionStarter},
     session_environment::{Ambient, SessionEnvironment},
     session_temp_dir::{self, SessionTempDir},
     tools::mcp::McpAuthorizationMode,
@@ -125,15 +125,15 @@ pub(super) struct OpensUnder<'a> {
 /// What a session opens from.
 pub(super) enum Opening {
     /// Nothing yet: a new session in `workspace`, running as agent `agent`,
-    /// the default agent when `None`, on `runtime`, which session `started_by` started
-    /// through session control, if one did, on `model` in place of the
+    /// the default agent when `None`, on `runtime`, which `started_by`
+    /// started, if no person did, on `model` in place of the
     /// conversation model when one names it. An explicit mode takes
     /// precedence over the starter's; rho's loop applies it after opening.
     New {
         workspace: Workspace,
         agent: Option<String>,
         runtime: AgentRuntime,
-        started_by: Option<rho_sdk::SessionId>,
+        started_by: Option<SessionStarter>,
         model: Option<OpensOn>,
         asked_mode: Option<PermissionMode>,
         chosen_mode: Option<PermissionMode>,
@@ -163,7 +163,7 @@ impl Opening {
     /// forks.
     pub(super) fn starter(&self) -> anyhow::Result<Option<rho_sdk::SessionId>> {
         Ok(match self {
-            Self::New { started_by, .. } => started_by.clone(),
+            Self::New { started_by, .. } => started_by.clone().and_then(SessionStarter::session),
             Self::Saved(stored) => stored
                 .started_by()?
                 .map(|starter| rho_sdk::SessionId::from_string(&starter))

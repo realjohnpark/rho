@@ -21,6 +21,8 @@ The server speaks stdio by default. For hosts that connect by URL, use [`--http`
 | `watch` | HTTP only. POSTs the session's news to a [webhook](#webhooks) until it settles. Returns where the session is now, as `wait` does. | read |
 | `unwatch` | HTTP only. Stops watching the session. | read |
 
+On a machine that keeps [routines](/routines), a `routines` tool lists, shows, runs, turns off and removes them, within the caller's workspaces. `run` starts only what a person agreed to, in a permission mode the caller may start sessions in. Only a person writes a routine or turns one on. `list` and `show` need read access, the others write access.
+
 `prompt` and `steer` still accept `text`, the name earlier releases gave their message, as a deprecated alias of `prompt`.
 
 Over HTTP, `new` and `prompt` also take `notify`, a [webhook](#webhooks) name, to watch the session from that turn on.

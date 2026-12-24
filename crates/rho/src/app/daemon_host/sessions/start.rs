@@ -9,8 +9,8 @@
 //! may yet, the prompt starts nothing and answers as the first one does.
 
 use rho_protocol::{
-    ContentBlock, ErrorCode, IdempotencyKey, IdleWake, ProjectTrustMismatch, PromptAuthor,
-    PromptedBy, RpcError, SessionCapability, SessionPromptAnswer, SessionPromptQuery,
+    ContentBlock, ErrorCode, IdempotencyKey, IdleWake, MessageOrigin, ProjectTrustMismatch,
+    PromptAuthor, PromptedBy, RpcError, SessionCapability, SessionPromptAnswer, SessionPromptQuery,
     SessionPromptResponse, SessionPromptSentParams, SessionPromptSentResponse, SessionSetup,
     TurnId,
 };
@@ -28,8 +28,8 @@ use super::{
     grant, marks, mode_cap,
     peer_hops::Tally,
     prompt_keys::{row_key, KeyDigest, PromptMessage, SentBefore},
-    stopping, FirstTurn, Hold, LoadedSession, OpenWith, PromptStart, Queued, SessionLimit,
-    Sessions, TurnKind, TurnLimit, TurnSlot, TurnTask,
+    routine_setup, stopping, FirstTurn, Hold, LoadedSession, OpenWith, PromptStart, Queued,
+    SessionLimit, Sessions, TurnKind, TurnLimit, TurnSlot, TurnTask,
 };
 use crate::{
     app::prompt_content::Prompt, session::tree::MessageKey, session_environment::TrustMismatch,
@@ -105,6 +105,14 @@ fn trust_mismatch(mismatch: &TrustMismatch) -> RpcError {
     .with_data(data)
 }
 
+/// Whom a prompt comes from.
+pub(super) enum Behind<'a> {
+    /// The caller its query names; with a limit, on a linked machine.
+    Caller(Option<&'a SessionLimit>),
+    /// A run of a routine, which wrote it so.
+    Routine(MessageOrigin),
+}
+
 /// How a prompt entered its session.
 pub(super) enum Entered {
     /// Its turn started.
@@ -137,6 +145,19 @@ impl Sessions {
         query: SessionPromptQuery,
         limit: Option<&SessionLimit>,
     ) -> Result<SessionPromptAnswer, RpcError> {
+        self.prompt_from(query, Behind::Caller(limit)).await
+    }
+
+    /// [`Self::prompt`], coming from `behind`.
+    pub(super) async fn prompt_from(
+        &self,
+        query: SessionPromptQuery,
+        behind: Behind<'_>,
+    ) -> Result<SessionPromptAnswer, RpcError> {
+        let (limit, routine) = match behind {
+            Behind::Caller(limit) => (limit, None),
+            Behind::Routine(origin) => (None, Some(origin)),
+        };
         let answers = query.from_frontend();
         let from_person = query.from_person();
         let from = query.from;
@@ -162,15 +183,19 @@ impl Sessions {
             )
         })?;
         // A prompt carries no setup, so a session it reopens opens with what
-        // its file keeps alone.
+        // its file keeps alone. A routine's has no other client to bring it.
+        let setup = match routine {
+            Some(_) => routine_setup(),
+            None => SessionSetup::default(),
+        };
         let with = OpenWith::under(
             grant::asked(params.grant, &params.environment)?,
             &params.environment,
-            SessionSetup::default(),
+            setup,
         )?;
         // A grant that limits the turn is session control's, as a person's
-        // client sends none.
-        let sender = if with.grant.is_root() {
+        // client sends none. A routine's prompt is no person's either.
+        let sender = if with.grant.is_root() && routine.is_none() {
             marks::Sender::Person
         } else {
             marks::Sender::SessionControl
@@ -185,12 +210,14 @@ impl Sessions {
         // An agent's connection, such as `rho mcp serve`'s, is no person's,
         // though it names no session.
         let prompted_by = match sender {
+            _ if routine.is_some() => PromptedBy::Rho,
             marks::Sender::Person if from_person => PromptedBy::Person,
             marks::Sender::Person | marks::Sender::SessionControl => PromptedBy::Agent,
         };
         let mut written_by = prompter
             .as_ref()
-            .and_then(|prompter| self.written_by(prompter, limit));
+            .and_then(|prompter| self.written_by(prompter, limit))
+            .or(routine);
         // The most permissive mode the prompter's grant lets a session it
         // prompts run in, as a linked machine's line carries.
         let cap = with.grant.scope.max_mode;

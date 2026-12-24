@@ -110,6 +110,7 @@ impl JobRegistry {
                             .clone()
                             .and_then(Addressed::into_remote),
                         started_by_machine: record.started_by_machine.clone(),
+                        routine: record.routine.clone(),
                     })
                     .unwrap_or_default()
             })
@@ -128,4 +129,6 @@ pub(in crate::app::daemon_host) struct JobListing {
     /// The linked machine that started it with no session of its own, if
     /// one did.
     pub(in crate::app::daemon_host) started_by_machine: Option<rho_protocol::MachineStarter>,
+    /// The routine whose run it is, if it is one.
+    pub(in crate::app::daemon_host) routine: Option<rho_protocol::RoutineTag>,
 }

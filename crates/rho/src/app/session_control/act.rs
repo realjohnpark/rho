@@ -116,6 +116,11 @@ impl OutsideCaller {
         self
     }
 
+    /// What its grant, narrowed by the context it calls from, reaches.
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.caller.grant.scope
+    }
+
     /// The token it holds; `None` for a stdio server's caller.
     pub(crate) fn token(&self) -> Option<&str> {
         match &self.holder {

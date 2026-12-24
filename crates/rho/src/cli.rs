@@ -413,6 +413,17 @@ Run rho model-prompt edit --help for editor setup, saving, and reload behavior."
         #[command(subcommand)]
         command: ForgeCommand,
     },
+    /// Keep prompts and workflows that rho runs with nobody attached.
+    ///
+    /// Without a subcommand, lists them.
+    #[command(alias = "routine", args_conflicts_with_subcommands = true)]
+    Routines {
+        #[command(subcommand)]
+        command: Option<RoutinesCommand>,
+        /// Print the list as one JSON document instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect and clean up the git worktrees under the rho home.
     #[command(alias = "worktree")]
     Worktrees {
@@ -569,6 +580,80 @@ pub enum BrowserCommand {
     /// instead. When the browser cannot start, the error names the cause rho
     /// found and how to fix it.
     Install,
+}
+
+#[derive(Subcommand, Clone, Debug)]
+pub enum RoutinesCommand {
+    /// List the routines, and what each needs.
+    List {
+        /// Print the list as one JSON document instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what a routine does, and its latest runs.
+    Show {
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Print it as one JSON document instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write a routine, off until you turn it on.
+    New(NewRoutineArgs),
+    /// Show what a routine will do unattended, and turn it on once you say
+    /// yes.
+    On {
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Turn a routine off. A run at work goes on.
+    Off {
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Run a routine once now. It stays on or off as it was.
+    Run {
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Delete a routine. Its runs' sessions stay.
+    Remove {
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+}
+
+/// What `rho routines new` writes.
+#[derive(clap::Args, Clone, Debug)]
+pub struct NewRoutineArgs {
+    /// What you call it by: 1 to 64 of a-z, 0-9 and -.
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// Its title; the id without one.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Where its runs work; the current directory without one.
+    #[arg(long, value_name = "DIR")]
+    pub folder: Option<PathBuf>,
+    /// The agent its runs are.
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+    /// The permission mode its runs open in: bypass, auto, allow_edits,
+    /// supervised or plan. Without one, the mode your new sessions open in.
+    #[arg(long, value_name = "MODE", value_parser = parse_permission_mode)]
+    pub(crate) permission_mode: Option<PermissionMode>,
+    /// Give each run a git worktree of its own.
+    #[arg(long)]
+    pub worktree: bool,
+    /// Start this workflow of the folder instead of a prompt.
+    #[arg(long, value_name = "NAME", conflicts_with = "prompt")]
+    pub workflow: Option<String>,
+    /// The workflow's inputs, as one JSON object.
+    #[arg(long, value_name = "JSON", requires = "workflow")]
+    pub inputs: Option<String>,
+    /// What each run is told; `-` reads it from stdin.
+    #[arg(value_name = "PROMPT", required_unless_present = "workflow")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Subcommand, Clone, Debug)]

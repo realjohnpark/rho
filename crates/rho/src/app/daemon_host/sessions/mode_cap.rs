@@ -116,10 +116,10 @@ impl Sessions {
         Err(refused)
     }
 
-    /// Deletes `opened`, a session just opened in a mode it may not run in:
-    /// left loaded, it would run in it for a person here. Nothing has
-    /// prompted it, but whatever it runs stops with it.
-    async fn discard_opened(&self, opened: &SessionNewResponse) {
+    /// Deletes `opened`, a session just opened that is not to stay, such as
+    /// one in a mode it may not run in, which would run in it for a person
+    /// here. Nothing has prompted it, but whatever it runs stops with it.
+    pub(in crate::app::daemon_host) async fn discard_opened(&self, opened: &SessionNewResponse) {
         let deleted = self
             .delete(SessionDeleteParams {
                 session: opened.session.clone(),
@@ -130,7 +130,7 @@ impl Sessions {
         if let Err(failed) = deleted {
             tracing::warn!(
                 session = %opened.session,
-                "could not delete a session that opened in a mode it may not run in: {}",
+                "could not delete a session that is not to stay: {}",
                 failed.message
             );
         }

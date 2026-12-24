@@ -27,6 +27,7 @@ pub(in crate::tui::sessions_view) fn job(
         parent: starter.map(JobId::new),
         parent_address: None,
         started_by_machine: None,
+        routine: None,
         session: Some(SessionId::new(id)),
         run: None,
         workflow_run: None,

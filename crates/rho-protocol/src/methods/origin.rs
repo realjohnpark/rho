@@ -1,5 +1,5 @@
 //! Who wrote a user message the person did not: another session, through
-//! session control, or rho itself. Session control names the sender on its
+//! session control, a routine, or rho itself. Session control names the sender on its
 //! prompt ([`SessionPromptQuery::from`]) and steer
 //! ([`super::SessionSteerQuery::from`]), and the daemon sends the origin
 //! beside the message's event ([`super::SessionEventEnvelope::origin`],
@@ -14,8 +14,8 @@ use super::{SessionId, SessionPromptParams};
 /// Who wrote a user message, when the person did not. A message without
 /// one is the person's, or comes from a daemon that does not name
 /// [`super::DaemonFeature::MessageOrigins`]. Protocol minors may add kinds,
-/// and fields to each kind: build one with [`Self::session`] or
-/// [`Self::rho`], and match a kind with `..`.
+/// and fields to each kind: build one with [`Self::session`],
+/// [`Self::routine`] or [`Self::rho`], and match a kind with `..`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -45,6 +45,13 @@ pub enum MessageOrigin {
     /// Rho wrote it, for the reason `notice` names.
     #[non_exhaustive]
     Rho { notice: RhoNotice },
+    /// A routine sent it: the prompt of one of its runs.
+    #[non_exhaustive]
+    Routine {
+        id: super::RoutineId,
+        /// The routine's title as it was when the run started.
+        title: String,
+    },
     /// A kind a newer daemon sends that this crate does not know; daemons
     /// never send it. The person did not write the message: show it as not
     /// theirs, naming no sender.
@@ -72,6 +79,14 @@ impl MessageOrigin {
             title: None,
             address: Some(Box::new(address)),
             machine: Some(machine.into().into_boxed_str()),
+        }
+    }
+
+    /// Routine `id`, titled `title` then, sent the message.
+    pub fn routine(id: super::RoutineId, title: impl Into<String>) -> Self {
+        Self::Routine {
+            id,
+            title: title.into(),
         }
     }
 

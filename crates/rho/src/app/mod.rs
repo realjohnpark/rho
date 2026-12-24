@@ -63,6 +63,8 @@ pub(crate) mod question_choices;
 pub(crate) mod quiet_notice_signal;
 mod read_only_session;
 mod retry_wait;
+mod routines;
+mod routines_cli;
 mod runtime_builder;
 pub(crate) mod sdk_config;
 mod secret_input;

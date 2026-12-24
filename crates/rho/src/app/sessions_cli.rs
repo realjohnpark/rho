@@ -445,6 +445,7 @@ mod tests {
             origin: None,
             agent: None,
             started_by: None,
+            routine: None,
             runs_on: None,
             mark: None,
         };

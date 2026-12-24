@@ -486,6 +486,12 @@ impl Feed {
         activity
     }
 
+    /// Whether the session was last told active: a turn is under way, or
+    /// one will start for work it waits on.
+    pub(super) fn is_active(&self) -> bool {
+        self.state().activity == Some(wire::SessionActivity::Active)
+    }
+
     /// Tells attached clients the session's browser is now `browser`,
     /// unless they already know.
     pub(super) fn update_browser(&self, browser: wire::SessionBrowser) {

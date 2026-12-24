@@ -122,7 +122,7 @@ impl Sessions {
     }
 
     /// [`Self::resume_interrupted`], once it took `session`'s mark.
-    fn continue_interrupted(
+    pub(super) fn continue_interrupted(
         &self,
         session: &LoadedSession,
         turn: &mut TurnSlot,

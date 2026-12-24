@@ -216,6 +216,8 @@ impl Connection {
                     }
                     JOB_LIST => decode_params::<JobListQueried>(params)
                         .map(|query| Route::Stream(StreamRequest::Jobs(query))),
+                    ROUTINE_LIST => decode_params::<RoutineList>(params)
+                        .map(|params| Route::Stream(StreamRequest::Routines(params))),
                     BROWSER_WATCH => decode_params::<BrowserWatch>(params)
                         .map(|params| Route::Stream(StreamRequest::BrowserWatch(params))),
                     method => {

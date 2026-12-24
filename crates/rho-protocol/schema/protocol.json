@@ -4932,6 +4932,11 @@
           "type": "string"
         },
         {
+          "const": "routines",
+          "description": "It serves the `rho/routine/*` methods, such as\n[`super::ROUTINE_LIST`], runs the routines, and names the routine of\neach session one started ([`super::JobSummary::routine`],\n[`super::DetailedSessionSummary::routine`]). A daemon that does not\nname it answers them with [`crate::ErrorCode::MethodNotFound`].",
+          "type": "string"
+        },
+        {
           "description": "Any other value: one a later protocol minor adds.",
           "type": "string",
           "x-rho-other": true
@@ -5395,6 +5400,17 @@
             }
           ],
           "description": "The session of another machine that started this one through\nsession control, as its job keeps it\n([`super::JobSummary::parent_address`]); `parent` is then absent.\nAbsent for a session no job of the daemon runs.\n\nNEXT_MAJOR(rho-protocol): make DetailedSessionSummary::parent a SessionAddress and remove parent_address."
+        },
+        "routine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineTag"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The routine whose run the session is, saved with the session. Absent\nfor every other session, and from a daemon that does not name\n[`super::DaemonFeature::Routines`]."
         },
         "seen_at_ms": {
           "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done changes\nnothing, this included: a turn under way when the person looks away\nis Done once it ends.",
@@ -10238,6 +10254,17 @@
           "description": "Whether the result of a [`JobKind::Workflow`] job's run has yet to\nreach the session that started it. A run's result is pending once\nits drive ends, until the daemon gives the session the result in a\nturn, at once when the session is idle. `false` for other jobs, and\nfor a run whose session the daemon has not loaded.",
           "type": "boolean"
         },
+        "routine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineTag"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The routine whose run a [`JobKind::Session`] job's session is.\nAbsent for every other job, and from a daemon that does not name\n[`super::DaemonFeature::Routines`]."
+        },
         "run": {
           "description": "The id of the subagent run a [`JobKind::Subagent`] job follows. For\na run a session started, it names the run's artifact directory\nunder the daemon's rho home. Goes at the next major with\n[`JobKind::Subagent`].",
           "type": [
@@ -13747,6 +13774,28 @@
           "type": "object"
         },
         {
+          "description": "A routine sent it: the prompt of one of its runs.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/RoutineId"
+            },
+            "kind": {
+              "const": "routine",
+              "type": "string"
+            },
+            "title": {
+              "description": "The routine's title as it was when the run started.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Any other value: one a later protocol minor adds.",
           "properties": {
             "kind": {
@@ -13760,7 +13809,7 @@
           "x-rho-other": true
         }
       ],
-      "description": "Who wrote a user message, when the person did not. A message without\none is the person's, or comes from a daemon that does not name\n[`super::DaemonFeature::MessageOrigins`]. Protocol minors may add kinds,\nand fields to each kind: build one with [`Self::session`] or\n[`Self::rho`], and match a kind with `..`."
+      "description": "Who wrote a user message, when the person did not. A message without\none is the person's, or comes from a daemon that does not name\n[`super::DaemonFeature::MessageOrigins`]. Protocol minors may add kinds,\nand fields to each kind: build one with [`Self::session`],\n[`Self::routine`] or [`Self::rho`], and match a kind with `..`."
     },
     "ModelChoice": {
       "description": "One model a session may switch to.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): mark ModelChoice #[non_exhaustive] and build it with a constructor, so a part added in a minor breaks no struct literal or destructuring.\n\nIts fields are public and it is not `#[non_exhaustive]`, so `reasoning`,\nadded in a minor as [`StartedSessionDefaults::runtime`] was, breaks Rust\nclients that build it with a struct literal or destructure it without\n`..`; the wire only gained an optional field.",
@@ -16665,6 +16714,25 @@
       ],
       "description": "The stream a chunk was written to. Protocol minors may add streams."
     },
+    "ProjectPart": {
+      "anyOf": [
+        {
+          "enum": [
+            "hooks",
+            "agents",
+            "plugins",
+            "openapi"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Any other value: one a later protocol minor adds.",
+          "type": "string",
+          "x-rho-other": true
+        }
+      ],
+      "description": "A part of a project that runs or steers an agent, and so loads only when\na person trusts the project with it (`RHO_TRUST_PROJECT_*`). Protocol\nminors may add values."
+    },
     "ProjectTrustMismatch": {
       "description": "The `data` of a [`crate::ErrorCode::ProjectTrustMismatch`] error: the\n`RHO_TRUST_PROJECT_*` variables the session's trust and the prompting\nclient's differ in. At least one list has a name.",
       "properties": {
@@ -18973,6 +19041,689 @@
         }
       ],
       "description": "Why rho wrote a user message. Protocol minors may add values."
+    },
+    "RoutineCard": {
+      "description": "What a person sees, and agrees to, before a routine runs by itself.",
+      "properties": {
+        "agreed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineTerms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What was agreed to before, when these terms differ from it."
+        },
+        "revision": {
+          "description": "Stands for exactly these [`Self::terms`], for\n[`RoutineTurnOnParams::agree`]. Opaque.",
+          "type": "string"
+        },
+        "terms": {
+          "$ref": "#/$defs/RoutineTerms"
+        }
+      },
+      "required": [
+        "revision",
+        "terms"
+      ],
+      "type": "object"
+    },
+    "RoutineChangeResponse": {
+      "description": "Result of [`ROUTINE_SAVE`], [`ROUTINE_TURN_ON`] and [`ROUTINE_PAUSE`].",
+      "properties": {
+        "routine": {
+          "$ref": "#/$defs/RoutineSummary",
+          "description": "The routine after the change."
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "type": "object"
+    },
+    "RoutineCounts": {
+      "description": "How many of a routine's runs are where.",
+      "properties": {
+        "needs_you": {
+          "description": "Runs in [`RoutineRunState::NeedsYou`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "description": "Runs in [`RoutineRunState::Waiting`] or [`RoutineRunState::Held`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runs": {
+          "description": "Every run the daemon knows, those above included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "description": "Runs in [`RoutineRunState::Running`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "needs_you",
+        "working",
+        "queued",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "RoutineDefinition": {
+      "description": "What a routine is, as a person or their agent wrote it.",
+      "properties": {
+        "agent": {
+          "description": "The agent its runs are, by id; absent for the default agent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "Where its runs work, an absolute path.",
+          "type": "string"
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The permission mode its runs open in. Absent in a\n[`ROUTINE_SAVE`] for the one new sessions open in as it is saved;\nthe daemon always reports one."
+        },
+        "task": {
+          "$ref": "#/$defs/RoutineTask"
+        },
+        "title": {
+          "type": "string"
+        },
+        "trust": {
+          "description": "What it trusts the project in its folder with.",
+          "items": {
+            "$ref": "#/$defs/ProjectPart"
+          },
+          "type": "array"
+        },
+        "worktree": {
+          "description": "Whether each run gets a git worktree of its own.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title",
+        "folder",
+        "task"
+      ],
+      "type": "object"
+    },
+    "RoutineGetParams": {
+      "description": "Params of [`ROUTINE_GET`].",
+      "properties": {
+        "routine": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "type": "object"
+    },
+    "RoutineGetResponse": {
+      "description": "Result of [`ROUTINE_GET`].",
+      "properties": {
+        "blocked": {
+          "description": "Why it has no card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "card": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineCard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What turning it on agrees to. Absent while something it names is\nmissing; [`Self::blocked`] then says what."
+        },
+        "definition": {
+          "$ref": "#/$defs/RoutineDefinition"
+        },
+        "revision": {
+          "description": "Stands for exactly this [`Self::definition`], for\n[`RoutineSaveParams::revision`]. Opaque.",
+          "type": "string"
+        },
+        "routine": {
+          "$ref": "#/$defs/RoutineSummary"
+        },
+        "runs": {
+          "description": "Its newest runs, newest first, at most [`ROUTINE_RUNS_SHOWN`].",
+          "items": {
+            "$ref": "#/$defs/RoutineRun"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "routine",
+        "definition",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "RoutineId": {
+      "description": "A routine's id, which a person types: 1 to 64 of `a-z`, `0-9` and `-`.",
+      "type": "string"
+    },
+    "RoutineLastRun": {
+      "description": "A routine's newest run that started, for its row.",
+      "properties": {
+        "at": {
+          "description": "When it ended, or while it has not, when it started, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/RoutineRunState"
+        }
+      },
+      "required": [
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "RoutineListParams": {
+      "description": "Params of [`ROUTINE_LIST`].",
+      "properties": {
+        "follow": {
+          "description": "Subscribe this connection to [`ROUTINE_CHANGED`], replacing an\nearlier subscription.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "RoutineListResponse": {
+      "description": "Result of [`ROUTINE_LIST`], and the params of [`ROUTINE_CHANGED`].",
+      "properties": {
+        "routines": {
+          "description": "Every routine, by id.",
+          "items": {
+            "$ref": "#/$defs/RoutineSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "routines"
+      ],
+      "type": "object"
+    },
+    "RoutinePauseParams": {
+      "description": "Params of [`ROUTINE_PAUSE`].",
+      "properties": {
+        "routine": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "type": "object"
+    },
+    "RoutineProblem": {
+      "description": "What stops a routine until a person acts, or it ends by itself.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/RoutineProblemKind"
+        },
+        "since": {
+          "description": "Since when, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "What is wrong, for a person to read.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "since"
+      ],
+      "type": "object"
+    },
+    "RoutineProblemKind": {
+      "anyOf": [
+        {
+          "const": "invalid",
+          "description": "Something it names is missing, such as its folder or its agent; the\ntext says what.",
+          "type": "string"
+        },
+        {
+          "const": "not_agreed",
+          "description": "It is on, and what a person agreed to changed: show its card and turn\nit on again.",
+          "type": "string"
+        },
+        {
+          "const": "environment",
+          "description": "The login shell its runs take their environment from failed.",
+          "type": "string"
+        },
+        {
+          "description": "Any other value: one a later protocol minor adds.",
+          "type": "string",
+          "x-rho-other": true
+        }
+      ],
+      "description": "What kind of problem stops a routine. Protocol minors may add values."
+    },
+    "RoutineRemoveParams": {
+      "description": "Params of [`ROUTINE_REMOVE`].",
+      "properties": {
+        "routine": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "type": "object"
+    },
+    "RoutineRemoveResponse": {
+      "description": "Result of [`ROUTINE_REMOVE`].",
+      "type": "object"
+    },
+    "RoutineRun": {
+      "description": "One run of a routine.",
+      "properties": {
+        "asked_at": {
+          "description": "When it was asked for, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "by_hand": {
+          "description": "Whether it was asked for with [`ROUTINE_RUN`].",
+          "type": "boolean"
+        },
+        "ended_at": {
+          "description": "When it ended, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/RoutineRunId"
+        },
+        "item": {
+          "description": "What it works on ([`RoutineTag::item`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session it runs in. The person may have deleted it since."
+        },
+        "started_at": {
+          "description": "When it started, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/RoutineRunState"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "asked_at"
+      ],
+      "type": "object"
+    },
+    "RoutineRunId": {
+      "description": "The id of one run of a routine. Opaque to clients.",
+      "type": "string"
+    },
+    "RoutineRunParams": {
+      "description": "Params of [`ROUTINE_RUN`].",
+      "properties": {
+        "agree": {
+          "description": "As [`RoutineTurnOnParams::agree`], for a routine nobody agreed to\nyet: it runs once and stays off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routine": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "type": "object"
+    },
+    "RoutineRunResponse": {
+      "description": "Result of [`ROUTINE_RUN`].",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/RoutineRun",
+          "description": "The run, which starts at once or after the one at work; the one that\nwaited already, when one did."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "RoutineRunState": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "Starts once the run before it ends.",
+          "type": "string"
+        },
+        {
+          "const": "needs_you",
+          "description": "It asks a person something, in its session.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It could not start, its last turn failed or was cancelled, or the\ndaemon restarted under it time and again.",
+          "type": "string"
+        },
+        {
+          "const": "held",
+          "description": "Starts once the routine's problem is settled.",
+          "type": "string"
+        },
+        {
+          "description": "Any other value: one a later protocol minor adds.",
+          "type": "string",
+          "x-rho-other": true
+        }
+      ],
+      "description": "Where a run is. Protocol minors may add values."
+    },
+    "RoutineSaveParams": {
+      "description": "Params of [`ROUTINE_SAVE`].",
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/RoutineDefinition",
+          "description": "One that cannot be is refused with\n[`crate::ErrorCode::RoutineInvalid`], and nothing is written."
+        },
+        "revision": {
+          "description": "The [`RoutineGetResponse::revision`] the change was made to. Absent\nfor a new routine. A routine that differs from it, or that exists\nwhen it is absent, is left alone, with\n[`crate::ErrorCode::RoutineInvalid`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routine": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routine",
+        "definition"
+      ],
+      "type": "object"
+    },
+    "RoutineSummary": {
+      "description": "What a client draws a routine's row from.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/RoutineCounts"
+        },
+        "folder": {
+          "description": "Where its runs work.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineLastRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its newest run that started."
+        },
+        "on": {
+          "description": "Whether a person turned it on. It still starts nothing while\n[`Self::problem`] stops it.",
+          "type": "boolean"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineProblem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What stops it, until a person acts."
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "folder",
+        "on",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "RoutineTag": {
+      "description": "What a session, and its job, that a routine started belongs to\n([`super::JobSummary::routine`],\n[`super::DetailedSessionSummary::routine`]). It is saved with the session\nand stays once the routine is gone, so a client treats a routine it\ncannot find as none.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RoutineId",
+          "description": "The routine."
+        },
+        "item": {
+          "description": "What the run works on, for a run started for one thing; absent for a\nrun that isn't about one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "$ref": "#/$defs/RoutineRunId",
+          "description": "Which of its runs."
+        }
+      },
+      "required": [
+        "id",
+        "run"
+      ],
+      "type": "object"
+    },
+    "RoutineTask": {
+      "anyOf": [
+        {
+          "description": "It is prompted with this text.",
+          "properties": {
+            "kind": {
+              "const": "prompt",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It starts this workflow of its folder.",
+          "properties": {
+            "inputs": {
+              "additionalProperties": true,
+              "description": "The inputs it starts with, by name.",
+              "type": "object"
+            },
+            "kind": {
+              "const": "workflow",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Any other value: one a later protocol minor adds.",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-rho-other": true
+        }
+      ],
+      "description": "What each run of a routine does. Protocol minors may add kinds."
+    },
+    "RoutineTerms": {
+      "description": "Everything about a routine a person agrees to by turning it on. A change\nof any of it stops the routine until they agree again. Its title is not\nin it.",
+      "properties": {
+        "agent": {
+          "description": "The agent its runs are, by id.",
+          "type": "string"
+        },
+        "agent_definition": {
+          "description": "That agent's definition as text, when it is the person's own or a\nplugin's. Absent for one of rho's, which an update of rho may\nchange, and for a project's, which [`Self::trust`] covers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "Where its runs work.",
+          "type": "string"
+        },
+        "permission_mode": {
+          "$ref": "#/$defs/PermissionMode",
+          "description": "The permission mode its runs open in."
+        },
+        "task": {
+          "$ref": "#/$defs/RoutineTask"
+        },
+        "trust": {
+          "description": "What it trusts the project in its folder with.",
+          "items": {
+            "$ref": "#/$defs/ProjectPart"
+          },
+          "type": "array"
+        },
+        "workflow_definition": {
+          "description": "The workflow's source, for a routine that runs one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "description": "Whether each run gets a git worktree of its own.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "folder",
+        "task",
+        "agent",
+        "permission_mode"
+      ],
+      "type": "object"
+    },
+    "RoutineTurnOnParams": {
+      "description": "Params of [`ROUTINE_TURN_ON`].",
+      "properties": {
+        "agree": {
+          "description": "The [`RoutineCard::revision`] the person saw and agreed to. Absent\nturns on again a routine whose terms are still those agreed to. One\nthat is not what the routine's terms are now, or absent when they\nchanged, gets [`crate::ErrorCode::RoutineNotAgreed`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routine": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "type": "object"
     },
     "RuntimeInfo": {
       "description": "One runtime a session may run on. A client labels it by `runtime`.",
@@ -29811,6 +30562,15 @@
       },
       "name": "ProjectTrustMismatch"
     },
+    "-32062": {
+      "name": "RoutineInvalid"
+    },
+    "-32050": {
+      "name": "RoutineNotAgreed"
+    },
+    "-32072": {
+      "name": "RoutineNotFound"
+    },
     "-32029": {
       "name": "SealRecipientGone"
     },
@@ -30944,6 +31704,62 @@
         "$ref": "#/$defs/ProviderListResponse"
       }
     },
+    "rho/routine/get": {
+      "params": {
+        "$ref": "#/$defs/RoutineGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineGetResponse"
+      }
+    },
+    "rho/routine/list": {
+      "params": {
+        "$ref": "#/$defs/RoutineListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineListResponse"
+      }
+    },
+    "rho/routine/pause": {
+      "params": {
+        "$ref": "#/$defs/RoutinePauseParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineChangeResponse"
+      }
+    },
+    "rho/routine/remove": {
+      "params": {
+        "$ref": "#/$defs/RoutineRemoveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineRemoveResponse"
+      }
+    },
+    "rho/routine/run": {
+      "params": {
+        "$ref": "#/$defs/RoutineRunParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineRunResponse"
+      }
+    },
+    "rho/routine/save": {
+      "params": {
+        "$ref": "#/$defs/RoutineSaveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineChangeResponse"
+      }
+    },
+    "rho/routine/turn_on": {
+      "params": {
+        "$ref": "#/$defs/RoutineTurnOnParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineChangeResponse"
+      }
+    },
     "rho/runtime/install": {
       "params": {
         "$ref": "#/$defs/RuntimeInstallParams"
@@ -31560,6 +32376,11 @@
     "rho/model/changed": {
       "params": {
         "$ref": "#/$defs/ModelList"
+      }
+    },
+    "rho/routine/changed": {
+      "params": {
+        "$ref": "#/$defs/RoutineListResponse"
       }
     },
     "rho/session/detached": {

@@ -374,6 +374,7 @@ fn started_worker(root: &Path, cwd: &Path) -> crate::session::Session {
         origin: SessionOrigin::Daemon,
         parent: None,
         started_by: Some("lead".into()),
+        routine: None,
     };
     crate::session::Session::create_with_id_in_root(
         root,
@@ -383,6 +384,44 @@ fn started_worker(root: &Path, cwd: &Path) -> crate::session::Session {
         provenance,
     )
     .unwrap()
+}
+
+// Covers: a listing names the routine whose run a session is, from the row
+// its creation wrote and from its file once the index is rebuilt.
+// Owner: session index
+#[test]
+fn a_listing_names_the_routine_a_session_runs_for() {
+    let root = TempDir::new().unwrap();
+    let cwd = root.path().join("project");
+    let mut tag = rho_protocol::RoutineTag::new(
+        rho_protocol::RoutineId::new("nightly"),
+        rho_protocol::RoutineRunId::new("run"),
+    );
+    tag.item = Some("item".into());
+    let started = crate::session::SessionStarter::Routine(tag.clone());
+    crate::session::Session::create_with_id_in_root(
+        root.path(),
+        &cwd,
+        "worker",
+        None,
+        SessionProvenance::from(SessionOrigin::Daemon).started(Some(started)),
+    )
+    .unwrap();
+    let listed = || {
+        let mut sessions = list_workspace_sessions(root.path(), &cwd).unwrap();
+        (sessions.len(), sessions.remove(0).routine)
+    };
+    let created = listed();
+    open_index(root.path())
+        .unwrap()
+        .lock()
+        .unwrap()
+        .execute("delete from sessions", [])
+        .unwrap();
+    assert_eq!(
+        (created, listed()),
+        ((1, Some(tag.clone())), (1, Some(tag)))
+    );
 }
 
 // Covers: a listing reads again a session whose header names its runtime
@@ -829,6 +868,7 @@ fn test_index_record(id: &str, path: &str, first_user: &str) -> SessionIndexReco
             origin: None,
             agent: None,
             started_by: None,
+            routine: None,
             runs_on: None,
             mark: None,
         },

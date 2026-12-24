@@ -317,6 +317,31 @@ impl Session {
         read_cached_tree(&self.write_lock, &self.path, visit)
     }
 
+    /// How many saves hold something the agent wrote or its tools returned,
+    /// on every branch.
+    pub(crate) fn saved_work(&self) -> anyhow::Result<u64> {
+        self.with_session_tree(|tree| {
+            let own = tree.nodes_in_storage_order().filter(|node| {
+                node.transition()
+                    .model_messages()
+                    .iter()
+                    .any(|message| match message {
+                        Message::Assistant(_)
+                        | Message::EnrichedAssistant(_)
+                        | Message::AbortedAssistant(_)
+                        | Message::ToolResult(_)
+                        | Message::CompactionSummary(_) => true,
+                        Message::System(_)
+                        | Message::User(_)
+                        | Message::ModelContext(_)
+                        | Message::BoundaryInput(_)
+                        | Message::ReasoningShift(_) => false,
+                    })
+            });
+            Ok(own.count() as u64)
+        })
+    }
+
     /// The [`MessageKey`] of every keyed display row the session saved, on
     /// every branch of its tree, not only the active one.
     pub(crate) fn saved_message_keys(&self) -> anyhow::Result<Vec<MessageKey>> {

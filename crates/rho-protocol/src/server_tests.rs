@@ -102,6 +102,9 @@ mod uploads;
 #[path = "export_tests.rs"]
 mod exports;
 
+#[path = "routines_tests.rs"]
+mod routines;
+
 /// A handshake hook a service heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Heard {
@@ -629,6 +632,12 @@ async fn dispatch_enforces_the_handshake_and_rejects_unknown_requests() {
                 (SYNC_EXPORT, None, CAPABILITY_REQUIRED),
                 (WORKTREE_DELETE, None, CAPABILITY_REQUIRED),
                 (WORKTREE_LIST, None, CAPABILITY_REQUIRED),
+                (ROUTINE_PAUSE, None, CAPABILITY_REQUIRED),
+                (ROUTINE_REMOVE, None, CAPABILITY_REQUIRED),
+                (ROUTINE_RUN, None, CAPABILITY_REQUIRED),
+                (ROUTINE_SAVE, None, CAPABILITY_REQUIRED),
+                (ROUTINE_TURN_ON, None, CAPABILITY_REQUIRED),
+                (ROUTINE_LIST, None, Err(Some(ErrorCode::MethodNotFound))),
                 (SYNC_RECIPIENT, None, Err(Some(ErrorCode::MethodNotFound))),
             ],
         ),
@@ -830,6 +839,7 @@ async fn dispatch_enforces_the_handshake_and_rejects_unknown_requests() {
                 request_with_params(4, SESSION_DETACH, serde_json::json!({"session": "s"})),
                 request_with_params(5, SESSION_CONTROL_ACT, a_local_act()),
                 request_line(6, MCP_GET),
+                request_line(32, ROUTINE_LIST),
                 request_line(9, LIMITS_READ),
                 request_line(10, USAGE_HISTORY_READ),
                 request_line(30, WORKTREE_LIST),
@@ -860,6 +870,7 @@ async fn dispatch_enforces_the_handshake_and_rejects_unknown_requests() {
                 (id(4), Ok(())),
                 (id(5), Err(Some(ErrorCode::NotForLinkedMachines))),
                 (id(6), Err(Some(ErrorCode::NotForLinkedMachines))),
+                (id(32), Err(Some(ErrorCode::NotForLinkedMachines))),
                 (id(9), Err(Some(ErrorCode::NotForLinkedMachines))),
                 (id(10), Err(Some(ErrorCode::NotForLinkedMachines))),
                 (id(30), Err(Some(ErrorCode::NotForLinkedMachines))),
@@ -3314,6 +3325,7 @@ fn job(id: &str, state: JobState) -> JobSummary {
         child: None,
         seen: Default::default(),
         prompted_by: None,
+        routine: None,
     }
 }
 

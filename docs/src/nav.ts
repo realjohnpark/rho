@@ -45,6 +45,7 @@ const docsSidebar: Group[] = [
     collapsed: true,
     items: [
       { label: 'Automation and CLI', link: '/automation-cli' },
+      { label: 'Routines', link: '/routines' },
       { label: 'Workflows', link: '/workflows' },
       { label: 'Workflow authoring', link: '/workflows/authoring' },
       { label: 'Workflow runtime', link: '/workflows/runtime' },

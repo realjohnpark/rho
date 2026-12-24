@@ -82,6 +82,7 @@ mod monitor;
 mod plugins;
 mod providers;
 mod push;
+mod routines;
 mod runtime_installs;
 mod runtime_logins;
 mod runtime_sign_in;
@@ -105,7 +106,8 @@ use logins::Logins;
 use machine_update::Daemon;
 use runtime_installs::RuntimeInstalls;
 use sessions::{Pass, Prune, Sessions};
-pub(super) use sessions::{DAEMON_COMMANDS, UNLOAD_IDLE_AFTER};
+pub(crate) use sessions::new_session_commands;
+pub(super) use sessions::UNLOAD_IDLE_AFTER;
 use upgrade::Upgrades;
 use work::Work;
 
@@ -156,6 +158,7 @@ pub(super) struct DaemonHost {
     push: Arc<crate::app::push::Push>,
     /// Which daemon this is, as every hello and status names it.
     this_machine: ThisMachine,
+    routines: Arc<routines::Routines>,
 }
 
 impl DaemonHost {
@@ -186,6 +189,7 @@ impl DaemonHost {
         machine_fs::lead_folders::serve(rho_home, sessions.made_folders());
         sessions.resume_after_restart(interrupted_by_restart);
         sessions.note_restart_notices();
+        let routines = routines::Routines::new(rho_home, &sessions, &jobs, Arc::clone(&login));
         let push = Arc::clone(sessions.push());
         let logins = Arc::new(Logins::new(shutdown.clone()));
         let upgrades = Arc::new(Upgrades::default());
@@ -219,6 +223,7 @@ impl DaemonHost {
                 .with_runtime_installs(Arc::clone(&work.installs))
                 .with_logins(Arc::clone(&logins))
                 .with_push(Arc::clone(&push))
+                .with_routines(Arc::clone(&routines))
                 .with_mesh(this_machine.clone(), Arc::clone(&sessions)),
             work,
             sessions,
@@ -235,6 +240,7 @@ impl DaemonHost {
             sync: sync::SecretSync::default(),
             push,
             this_machine,
+            routines,
         }
     }
 
@@ -321,6 +327,11 @@ impl DaemonHost {
         self.sessions.poll_pull_requests(reconnect).await;
     }
 
+    /// Runs the routines until the daemon starts stopping.
+    pub(super) async fn run_routines(&self) {
+        Arc::clone(&self.routines).run().await;
+    }
+
     /// Finishes or undoes the deletes of worktrees the last daemon left
     /// midway. Run it before serving, so no session opens before.
     pub(super) async fn recover_worktree_deletes(&self) {
@@ -349,19 +360,6 @@ impl DaemonHost {
         );
         drained
     }
-}
-
-/// The commands a new daemon session in `cwd`, on the process config
-/// `config`, lists as it opens, before its MCP servers connect: with the
-/// tools `capabilities` grants its agent, none for an agent on another
-/// runtime. Reads the files, so not for a runtime thread.
-pub(crate) fn new_session_commands(
-    cwd: &Path,
-    capabilities: Option<&crate::agent::AgentCapabilities>,
-    config: &crate::config::Config,
-) -> Vec<rho_protocol::SessionCommand> {
-    crate::app::session_options::CommandMenu::new_session(cwd, capabilities, DAEMON_COMMANDS)
-        .list(config)
 }
 
 impl Service for DaemonHost {
