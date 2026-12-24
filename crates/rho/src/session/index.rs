@@ -71,7 +71,10 @@ pub(super) fn list_workspace_sessions(
 ) -> anyhow::Result<Vec<SessionSummary>> {
     sync_workspace(session_root, cwd)?;
     let index = open_spelled(session_root)?;
-    let connection = index.db.lock().expect("session index connection poisoned");
+    let connection = index
+        .reader
+        .lock()
+        .expect("session index connection poisoned");
     let workspace_key = workspace_key(cwd);
     let mut statement = connection.prepare(&format!(
         "select {SUMMARY_COLUMNS}

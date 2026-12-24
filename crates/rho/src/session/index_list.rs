@@ -23,7 +23,10 @@ pub(in crate::session) fn list_all_sessions(
 ) -> anyhow::Result<Vec<SessionSummary>> {
     reconcile_all_workspaces(session_root)?;
     let index = open_spelled(session_root)?;
-    let connection = index.db.lock().expect("session index connection poisoned");
+    let connection = index
+        .reader
+        .lock()
+        .expect("session index connection poisoned");
     let mut statement = connection.prepare(&format!(
         "select {SUMMARY_COLUMNS}
          from (

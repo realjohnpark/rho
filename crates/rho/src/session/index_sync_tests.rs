@@ -124,11 +124,13 @@ fn workspace_sync_repairs_mismatched_index_cwd() {
     assert_eq!(summaries[0].cwd, owner.path());
 }
 
-// Covers: same-size header replacement with an unchanged mtime must invalidate
-// a warm index row when the transcript now names another workspace.
+// Covers: a list must not open a transcript whose size and time match its row,
+// as opening every one made it slow with the size of the store; once either
+// differs, one that now names another workspace must lose its row. Rho writes a
+// session's workspace once, so only another program can change it and keep both.
 // Owner: session index reconciliation
 #[test]
-fn warm_sync_rejects_header_cwd_change_with_unchanged_file_stats() {
+fn a_warm_sync_opens_only_transcripts_whose_stats_changed() {
     let root = TempDir::new().unwrap();
     let owner = TempDir::new().unwrap();
     let foreign = TempDir::new().unwrap();
@@ -142,26 +144,62 @@ fn warm_sync_rejects_header_cwd_change_with_unchanged_file_stats() {
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
     let original_stats = session_file_stats(&path);
     fs::write(&path, replacement).unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(modified))
-        .unwrap();
+    let set_modified = |modified| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    };
+    let rows = || -> i64 {
+        open_index(root.path())
+            .unwrap()
+            .lock()
+            .unwrap()
+            .query_row(
+                "select count(*) from sessions where workspace_key = ?1 and id = ?2",
+                params![workspace_key(owner.path()), "warm-owner"],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    set_modified(modified);
     assert_eq!(session_file_stats(&path), original_stats);
+    sync_workspace(root.path(), owner.path()).unwrap();
+    let unchanged = rows();
 
+    set_modified(modified + std::time::Duration::from_secs(1));
     sync_workspace(root.path(), owner.path()).unwrap();
 
-    let connection = open_index(root.path()).unwrap();
-    let connection = connection.lock().unwrap();
-    let count: i64 = connection
-        .query_row(
-            "select count(*) from sessions where workspace_key = ?1 and id = ?2",
-            params![workspace_key(owner.path()), "warm-owner"],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
+    assert_eq!((unchanged, rows()), (1, 0));
+}
+
+// Covers: a save holds the index's one write connection while its commit
+// waits for the disk; a list with nothing to write must answer meanwhile.
+// Owner: session index list
+#[test]
+fn an_unchanged_list_does_not_wait_for_a_save() {
+    const TRIPWIRE: std::time::Duration = std::time::Duration::from_secs(60);
+    let root = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    write_test_session(root.path(), cwd.path(), "saved", 10, "prompt");
+    let listed = list_all_sessions(root.path()).unwrap();
+    let index = open_index(root.path()).unwrap();
+    let saving = index.lock().unwrap();
+
+    let (answer, answered) = std::sync::mpsc::channel();
+    let (list_root, list_cwd) = (root.path().to_owned(), cwd.path().to_owned());
+    std::thread::spawn(move || {
+        answer.send(list_all_sessions(&list_root).unwrap()).unwrap();
+        answer
+            .send(list_workspace_sessions(&list_root, &list_cwd).unwrap())
+            .unwrap();
+    });
+    let lists = [(); 2].map(|()| answered.recv_timeout(TRIPWIRE));
+
+    drop(saving);
+    assert_eq!(lists, [Ok(listed.clone()), Ok(listed)]);
 }
 
 // Covers: a transcript and index row recreated between scan and commit must not
