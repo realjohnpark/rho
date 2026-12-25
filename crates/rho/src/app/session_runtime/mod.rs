@@ -78,10 +78,12 @@ mod providers;
 mod pump;
 mod ran_on;
 mod saved_settings;
+mod saved_steps;
 mod session_tools;
 mod settings;
 mod shown_outputs;
 mod started_sessions;
+mod storage;
 mod subagent_links;
 mod switch;
 #[cfg(test)]
@@ -123,7 +125,6 @@ pub(crate) use left_out::LeftOut;
 pub(crate) use mode::{config_in_mode, ModeMove, SameMode, SessionPermission};
 pub(crate) use open::{subagent_session, NodeSession, SavedHistory, SessionOpening};
 pub(crate) use origin_stamp::stamp_origin;
-pub(crate) use persist::SessionStorage;
 pub(crate) use prompt::{PromptScope, REASONING_DEADLINE_REACHED};
 pub(crate) use prompt_gate::CancelCause;
 pub(crate) use prompt_turn::{PlanReport, TurnView, IMPLEMENT_PLAN};
@@ -135,6 +136,7 @@ pub(crate) use started_sessions::{
     ChildChoice, ChoiceEditor, ChoiceWrite, StartedMode, StartedModel, StartedSessionDefaults,
     StartedSessions,
 };
+pub(crate) use storage::SessionStorage;
 pub(crate) use switch::{resolve_switch_reasoning, ModelSwitch};
 #[cfg(test)]
 pub(in crate::app) use test_support::{

@@ -11,12 +11,12 @@ use rho_sdk::{
     SessionStore, UserInput,
 };
 
-use super::{Anchor, SaveScope, SessionStorage, Steered, StoredSession, TurnDisplay};
+use super::{Anchor, SaveScope, Steered, StoredSession, TurnDisplay};
 use crate::{
     agent::{AgentCapabilities, ToolCapability},
     app::session_runtime::{
         test_support::{idle_built, idle_runtime},
-        ChildChoice, ChoiceWrite, SessionRuntime, StartedSessions,
+        ChildChoice, ChoiceWrite, SessionRuntime, SessionStorage, StartedSessions,
     },
     config::Config,
     diagnostics::RuntimeDiagnostics,

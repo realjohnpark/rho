@@ -4,7 +4,8 @@
 use rho_protocol::{display::Presentation, SessionEvent as WireEvent, ToolCallUpdate, ToolStatus};
 use rho_sdk::tool::ToolMetadata;
 
-use super::{named_call, status_update, CallState, LiveEvents};
+use super::{CallState, LiveEvents};
+use crate::app::session_events::{named_call, status_update};
 
 /// The card of a call the provider is still streaming, and how much of it
 /// clients have.

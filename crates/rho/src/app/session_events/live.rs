@@ -7,34 +7,30 @@ use std::{
 };
 
 use rho_protocol::{
-    display::Presentation, CompactionId, CompactionTrigger, ContentBlock, Location, MessageId,
-    MessageOrigin, PlanEntry, RetryReason, SessionEvent as WireEvent, ToolCallId, ToolCallUpdate,
-    ToolContent, ToolKind, ToolStatus,
+    display::Presentation, CompactionId, CompactionTrigger, ContentBlock, MessageId, MessageOrigin,
+    PlanEntry, RetryReason, SessionEvent as WireEvent, ToolCallId, ToolCallUpdate, ToolContent,
+    ToolStatus,
 };
-use rho_sdk::{
-    model, tool::ToolMetadata, ContextEstimate, RunEvent, SteeringId, ToolCompletion,
-    ToolExecution, UserInput,
-};
+use rho_sdk::{model, ContextEstimate, RunEvent, SteeringId, ToolExecution, UserInput};
 
 use super::{
-    call_content::{finished_content, finished_status, progress_content, progress_surface},
+    call_content::{finished_content, progress_content, progress_surface},
     card, cards,
     message_ids::{fresh_message_id, user_message_id, ChunkKind, MessageStream},
-    named_call, opened_call, plan_entries,
+    opened_call, plan_entries,
     provider_retry::provider_retry,
     replay::{saved_message_id, SavedTurn},
     script_surfaces::ScriptSurfaces,
-    status_update, steer_to_wire, text_content, tools, user_content, CallIds, FeedEvent,
-    UNNAMED_TOOL_TITLE,
+    status_update, steer_to_wire, tools, user_content, CallIds, FeedEvent,
 };
 use crate::{
     app::{
-        interactive_presenter::{hosted_activity_card, InteractiveToolPresenter},
+        interactive_presenter::InteractiveToolPresenter,
         retry_wait,
         session_runtime::{context_window, InsertedMessage, SessionEvent, SessionTools},
     },
     display_transcript::DisplayRow,
-    session::tree::ProjectedMessage,
+    session::tree::{DisplayRowOrigin, ProjectedMessage},
     tools::{mcp::exported_name::McpToolNames, todo::TodoState},
 };
 
@@ -134,9 +130,8 @@ pub(crate) struct LiveEvents {
     call_ids: CallIds,
     /// Wire ids of the calls [`Self::replay`] opened.
     replayed_ids: CallIds,
-    /// How many of the session's saved display rows [`Self::replay`] has
-    /// replayed.
-    replayed_rows: usize,
+    /// The last of the session's saved display rows replayed so far.
+    replayed_through: Option<DisplayRowOrigin>,
     /// The compaction under way.
     compaction: Option<CompactionId>,
     /// Names the messages chunks stream into.
@@ -251,7 +246,7 @@ impl LiveEvents {
             used_tokens: None,
             call_ids: CallIds::default(),
             replayed_ids: CallIds::default(),
-            replayed_rows: 0,
+            replayed_through: None,
             compaction: None,
             messages: MessageStream::default(),
             attempt_streamed: false,
@@ -296,12 +291,12 @@ impl LiveEvents {
         let Self {
             call_ids,
             replayed_ids,
-            replayed_rows,
+            replayed_through,
             ..
         } = std::mem::replace(self, rebound);
         self.call_ids = call_ids;
         self.replayed_ids = replayed_ids;
-        self.replayed_rows = replayed_rows;
+        self.replayed_through = replayed_through;
     }
 
     /// `display`, the prompt of a host command that runs no model turn, such
@@ -340,32 +335,41 @@ impl LiveEvents {
         workspace: &Path,
         tools: SessionTools<'_>,
     ) -> Option<SavedTurn> {
-        let from = std::mem::replace(&mut self.replayed_rows, rows.len());
-        match rows.get(from..) {
-            Some([]) => None,
-            Some(new) => Some(SavedTurn::capture(
-                new,
-                workspace,
-                tools,
-                &mut self.replayed_ids,
-            )),
-            // Display rows only grow along a daemon session's branch.
-            None => {
-                tracing::warn!(
-                    from,
-                    rows = rows.len(),
-                    "a session's saved rows shrank; its replay keeps the rows it had"
-                );
-                None
+        let new = match &self.replayed_through {
+            None => rows,
+            Some(through) => {
+                let Some(last) = rows
+                    .iter()
+                    .rposition(|row| row.origin.as_ref() == Some(through))
+                else {
+                    // Display rows only grow along a daemon session's branch.
+                    tracing::warn!(
+                        rows = rows.len(),
+                        "a session's saved rows lost the last one replayed; its replay keeps the rows it had"
+                    );
+                    return None;
+                };
+                // What the load added after that row replayed with it.
+                let after = &rows[last + 1..];
+                let added = after.iter().take_while(|row| row.origin.is_none());
+                &after[added.count()..]
             }
-        }
+        };
+        let last = new.iter().rev().find_map(|row| row.origin.clone())?;
+        self.replayed_through = Some(last);
+        Some(SavedTurn::capture(
+            new,
+            workspace,
+            tools,
+            &mut self.replayed_ids,
+        ))
     }
 
     /// Forgets which saved rows were replayed, so the next [`Self::replay`]
     /// replays every row: the session's conversation moved to another
     /// branch of its tree, whose rows are not the ones replayed so far.
     pub(crate) fn forget_replayed(&mut self) {
-        self.replayed_rows = 0;
+        self.replayed_through = None;
         self.replayed_ids = Default::default();
         // Numbered again from the rows replayed next, as a fresh mapper's.
         self.call_ids = Default::default();
@@ -457,6 +461,7 @@ impl LiveEvents {
             SessionEvent::Run(event) => self.run_event(event),
             // Mapped with what goes beside them by `Self::map`.
             SessionEvent::BoundaryApplied { .. }
+            | SessionEvent::StepSaved { .. }
             | SessionEvent::Card(_)
             | SessionEvent::MessageInserted(_) => Vec::new(),
             SessionEvent::Notice { text } => vec![WireEvent::Notice { text: text.clone() }],
@@ -783,117 +788,6 @@ impl LiveEvents {
             .collect()
     }
 
-    /// A progress or result update for a call, sent as a full card when
-    /// clients have not seen the call yet. Progress that arrives after a
-    /// call finished is dropped, so it cannot reopen the call.
-    fn tool_update(
-        &mut self,
-        call_id: &rho_sdk::ToolCallId,
-        next: CallState,
-        shown: CallUpdate,
-    ) -> Option<WireEvent> {
-        let id = call_id.as_str();
-        let update = move |call: ToolCallUpdate| ToolCallUpdate {
-            status: Some(shown.status),
-            content: Some(shown.content),
-            locations: shown.locations,
-            display: Some(shown.display),
-            ..call
-        };
-        let (wire_id, streamed) = match self.announced.get_mut(id) {
-            // Opened by its streamed arguments and never started: this is
-            // the first clients hear of the call as proposed.
-            Some(call) if call.state == CallState::Pending => {
-                call.state = next;
-                (call.id.clone(), true)
-            }
-            Some(call) => {
-                if call.state == CallState::Finished && next == CallState::Open {
-                    return None;
-                }
-                call.state = next;
-                let mut event = update(status_update(call.id.clone(), /*status*/ None));
-                if call.post.is_some() {
-                    event.display = None;
-                    if next == CallState::Finished {
-                        let post = call.post.take();
-                        if event.status == Some(ToolStatus::Completed) {
-                            event.raw_input = post;
-                        }
-                    }
-                }
-                return Some(WireEvent::tool_call(event));
-            }
-            None => (self.announce(id, next).0, false),
-        };
-        let proposed = self.proposed.remove(id);
-        let post = proposed
-            .as_ref()
-            .is_some_and(|call| call.name == crate::tools::message_channel::TOOL_NAME);
-        let card = match proposed {
-            // Titled as replay titles a call whose tool reports nothing.
-            Some(call) => named_call(
-                wire_id,
-                &call.name,
-                Some(call.arguments),
-                &ToolMetadata::default(),
-                &self.workspace,
-                &self.mcp_tools,
-            ),
-            // Its streamed open already named it.
-            None if streamed => status_update(wire_id, /*status*/ None),
-            None => ToolCallUpdate {
-                title: Some(UNNAMED_TOOL_TITLE.to_owned()),
-                kind: Some(ToolKind::Other),
-                ..status_update(wire_id, /*status*/ None)
-            },
-        };
-        let mut event = update(card);
-        if post {
-            event.display = None;
-            if next == CallState::Open {
-                // Progress can open a proposal without a ToolStarted event.
-                self.announced.get_mut(id)?.post = event.raw_input.take();
-            } else if event.status != Some(ToolStatus::Completed) {
-                event.raw_input = None;
-            }
-        }
-        Some(WireEvent::tool_call(event))
-    }
-
-    /// Closes as failed the calls streamed arguments opened that never
-    /// started, and forgets the step's streamed previews.
-    fn fail_pending(&mut self) -> Vec<WireEvent> {
-        self.previews.clear();
-        self.announced
-            .values_mut()
-            .filter(|call| call.state == CallState::Pending)
-            .map(|call| {
-                call.state = CallState::Finished;
-                WireEvent::tool_call(status_update(call.id.clone(), Some(ToolStatus::Failed)))
-            })
-            .collect()
-    }
-
-    /// Opens a call under provider id `provider`: its wire id, and the
-    /// event closing a call still open under that id, which it supersedes,
-    /// as replay closes it.
-    fn announce(&mut self, provider: &str, state: CallState) -> (ToolCallId, Option<WireEvent>) {
-        let id = self.call_ids.open(provider);
-        let call = AnnouncedCall {
-            id: id.clone(),
-            state,
-            post: None,
-            attached: true,
-        };
-        let superseded = self
-            .announced
-            .insert(provider.to_owned(), call)
-            .filter(|call| call.state != CallState::Finished)
-            .map(|call| WireEvent::tool_call(status_update(call.id, Some(ToolStatus::Failed))));
-        (id, superseded)
-    }
-
     /// A plan when the checklist changed since clients last got one.
     fn plan_change(&mut self) -> Option<WireEvent> {
         let entries = plan_entries(&self.todo);
@@ -903,63 +797,6 @@ impl LiveEvents {
         self.sent_plan.clone_from(&entries);
         Some(WireEvent::Plan { entries })
     }
-
-    /// Hands the presenter the proposal held for `provider`, as the TUI's
-    /// presenter sees it, so the call's card shows its arguments.
-    fn present_proposal(&mut self, provider: &str) {
-        if let Some(call) = self.proposed.get(provider) {
-            self.presenter.proposed(call.clone());
-        }
-    }
-}
-
-/// What a progress or result update shows of a call.
-struct CallUpdate {
-    status: ToolStatus,
-    content: Vec<ToolContent>,
-    /// Replace the call's earlier locations when given.
-    locations: Option<Vec<Location>>,
-    /// The call's card as the TUI draws it at this point.
-    display: Presentation,
-}
-
-/// A finished call's status, `content` ([`finished_content`]), the files
-/// its output points at, and `display`, its final presentation.
-fn finished_update(
-    result: &ToolCompletion,
-    cwd: &Path,
-    display: Presentation,
-    content: Vec<ToolContent>,
-) -> CallUpdate {
-    CallUpdate {
-        status: finished_status(result),
-        content,
-        locations: result
-            .output()
-            .and_then(|output| tools::finished_locations(output, cwd)),
-        display,
-    }
-}
-
-/// Hosted tool `name`'s activity, which the provider ran itself, as a call
-/// that opens finished with `detail` and the card the TUI draws for it. Its
-/// id is fresh: no provider call or saved row has one like it, and the run
-/// never updates it.
-fn hosted_activity(name: &str, detail: &str) -> WireEvent {
-    let kind = match name {
-        "web_search" | "x_search" => ToolKind::Search,
-        _ => ToolKind::Other,
-    };
-    let id = ToolCallId::new(format!("hosted-{}", uuid::Uuid::new_v4()));
-    let text = detail.trim();
-    WireEvent::tool_call(ToolCallUpdate {
-        title: Some(name.to_owned()),
-        kind: Some(kind),
-        status: Some(ToolStatus::Completed),
-        content: (!text.is_empty()).then(|| vec![text_content(text)]),
-        display: Some(Presentation::Card(hosted_activity_card(name, detail))),
-        ..status_update(id, /*status*/ None)
-    })
 }
 
 /// The wire id of the message `inserted` names: the one a replay gives its
@@ -972,6 +809,10 @@ fn inserted_message_id(inserted: &InsertedMessage) -> MessageId {
     }
 }
 
+#[path = "live_calls.rs"]
+mod calls;
+use calls::{finished_update, hosted_activity, CallUpdate};
+
 #[path = "live_compaction.rs"]
 mod compaction;
 pub(crate) use compaction::CompactionEnd;
@@ -979,6 +820,9 @@ pub(crate) use compaction::CompactionEnd;
 #[path = "live_previews.rs"]
 mod previews;
 use previews::StreamedPreview;
+
+#[path = "live_steps.rs"]
+mod steps;
 
 #[path = "live_steers.rs"]
 mod steers;

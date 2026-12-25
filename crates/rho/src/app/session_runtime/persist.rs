@@ -23,13 +23,12 @@
 //! the node it started from, so the refused turn stays in the file as an
 //! abandoned branch that neither the model nor a reload sees.
 //!
-//! An [`SessionPersistence::Ephemeral`] session (`rho run --no-save`) never
-//! writes a file: its turns run the same way and save nothing, and a refusal
-//! rolls back only its live history.
+//! An ephemeral session (`rho run --no-save`) never writes a file: its turns
+//! run the same way and save nothing, and a refusal rolls back only its live
+//! history.
 
 use std::{
     collections::VecDeque,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -38,16 +37,17 @@ use rho_sdk::{
     model::{ContentBlock, Message, SemanticMessage},
     RunOutcome, SessionId, SessionSnapshot, SessionStore, SessionStoreFuture, UserInput,
 };
+use tokio::sync::mpsc::WeakUnboundedSender;
 
 use super::{
-    events::{InsertedMessage, TurnKeys},
+    events::{InsertedMessage, SessionEvent, TurnKeys},
     left_out::LeftOut,
     saved_settings::SettingsRecord,
+    saved_steps::StepRows,
     shown_outputs::{FinishedCall, UnsavedOutputs},
     started_sessions::SharedChoice,
     subagent_links::linked_subagents,
-    tree::SavedTree,
-    turn_anchor::Anchor,
+    turn_anchor::{Anchor, Counted, Followed},
     PromptScope, SessionRuntime,
 };
 use crate::{
@@ -61,136 +61,10 @@ use crate::{
     session::{
         settled_turn::{SettledTurn, TurnEnd, TurnMark, TurnSave, UserRow},
         tree::{DisplayMarks, NodeId},
-        Session as StoredSession, SessionPersistence, SessionProvenance,
+        Session as StoredSession,
     },
     tools::todo::TodoState,
 };
-
-/// Creates a new session's file on its first save.
-pub(crate) type CreateStoredSession = Box<dyn Fn() -> anyhow::Result<StoredSession> + Send + Sync>;
-
-/// A session's workspace and file. The file is absent until the first save
-/// of a new session, and always for an ephemeral one.
-pub(crate) struct SessionStorage {
-    cwd: PathBuf,
-    file: OnceLock<StoredSession>,
-    create: Mutex<Option<CreateStoredSession>>,
-    /// Reads the tree of `file` beside the runtime, from its first save on.
-    tree: SavedTree,
-}
-
-impl SessionStorage {
-    /// Storage for a new session `id` in `cwd`, created on first save and
-    /// recording the `provenance` that opened it.
-    pub(crate) fn deferred(
-        cwd: PathBuf,
-        id: String,
-        agent: crate::session::SavedAgent,
-        provenance: SessionProvenance,
-    ) -> Self {
-        let file_cwd = cwd.clone();
-        Self::unsaved(
-            cwd,
-            Box::new(move || {
-                StoredSession::create_with_id(&file_cwd, &id, &agent, provenance.clone())
-            }),
-        )
-    }
-
-    /// Storage in `cwd` whose file `create` makes on first save.
-    pub(crate) fn unsaved(cwd: PathBuf, create: CreateStoredSession) -> Self {
-        Self {
-            cwd,
-            file: OnceLock::new(),
-            create: Mutex::new(Some(create)),
-            tree: SavedTree::default(),
-        }
-    }
-
-    /// Storage for a session already on disk.
-    pub(crate) fn saved(stored: StoredSession) -> Self {
-        Self {
-            cwd: stored.cwd().to_path_buf(),
-            tree: SavedTree::of(&stored),
-            file: OnceLock::from(stored),
-            create: Mutex::new(None),
-        }
-    }
-
-    /// Storage in `cwd` for a session that is never written.
-    pub(crate) fn ephemeral(cwd: PathBuf) -> Self {
-        Self {
-            cwd,
-            file: OnceLock::new(),
-            create: Mutex::new(None),
-            tree: SavedTree::default(),
-        }
-    }
-
-    /// The session's workspace directory.
-    pub(crate) fn cwd(&self) -> &Path {
-        &self.cwd
-    }
-
-    /// The session file, if it exists yet.
-    pub(crate) fn file(&self) -> Option<&StoredSession> {
-        self.file.get()
-    }
-
-    /// A child edit can make the first save without holding the runtime.
-    /// Bind the sidecars then too, including files inherited by a fork.
-    pub(super) fn bind_tools(&mut self, tools: &crate::tools::sdk_registry::AppToolSet) {
-        let pending = self
-            .create
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(create) = pending.take() {
-            let bind = tools.storage_binding();
-            *pending = Some(Box::new(move || {
-                let stored = create()?;
-                bind(Some(&stored));
-                Ok(stored)
-            }));
-        } else if let Some(file) = self.file() {
-            tools.bind_storage(Some(file));
-        }
-    }
-
-    fn pending(&self) -> std::sync::MutexGuard<'_, Option<CreateStoredSession>> {
-        self.create
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(super) fn ensure_file(&self) -> anyhow::Result<Option<&StoredSession>> {
-        if self.file().is_none() {
-            // Release the tool handles on success, but keep them for a retry.
-            let mut pending = self.pending();
-            if let Some(create) = &*pending {
-                let stored = create()?;
-                self.tree.saved_as(&stored);
-                let _ = self.file.set(stored);
-                *pending = None;
-            }
-        }
-        Ok(self.file())
-    }
-
-    /// The session's saved tree, for a reader that holds no runtime.
-    pub(super) fn saved_tree(&self) -> &SavedTree {
-        &self.tree
-    }
-
-    /// Whether the session is ever written, which the children it starts
-    /// follow.
-    pub(crate) fn persistence(&self) -> SessionPersistence {
-        if self.pending().is_some() || self.file().is_some() {
-            SessionPersistence::Saved
-        } else {
-            SessionPersistence::Ephemeral
-        }
-    }
-}
 
 impl SessionRuntime {
     /// The session file, created now if this is the session's first save,
@@ -291,6 +165,7 @@ impl SessionRuntime {
                 lost: self.lost_work().cloned(),
             },
             display: Mutex::new(display),
+            steps: OnceLock::new(),
         }));
         self.built
             .session
@@ -547,6 +422,16 @@ impl TurnCheckpoint {
         self.0.lock_display().turn_keys.clone()
     }
 
+    /// Reports the rows its saves add to `events`. A turn whose rows can't
+    /// be read shows whole once it ends.
+    pub(super) fn report_steps(&self, events: WeakUnboundedSender<SessionEvent>) {
+        let Some(stored) = &self.0.stored else { return };
+        match StepRows::of(stored, events) {
+            Ok(steps) => drop(self.0.steps.set(steps)),
+            Err(error) => tracing::warn!("could not follow a turn's saves: {error:#}"),
+        }
+    }
+
     /// Records the row shown for a steer the run may apply as `model`, so
     /// saves write `shown` in place of the stamped copy, marked with
     /// `origin` when the person did not write it.
@@ -617,6 +502,8 @@ struct CheckpointStore {
     /// turn take it on async workers. So only the turn's order keeps its
     /// saves one at a time, and two at once would write the same rows.
     display: Mutex<TurnDisplay>,
+    /// Told of each step saved, once the turn has a host to report to.
+    steps: OnceLock<StepRows>,
 }
 
 impl CheckpointStore {
@@ -645,9 +532,15 @@ impl CheckpointStore {
             if let Some(triggers) = &self.triggers {
                 triggers.saved(&pending.rows);
             }
-            self.lock_display().mark_written(pending);
+            let mut display = self.lock_display();
+            display.mark_written(pending);
+            let whole = display.outputs.all_written();
+            drop(display);
             // No call runs during a save, so it has every answer.
             self.read_ends.conversation_saved();
+            if let Some(steps) = self.steps.get().filter(|_| whole) {
+                steps.report(stored);
+            }
         }
         Ok(())
     }
@@ -731,16 +624,6 @@ struct Steered {
     shown: Message,
     /// Who wrote it, when the person did not.
     origin: Option<MessageOrigin>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Followed {
-    /// History extends this turn; this many of its rows are written,
-    /// with `counted` replies and steers among them.
-    Tracking { written: usize, counted: Counted },
-    /// History stopped extending this turn, so its reply must be shown from
-    /// the run outcome instead.
-    Lost,
 }
 
 /// Which save is writing the turn.
@@ -971,14 +854,6 @@ impl TurnDisplay {
         };
         Some((history.get(start..)?, written, counted))
     }
-}
-
-/// Model replies and steers among a turn's rows, which [`TurnKeys`]
-/// numbers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Counted {
-    replies: u32,
-    steers: u32,
 }
 
 /// Whether `row` is a model reply: what one step of the run answered, whole
