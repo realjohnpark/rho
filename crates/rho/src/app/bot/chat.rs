@@ -161,7 +161,7 @@ impl Bots {
         })
     }
 
-    /// `session` was deleted: the place it talked in, if any, gets a new one.
+    /// `session` is gone: the place it talked in, if any, gets a new one.
     pub(crate) fn forget_session(&self, session: &SessionId) {
         let session = session.as_str();
         let forgotten = self.change(|record, _| {
@@ -177,7 +177,7 @@ impl Bots {
             Ok(())
         });
         if let Err(error) = forgotten {
-            tracing::warn!(%error, "could not save that a session of the bot was deleted");
+            tracing::warn!(%error, "could not save that a session of the bot is gone");
         }
     }
 

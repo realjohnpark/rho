@@ -1628,7 +1628,7 @@ From then on the connection gets `rho/triggers/changed`, with the whole list, wh
 A daemon that names the feature `bot` keeps one [bot](/bot). Its person talks to it in a private chat, and it can be on Discord, where people @ it in a channel. `rho/bot/get` answers `bot`, absent on a machine without one, with:
 
 - `name`, and `face`, the drawing to show it as: `chat`, the default, `cat`, `bunny`, `cloud`, `shield` or `sprout`. Draw `chat` for one a client doesn't know.
-- `chat`, the session of its private chat, absent until `rho/bot/open` first opened it and once that session was deleted. A client shows it as the bot rather than among other sessions ([below](#the-bot-s-private-chat)).
+- `chat`, the session of its private chat, absent until `rho/bot/open` first opened it, once that session was deleted, and once it was [discarded unsaved](/daemon#unloading-idle-sessions). A client shows it as the bot rather than among other sessions ([below](#the-bot-s-private-chat)).
 - `discord`, absent for a bot that isn't there.
 
 `discord` has:

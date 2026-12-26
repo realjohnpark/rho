@@ -428,6 +428,9 @@ struct LoadedSession {
     /// It as a session of the machine's bot; `None` for any other (see
     /// [`bot_turns`] and [`bot_chat`]).
     bot: Option<crate::app::bot::BotSession>,
+    /// Whether the title the feed shows is saved, for one of the bot: one that
+    /// was new has it before it has a file (see `Sessions::name_bot_session`).
+    title_saved: AtomicBool,
     /// The bot whose approved work it is to begin, unless its person wrote in
     /// it: that is asked once more as its first turn begins (see [`bot_work`]).
     works_for: Mutex<Option<crate::app::bot::Bots>>,
@@ -597,6 +600,7 @@ impl LoadedSession {
             wake_held_for_prompt: AtomicBool::new(false),
             reopened_by_prompt: false,
             bot,
+            title_saved: AtomicBool::new(engine.is_saved()),
             works_for: Mutex::default(),
             claude_model: std::sync::Mutex::new(claude_model),
             turn_started: AtomicBool::new(turn_started),

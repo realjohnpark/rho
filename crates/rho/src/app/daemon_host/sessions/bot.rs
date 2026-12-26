@@ -3,7 +3,7 @@
 use std::{
     future::Future,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
     time::Duration,
 };
 
@@ -100,6 +100,23 @@ impl LoadedSession {
         let prompt = bot.host_prompt(runtime.seen_files());
         runtime.set_host_prompt(prompt)
     }
+
+    /// Titles the session `title` where that takes no look at the saved
+    /// ones; whether it did. One that has saved nothing yet only shows the
+    /// title, as a look for its file would go through every session's. Its
+    /// next naming once it has one saves it.
+    fn name_from_memory(&self, title: &str) -> bool {
+        let is_shown = self.feed.title().as_deref() == Some(title);
+        let is_unsaved = match self.engine.try_lock() {
+            Ok(engine) => engine.as_ref().is_some_and(|engine| !engine.is_saved()),
+            // A turn has it, which saves the session as it begins.
+            Err(_) => false,
+        };
+        if is_unsaved && !is_shown {
+            self.retitle(title.to_owned());
+        }
+        is_unsaved || (is_shown && self.title_saved.load(Ordering::Relaxed))
+    }
 }
 
 impl Opening {
@@ -190,7 +207,7 @@ impl Sessions {
             };
             let session = wire::SessionId::new(session);
             match self.session(&session, &with, FirstTurn::Daemon).await {
-                // It was deleted, or had saved nothing as Rho stopped.
+                // It was deleted, or had saved nothing as Rho crashed.
                 Err(error) if error.error_code() == Some(ErrorCode::SessionNotFound) => {}
                 Ok(opened)
                     if opened.bot.as_ref().is_some_and(|owner| {
@@ -226,8 +243,8 @@ impl Sessions {
         Ok(session)
     }
 
-    /// Saves the title of `session`, the one in `place`, as that is called
-    /// now.
+    /// Has `session`, the one in `place`, titled as that is called now, and
+    /// the title saved. Free when it is, as each opening of the chat asks.
     pub(super) async fn name_bot_session(
         &self,
         bot: &Bots,
@@ -237,10 +254,25 @@ impl Sessions {
         let Ok(title) = bot.title_in(place) else {
             return;
         };
-        if let Err(error) = self.rename(SessionRenameParams { session, title }).await {
-            // As of one that has saved nothing yet, whose next turn or
-            // opening names it.
-            tracing::debug!(?place, %error, "could not name a session of the bot");
+        let Ok(id) = parse_session(&session) else {
+            return;
+        };
+        let loaded = self.loaded().get(&id).cloned();
+        if loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.name_from_memory(&title))
+        {
+            return;
+        }
+        match self.rename(SessionRenameParams { session, title }).await {
+            Ok(_) => {
+                if let Some(loaded) = loaded {
+                    loaded.title_saved.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(?place, %error, "could not name a session of the bot");
+            }
         }
     }
 

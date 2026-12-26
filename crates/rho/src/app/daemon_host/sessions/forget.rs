@@ -27,7 +27,8 @@ use crate::{
 impl Sessions {
     /// Drops everything the daemon keeps of session `id`, which is gone:
     /// its job and the ended subagent runs under it, which tells the clients
-    /// that follow the jobs, and what [`Self::forget_watched`] does.
+    /// that follow the jobs, its place as a bot's, and what
+    /// [`Self::forget_watched`] does.
     pub(super) fn forget_session(&self, id: &SessionId) {
         if let Err(error) = self.try_forget_session(id) {
             tracing::error!(session = %id, %error, "could not clear the job of a deleted session");
@@ -38,6 +39,9 @@ impl Sessions {
     /// job's file could not be cleared.
     pub(super) fn try_forget_session(&self, id: &SessionId) -> std::io::Result<()> {
         self.forget_watched(id);
+        for bot in self.bots.all() {
+            bot.forget_session(id);
+        }
         self.jobs.forget_session(id)
     }
 
