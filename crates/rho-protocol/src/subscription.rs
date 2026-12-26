@@ -18,7 +18,10 @@ use tokio::sync::mpsc::{
 
 use crate::{
     display::NotificationInfo,
-    methods::{DetachReason, EntryId, HistoryEvent, MessageOrigin, Seq, SessionEvent},
+    methods::{
+        DetachReason, EntryId, HistoryEvent, MessageOrigin, Seq, SessionAttachAnswer,
+        SessionAttachResponse, SessionEvent,
+    },
 };
 
 /// Opens a subscription that first sends `replay`, the events a client
@@ -217,6 +220,14 @@ pub struct Subscription {
     replay: Box<dyn Iterator<Item = StreamEvent> + Send + Sync>,
     events: mpsc::Receiver<StreamEvent>,
     reason: Arc<OnceLock<DetachReason>>,
+}
+
+/// An attach's answer from a service that reads none of the query's wider
+/// fields.
+pub(crate) fn whole_answer(
+    (response, subscription): (SessionAttachResponse, Subscription),
+) -> (SessionAttachAnswer, Subscription) {
+    (SessionAttachAnswer::new(response), subscription)
 }
 
 impl fmt::Debug for Subscription {

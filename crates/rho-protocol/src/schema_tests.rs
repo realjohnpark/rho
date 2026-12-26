@@ -536,6 +536,10 @@ fn enums_marked_open_read_unknown_values_as_unknown() {
             "SessionEvent",
             reads_as(unseen_tag(), SessionEvent::Unknown),
         ),
+        (
+            "SessionListOrder",
+            reads_as(unseen(), SessionListOrder::Unknown),
+        ),
         ("SessionMark", reads_as(unseen_kind(), SessionMark::Unknown)),
         (
             "SessionMcpMode",

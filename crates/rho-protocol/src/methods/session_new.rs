@@ -153,6 +153,18 @@ impl SessionNewQuery {
         }
     }
 
+    /// The params, for a service that runs sessions on rho's own loop alone:
+    /// refused when the query names another runtime.
+    pub(crate) fn on_rho_loop(self) -> Result<SessionNewParams, crate::RpcError> {
+        match self.runtime {
+            None | Some(super::AgentRuntime::Rho) => Ok(self.params),
+            Some(_) => Err(crate::RpcError::new(
+                crate::ErrorCode::InvalidParams,
+                "this daemon runs sessions on rho's own loop alone",
+            )),
+        }
+    }
+
     /// The query, with nobody there ([`Self::unattended`]).
     #[must_use]
     pub fn unattended(self) -> Self {

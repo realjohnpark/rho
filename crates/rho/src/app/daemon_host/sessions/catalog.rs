@@ -21,9 +21,9 @@ use std::{num::NonZeroU32, num::NonZeroUsize, sync::Arc};
 
 use rho_protocol::{
     self as wire, DetachReason, ErrorCode, RpcError, SessionDeleteParams, SessionDeleteResponse,
-    SessionListDetailedResponse, SessionListParams, SessionListResponse, SessionOwnedParams,
-    SessionOwnedResponse, SessionRenameParams, SessionRenameResponse, SessionSeen,
-    SessionSeenParams, SessionSeenResponse,
+    SessionListDetailedResponse, SessionListOrder, SessionListParams, SessionListQuery,
+    SessionListResponse, SessionOwnedParams, SessionOwnedResponse, SessionRenameParams,
+    SessionRenameResponse, SessionSeen, SessionSeenParams, SessionSeenResponse,
 };
 use rho_sdk::SessionId;
 use tokio::sync::OwnedMutexGuard;
@@ -45,7 +45,7 @@ use crate::{
         session_runtime::CancelCause,
     },
     session::{
-        catalog::{self, CatalogError},
+        catalog::{self, CatalogError, ListOrder},
         DeleteOptions, ExactDelete, NoSessionFound, Session as StoredSession, SessionOrigin,
         SessionSummary,
     },
@@ -70,7 +70,7 @@ impl Sessions {
         &self,
         params: SessionListParams,
     ) -> Result<SessionListResponse, RpcError> {
-        let page = self.list_detailed(params).await?;
+        let page = self.list_detailed(params.into()).await?;
         Ok(SessionListResponse {
             sessions: page.sessions.into_iter().map(|row| row.summary).collect(),
             next_cursor: page.next_cursor,
@@ -78,13 +78,19 @@ impl Sessions {
     }
 
     /// One page of the saved sessions a person can resume, newest first,
-    /// each with the agent it runs as, the session that started it, and its
-    /// mark.
+    /// or those nothing started first, each with the agent it runs as, the
+    /// session that started it, and its mark.
     pub(in crate::app::daemon_host) async fn list_detailed(
         &self,
-        params: SessionListParams,
+        query: SessionListQuery,
     ) -> Result<SessionListDetailedResponse, RpcError> {
-        let SessionListParams { cwd, cursor, limit } = params;
+        let order = match query.order {
+            SessionListOrder::StartersFirst => ListOrder::StartersFirst,
+            // One this daemon does not know lists as from a daemon that knows
+            // no orders.
+            _ => ListOrder::Newest,
+        };
+        let SessionListParams { cwd, cursor, limit } = query.params;
         let limit = page_size(limit)?;
         // The first page carries the remote children, which never page.
         let (remote, remote_by_holder) = match (&cursor, self.remote_children.get()) {
@@ -92,7 +98,12 @@ impl Sessions {
             _ => (Vec::new(), Vec::new()),
         };
         let page = store_blocking("list the sessions", move || {
-            Ok(catalog::list(cwd.as_deref(), cursor.as_deref(), limit))
+            Ok(catalog::list(
+                cwd.as_deref(),
+                order,
+                cursor.as_deref(),
+                limit,
+            ))
         })
         .await?
         .map_err(catalog_failed("list the sessions"))?;

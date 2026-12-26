@@ -20,13 +20,15 @@ use pretty_assertions::assert_eq;
 use rho_protocol::{
     methods::{
         JobList, Method, SessionAttach, SessionCancel, SessionDelete, SessionList,
-        SessionListDetailed, SessionMarkMethod, SessionNew, SessionRename,
+        SessionListDetailed, SessionListDetailedQueried, SessionMarkMethod, SessionNew,
+        SessionRename,
     },
     Client, ClientError, DaemonNotification, DetachReason, ErrorCode, JobKind, JobListParams,
     NewSessionMark, Notifications, RpcError, SessionAttachParams, SessionCancelParams,
-    SessionDeleteParams, SessionDetachedParams, SessionEvent, SessionId, SessionListParams,
-    SessionListResponse, SessionMark, SessionMarkParams, SessionMarkResponse, SessionNewParams,
-    SessionRenameParams, SessionRenameResponse, SessionSetup, SessionSummary,
+    SessionDeleteParams, SessionDetachedParams, SessionEvent, SessionId, SessionListOrder,
+    SessionListParams, SessionListQuery, SessionListResponse, SessionMark, SessionMarkParams,
+    SessionMarkResponse, SessionNewParams, SessionRenameParams, SessionRenameResponse,
+    SessionSetup, SessionSummary,
 };
 
 use super::sessions::{
@@ -231,6 +233,51 @@ async fn the_list_holds_every_workspace_or_one() {
             "limit 1001 is over the session list's page limit (MAX_PAGE_SIZE = 1000)",
         ))
     );
+}
+
+// Covers: a client that asks for `starters_first` gets the sessions nothing
+// started before those a session did, through a walk of pages.
+// Owner: daemon session catalog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_detailed_list_puts_starters_first_when_asked() {
+    let sandbox = Sandbox::new();
+    let client = sandbox.start_daemon("fixed").await;
+    let mut leads = HashSet::new();
+    let mut workers = HashSet::new();
+    // By turns, so that no order of age or id has the leads first.
+    for _ in 0..2 {
+        let lead = saved_session(&sandbox, &client, sandbox.workspace.clone()).await;
+        let worker = open_session_of(
+            &sandbox,
+            &client,
+            sandbox.workspace.clone(),
+            Some(lead.clone()),
+        )
+        .await;
+        answer(&sandbox, &client, &worker).await;
+        leads.insert(lead);
+        workers.insert(worker);
+    }
+
+    let mut params = SessionListParams {
+        limit: NonZeroU32::new(2),
+        ..SessionListParams::default()
+    };
+    let mut pages = Vec::new();
+    loop {
+        let query = SessionListQuery::new(params.clone(), SessionListOrder::StartersFirst);
+        let page = call::<SessionListDetailedQueried>(&client, &query)
+            .await
+            .unwrap();
+        let ids = page.sessions.into_iter().map(|row| row.summary.session);
+        pages.push(ids.collect::<HashSet<_>>());
+        params.cursor = page.next_cursor;
+        if params.cursor.is_none() {
+            break;
+        }
+    }
+
+    assert_eq!(pages, vec![leads, workers]);
 }
 
 /// Each session `rho/session/list_detailed` lists, in every workspace: its

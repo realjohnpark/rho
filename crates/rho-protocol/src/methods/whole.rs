@@ -204,6 +204,25 @@ impl Method for SessionAnswerQueried {
     type Result = SessionAnswerResponse;
 }
 
+/// [`SESSION_LIST_DETAILED`] as the daemon reads it, which
+/// [`crate::Client::request`] sends whole: [`SessionListQuery`], where
+/// [`SessionListDetailed`] sends its [`SessionListParams`] alone. The schema
+/// publishes the method once, under [`SessionListDetailed`].
+///
+/// # Next major
+///
+/// NEXT_MAJOR(rho-protocol): add order to SessionListParams and remove SessionListQuery, SessionListDetailedQueried and Service::list_sessions_detailed_query.
+///
+/// [`SessionListParams`] cannot gain fields in a minor, so the query that
+/// carries the order travels under this marker until the major.
+pub struct SessionListDetailedQueried;
+
+impl Method for SessionListDetailedQueried {
+    const NAME: &'static str = SESSION_LIST_DETAILED;
+    type Params = SessionListQuery;
+    type Result = SessionListDetailedResponse;
+}
+
 /// [`SESSION_ATTACH`] as the daemon reads and answers it, which
 /// [`crate::Client::request`] sends and decodes whole: [`SessionAttachQuery`]
 /// and [`SessionAttachAnswer`], where [`SessionAttach`] sends its

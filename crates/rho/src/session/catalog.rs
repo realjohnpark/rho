@@ -47,21 +47,32 @@ pub(crate) enum CatalogError {
     Store(anyhow::Error),
 }
 
+/// The order a listing walks the sessions in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListOrder {
+    /// Newest first.
+    Newest,
+    /// Those no session started first, then the rest, each part newest
+    /// first.
+    StartersFirst,
+}
+
 /// The page of at most `limit` person-facing sessions after `cursor`, a
-/// page's `next_cursor`, newest first: those saved in workspace `cwd`, an
-/// absolute path, or in every workspace without one. `cwd` is canonicalized
-/// as a new session's workspace is, so a symlink to a workspace lists its
+/// page's `next_cursor`, in `order`, or in that of the cursor's walk: those
+/// saved in workspace `cwd`, an absolute path, or in every workspace without
+/// one. `cwd` is canonicalized as a new session's workspace is, so a symlink to a workspace lists its
 /// sessions; one that is gone or no directory lists none. One whose disk
 /// doesn't answer lists those saved in it as spelled, and is an error when
 /// none are, as it may be a symlink to a workspace that has some. Blocking:
 /// reads SQLite and walks session directories.
 pub(crate) fn list(
     cwd: Option<&Path>,
+    order: ListOrder,
     cursor: Option<&str>,
     limit: NonZeroUsize,
 ) -> Result<CatalogPage, CatalogError> {
     let root = session_root().map_err(CatalogError::Store)?;
-    list_in_root(&root, cwd, cursor, limit)
+    list_in_root(&root, cwd, order, cursor, limit)
 }
 
 /// The id of the newest session [`list`] lists for workspace `cwd`. It
@@ -69,7 +80,7 @@ pub(crate) fn list(
 /// nothing was ever saved there, so it can run before the first prompt and
 /// under `--no-save`. Blocking, as [`list`] is.
 pub(crate) fn newest(cwd: &Path) -> Result<Option<String>, CatalogError> {
-    let page = list(Some(cwd), None, NonZeroUsize::MIN)?;
+    let page = list(Some(cwd), ListOrder::Newest, None, NonZeroUsize::MIN)?;
     Ok(page.sessions.into_iter().next().map(|newest| newest.id))
 }
 
@@ -107,7 +118,12 @@ fn owned_in_root(
     let folders = folder_check::look(added.map(PathBuf::as_path));
     drop_gone_dirs(&mut children, &folders);
     // Every child, an empty one too: deleting the owner deletes them all.
-    Ok(Some(page(children, after.as_ref(), limit)))
+    Ok(Some(page(
+        children,
+        ListOrder::Newest,
+        after.as_ref(),
+        limit,
+    )))
 }
 
 /// The place `cursor`, a page's `next_cursor`, names.
@@ -122,6 +138,7 @@ fn parse_cursor(cursor: Option<&str>) -> Result<Option<Cursor<'static>>, Catalog
 fn list_in_root(
     root: &Path,
     cwd: Option<&Path>,
+    order: ListOrder,
     cursor: Option<&str>,
     limit: NonZeroUsize,
 ) -> Result<CatalogPage, CatalogError> {
@@ -129,7 +146,12 @@ fn list_in_root(
         return Err(CatalogError::RelativeCwd);
     }
     let after = parse_cursor(cursor)?;
-    Ok(page(listable_in_root(root, cwd)?, after.as_ref(), limit))
+    Ok(page(
+        listable_in_root(root, cwd)?,
+        order,
+        after.as_ref(),
+        limit,
+    ))
 }
 
 /// Every session the catalog lists, in no order: [`list`]'s sessions,
@@ -199,19 +221,24 @@ fn drop_gone_dirs(summaries: &mut [SessionSummary], folders: &folder_check::Look
     }
 }
 
-/// The page of at most `limit` of the `summaries` after `after`, newest
-/// first.
+/// The page of at most `limit` of the `summaries` after `after`, in its
+/// order, or without one the first in `order`.
 fn page(
     mut summaries: Vec<SessionSummary>,
+    order: ListOrder,
     after: Option<&Cursor<'_>>,
     limit: NonZeroUsize,
 ) -> CatalogPage {
     let limit = limit.get();
-    summaries.retain(|summary| after.is_none_or(|after| after.precedes(summary)));
-    summaries.sort_by(|left, right| Cursor::at(left).cmp_list_order(&Cursor::at(right)));
+    let order = after.map_or(order, Cursor::order);
+    summaries.retain(|summary| {
+        after.is_none_or(|after| after.cmp_list_order(&Cursor::at(summary, order)).is_lt())
+    });
+    summaries
+        .sort_by(|left, right| Cursor::at(left, order).cmp_list_order(&Cursor::at(right, order)));
     let next_cursor = summaries
         .get(limit)
-        .map(|_| Cursor::at(&summaries[limit - 1]).encode());
+        .map(|_| Cursor::at(&summaries[limit - 1], order).encode());
     summaries.truncate(limit);
     CatalogPage {
         sessions: summaries,
@@ -219,54 +246,85 @@ fn page(
     }
 }
 
-/// A session's place in list order: newest `updated_at` first, then id, then
-/// workspace, which also orders one id saved in two workspaces. A cursor is
-/// the place of the last session a page returned, and the next page starts
-/// right after it. Keying on a session rather than an offset keeps a walk
-/// from repeating entries, or skipping one deleted between pages; a session
-/// saved during the walk moves ahead of the cursor and is missed.
+/// A session's place in its walk's order: in [`ListOrder::StartersFirst`]
+/// those no session started first, then newest `updated_at` first, then id,
+/// then workspace, which also orders one id saved in two workspaces. A
+/// cursor is the place of the last session a page returned, and the next
+/// page starts right after it. Keying on a session rather than an offset
+/// keeps a walk from repeating entries, or skipping one deleted between
+/// pages; a session saved during the walk moves ahead of the cursor and is
+/// missed.
 #[derive(Debug, PartialEq, Eq)]
 struct Cursor<'a> {
+    /// In [`ListOrder::StartersFirst`], whether a session started this one;
+    /// `None` in [`ListOrder::Newest`]. Read from what the session saved of
+    /// its starter, which never changes: whether that starter is listed
+    /// may, which would move sessions past a cursor.
+    started: Option<bool>,
     updated_at: u64,
     id: Cow<'a, str>,
     cwd: Cow<'a, str>,
 }
 
 impl<'a> Cursor<'a> {
-    fn at(summary: &'a SessionSummary) -> Self {
+    fn at(summary: &'a SessionSummary, order: ListOrder) -> Self {
         Self {
+            started: match order {
+                ListOrder::Newest => None,
+                ListOrder::StartersFirst => Some(summary.started_by.is_some()),
+            },
             updated_at: summary.updated_at,
             id: Cow::Borrowed(&summary.id),
             cwd: summary.cwd.to_string_lossy(),
         }
     }
 
+    fn order(&self) -> ListOrder {
+        match self.started {
+            None => ListOrder::Newest,
+            Some(_) => ListOrder::StartersFirst,
+        }
+    }
+
     fn encode(&self) -> String {
-        serde_json::json!([self.updated_at, self.id, self.cwd]).to_string()
+        let Self {
+            started,
+            updated_at,
+            id,
+            cwd,
+        } = self;
+        match started {
+            None => serde_json::json!([updated_at, id, cwd]),
+            Some(started) => serde_json::json!([updated_at, id, cwd, started]),
+        }
+        .to_string()
     }
 
     /// The cursor a page's `next_cursor` encoded, or `None` for a string no
     /// listing issued.
     fn parse(cursor: &str) -> Option<Cursor<'static>> {
-        serde_json::from_str::<(u64, String, String)>(cursor)
-            .ok()
-            .map(|(updated_at, id, cwd)| Cursor {
-                updated_at,
-                id: Cow::Owned(id),
-                cwd: Cow::Owned(cwd),
+        let newest = serde_json::from_str::<(u64, String, String)>(cursor)
+            .map(|(updated_at, id, cwd)| (updated_at, id, cwd, None));
+        let (updated_at, id, cwd, started) = newest
+            .or_else(|_| {
+                serde_json::from_str::<(u64, String, String, bool)>(cursor)
+                    .map(|(updated_at, id, cwd, started)| (updated_at, id, cwd, Some(started)))
             })
+            .ok()?;
+        Some(Cursor {
+            started,
+            updated_at,
+            id: Cow::Owned(id),
+            cwd: Cow::Owned(cwd),
+        })
     }
 
     fn cmp_list_order(&self, other: &Cursor<'_>) -> Ordering {
-        other
-            .updated_at
-            .cmp(&self.updated_at)
+        self.started
+            .cmp(&other.started)
+            .then_with(|| other.updated_at.cmp(&self.updated_at))
             .then_with(|| self.id.cmp(&other.id))
             .then_with(|| self.cwd.cmp(&other.cwd))
-    }
-
-    fn precedes(&self, summary: &SessionSummary) -> bool {
-        self.cmp_list_order(&Cursor::at(summary)) == Ordering::Less
     }
 }
 

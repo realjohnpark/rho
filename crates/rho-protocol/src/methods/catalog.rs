@@ -13,8 +13,8 @@ use super::{MessageId, SessionId, SessionMark, ToolCallId};
 
 /// List the sessions a person can resume, newest first, a page at a time.
 pub const SESSION_LIST: &str = "rho/session/list";
-/// List the sessions [`SESSION_LIST`] lists, with the same params and
-/// paging, each with the agent it runs as, the session that started it,
+/// List the sessions [`SESSION_LIST`] lists, with the same params, paged in
+/// the order [`SessionListQuery::order`] names, each with the agent it runs as, the session that started it,
 /// and its mark: what a client that groups sessions under the one that
 /// started them, or sorts them by their marks, reads. A daemon from before
 /// this method answers [`crate::ErrorCode::MethodNotFound`].
@@ -61,6 +61,70 @@ pub struct SessionListParams {
     /// daemon's limit, 1000, which the error refusing a larger one names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<NonZeroU32>,
+}
+
+/// What [`SESSION_LIST_DETAILED`]'s params carry: [`SessionListParams`],
+/// flat, and what that struct cannot take in a protocol minor. Send it with
+/// [`super::SessionListDetailedQueried`].
+///
+/// # Next major
+///
+/// NEXT_MAJOR(rho-protocol): add order to SessionListParams and remove SessionListQuery, SessionListDetailedQueried and Service::list_sessions_detailed_query.
+///
+/// `SessionListParams` has only public fields and is not
+/// `#[non_exhaustive]`, so a field is a major change. Until then the schema
+/// publishes [`SESSION_LIST_DETAILED`]'s params as this type.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct SessionListQuery {
+    #[serde(flatten)]
+    pub params: SessionListParams,
+    /// The order of the walk, [`SessionListOrder::Newest`] when absent. A
+    /// page after [`SessionListParams::cursor`] keeps the order its walk
+    /// began in, whatever this says. A daemon of an earlier minor ignores
+    /// it and lists newest first.
+    #[serde(default, skip_serializing_if = "SessionListOrder::is_newest")]
+    pub order: SessionListOrder,
+}
+
+impl SessionListQuery {
+    /// Builds it from each of its fields.
+    pub fn new(params: SessionListParams, order: SessionListOrder) -> Self {
+        Self { params, order }
+    }
+}
+
+impl From<SessionListParams> for SessionListQuery {
+    fn from(params: SessionListParams) -> Self {
+        Self::new(params, SessionListOrder::default())
+    }
+}
+
+/// The order a session list is walked in. Protocol minors may add orders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SessionListOrder {
+    /// Newest first.
+    #[default]
+    Newest,
+    /// The sessions with no [`DetailedSessionSummary::parent`] first, then
+    /// the rest, each part newest first, so a client that shows sessions
+    /// under the one that started them has the top ones on the first pages.
+    /// A session whose parent is deleted still names it, and comes with the
+    /// rest.
+    StartersFirst,
+    /// An order a newer client sends that this crate does not know, which a
+    /// daemon lists as [`Self::Newest`].
+    #[serde(other)]
+    #[schemars(extend("x-rho-other" = true))]
+    Unknown,
+}
+
+impl SessionListOrder {
+    fn is_newest(&self) -> bool {
+        matches!(self, Self::Newest)
+    }
 }
 
 /// Params of [`SESSION_OWNED`]: the sessions `session` owns, whose files

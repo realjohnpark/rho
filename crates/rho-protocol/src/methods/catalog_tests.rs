@@ -53,6 +53,32 @@ fn a_session_list_page_round_trips_through_its_wire_form() {
     );
 }
 
+// Covers: a list's order travels beside its params, and one in the default
+// order is what a client from before orders sends, so an earlier daemon and
+// client read each other.
+// Owner: protocol wire contract.
+#[test]
+fn a_session_list_query_is_its_params_with_an_order_beside_them() {
+    let params = SessionListParams {
+        cursor: Some("opaque".into()),
+        ..SessionListParams::default()
+    };
+    for (order, wire) in [
+        (SessionListOrder::Newest, json!({"cursor": "opaque"})),
+        (
+            SessionListOrder::StartersFirst,
+            json!({"cursor": "opaque", "order": "starters_first"}),
+        ),
+    ] {
+        let query = SessionListQuery::new(params.clone(), order);
+        assert_eq!(serde_json::to_value(&query).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SessionListQuery>(wire).unwrap(),
+            query
+        );
+    }
+}
+
 // Covers: a detailed row is its summary's fields with the agent, parent
 // and mark beside them, each left out when absent, so folding them into
 // the summary at the next major changes no row a client reads.

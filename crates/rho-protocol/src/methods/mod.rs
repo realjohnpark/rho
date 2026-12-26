@@ -91,7 +91,7 @@
 //! | [`SESSION_CONFIGURE`] | [`SessionConfigureParams`] | [`SessionConfigureResponse`] |
 //! | [`SESSION_STARTED_INHERIT`] | [`SessionStartedInheritParams`] | [`SessionStartedInheritResponse`] |
 //! | [`SESSION_LIST`] | [`SessionListParams`] | [`SessionListResponse`] |
-//! | [`SESSION_LIST_DETAILED`] | [`SessionListParams`] | [`SessionListDetailedResponse`] |
+//! | [`SESSION_LIST_DETAILED`] | [`SessionListQuery`]: [`SessionListParams`], with the order beside it | [`SessionListDetailedResponse`] |
 //! | [`SESSION_OWNED`] | [`SessionOwnedParams`] | [`SessionOwnedResponse`] |
 //! | [`SESSION_SEARCH`] | [`SessionSearchParams`] | [`SessionSearchResponse`] |
 //! | [`SESSION_EVIDENCE`] | [`SessionEvidenceParams`] | [`SessionEvidenceResponse`] |
@@ -623,7 +623,8 @@ protocol! {
         SessionHooksReload = SESSION_HOOKS_RELOAD: SessionHooksReloadParams => SessionHooksReloadResponse,
         SessionCommandsRefresh = SESSION_COMMANDS_REFRESH: SessionCommandsRefreshParams => SessionCommandsRefreshResponse,
         SessionList = SESSION_LIST: SessionListParams => SessionListResponse,
-        SessionListDetailed = SESSION_LIST_DETAILED: SessionListParams => SessionListDetailedResponse,
+        // NEXT_MAJOR(rho-protocol): add order to SessionListParams and remove SessionListQuery, SessionListDetailedQueried and Service::list_sessions_detailed_query.
+        SessionListDetailed = SESSION_LIST_DETAILED: SessionListParams as SessionListQuery => SessionListDetailedResponse,
         SessionOwned = SESSION_OWNED: SessionOwnedParams => SessionOwnedResponse,
         SessionSearch = SESSION_SEARCH: SessionSearchParams => SessionSearchResponse,
         SessionEvidenceRead = SESSION_EVIDENCE: SessionEvidenceParams => SessionEvidenceResponse,

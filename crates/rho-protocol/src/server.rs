@@ -12,7 +12,7 @@ use crate::{
     server_host::{HostService, NoHost},
     server_session_order::SessionOrder,
     server_settings::SettingsService,
-    subscription::Subscription,
+    subscription::{whole_answer, Subscription},
     BrowserFrames, BuildId, CompressionHooks, ConnectionId, ProtocolVersion, RestartCost, RpcError,
 };
 
@@ -186,15 +186,7 @@ pub trait Service: SettingsService + Send + Sync {
         &self,
         query: SessionNewQuery,
     ) -> impl Future<Output = Result<SessionNewResponse, RpcError>> + Send {
-        async move {
-            match query.runtime {
-                None | Some(crate::AgentRuntime::Rho) => self.new_session(query.params).await,
-                Some(_) => Err(RpcError::new(
-                    crate::ErrorCode::InvalidParams,
-                    "this daemon runs sessions on rho's own loop alone",
-                )),
-            }
-        }
+        async move { self.new_session(query.on_rho_loop()?).await }
     }
 
     /// Handles `rho/session/fork`: open a fork of a saved session and
@@ -692,10 +684,7 @@ pub trait Service: SettingsService + Send + Sync {
         &self,
         query: SessionAttachQuery,
     ) -> impl Future<Output = Result<(SessionAttachAnswer, Subscription), RpcError>> + Send {
-        async move {
-            let (response, subscription) = self.attach_session(query.params).await?;
-            Ok((SessionAttachAnswer::new(response), subscription))
-        }
+        async move { self.attach_session(query.params).await.map(whole_answer) }
     }
 
     /// Handles `rho/session/observe` as [`Self::observe_session`] does, as
@@ -708,10 +697,7 @@ pub trait Service: SettingsService + Send + Sync {
         &self,
         query: SessionObserveQuery,
     ) -> impl Future<Output = Result<(SessionAttachAnswer, Subscription), RpcError>> + Send {
-        async move {
-            let (response, subscription) = self.observe_session(query.params).await?;
-            Ok((SessionAttachAnswer::new(response), subscription))
-        }
+        async move { self.observe_session(query.params).await.map(whole_answer) }
     }
 
     /// Answers `rho/session/history`: a page of the session's saved
@@ -755,6 +741,20 @@ pub trait Service: SettingsService + Send + Sync {
     ) -> impl Future<Output = Result<SessionListDetailedResponse, RpcError>> + Send {
         let _ = params;
         unsupported(SESSION_LIST_DETAILED)
+    }
+
+    /// Answers `rho/session/list_detailed` in the order the query names
+    /// ([`SessionListQuery::order`]). By default, newest first whatever the
+    /// order, as [`Self::list_sessions_detailed`] does.
+    ///
+    /// # Next major
+    ///
+    /// NEXT_MAJOR(rho-protocol): add order to SessionListParams and remove SessionListQuery, SessionListDetailedQueried and Service::list_sessions_detailed_query.
+    fn list_sessions_detailed_query(
+        &self,
+        query: SessionListQuery,
+    ) -> impl Future<Output = Result<SessionListDetailedResponse, RpcError>> + Send {
+        self.list_sessions_detailed(query.params)
     }
 
     /// Answers `rho/session/owned`: a page of the saved sessions one

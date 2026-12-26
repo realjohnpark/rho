@@ -1,10 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::{
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
 
 use pretty_assertions::assert_eq;
 use rho_sdk::model::Message;
 
 use super::{
-    list_in_root, owned_in_root, page, retain_listable, CatalogError, Cursor, DEFAULT_PAGE_SIZE,
+    list_in_root, owned_in_root, page, retain_listable, CatalogError, Cursor, ListOrder,
+    DEFAULT_PAGE_SIZE,
 };
 use crate::session::{
     layout::session_dir_in_root, Session as StoredSession, SessionOrigin, SessionProvenance,
@@ -77,7 +81,12 @@ fn following_cursors_lists_each_resumable_session_once() {
             .map(|cursor| Cursor::parse(cursor).unwrap());
         let mut listed_now = store.clone();
         retain_listable(&mut listed_now);
-        let next = page(listed_now, after.as_ref(), DEFAULT_PAGE_SIZE);
+        let next = page(
+            listed_now,
+            ListOrder::Newest,
+            after.as_ref(),
+            DEFAULT_PAGE_SIZE,
+        );
         pages += 1;
         listed.extend(
             next.sessions
@@ -95,6 +104,59 @@ fn following_cursors_lists_each_resumable_session_once() {
         .map(|summary| (summary.id.clone(), summary.cwd.clone()))
         .collect::<Vec<_>>();
     assert_eq!((pages, listed), (3, expected));
+}
+
+// Covers: a walk with starters first returns those no session started, then
+// the rest, each part newest first, each session once, though the starter
+// of one not yet returned is deleted between pages; and a cursor keeps the
+// order its walk began in, as one a daemon from before orders issued does,
+// so a client that asks for another order midway skips nothing.
+// Owner: session catalog paging
+#[test]
+fn a_walk_with_starters_first_keeps_its_order_as_sessions_go() {
+    use ListOrder::{Newest, StartersFirst};
+    let cwd = Path::new("/w");
+    let session = |id: &str, updated_at, started_by: Option<&str>| SessionSummary {
+        started_by: started_by.map(str::to_owned),
+        ..summary(id, cwd, updated_at, 1)
+    };
+    let store = [
+        session("worker-new", 9, Some("lead-old")),
+        session("worker", 8, Some("lead-new")),
+        session("lead-new", 7, None),
+        session("worker-old", 5, Some("lead-new")),
+        session("lead-old", 3, None),
+    ];
+    // Each page is asked for in its order, a page of two; `lead-new` is
+    // deleted after the first.
+    let walk = |orders: [ListOrder; 3]| {
+        let mut cursor: Option<String> = None;
+        let mut listed = Vec::new();
+        for (n, order) in orders.into_iter().enumerate() {
+            let mut left = store.to_vec();
+            left.retain(|summary| n == 0 || summary.id != "lead-new");
+            let after = cursor.as_deref().map(|text| Cursor::parse(text).unwrap());
+            let next = page(left, order, after.as_ref(), NonZeroUsize::new(2).unwrap());
+            listed.extend(next.sessions.into_iter().map(|summary| summary.id));
+            cursor = next.next_cursor;
+        }
+        assert_eq!(cursor, None);
+        listed
+    };
+
+    let starters = ["lead-new", "lead-old", "worker-new", "worker", "worker-old"];
+    assert_eq!(walk([StartersFirst; 3]), starters);
+    assert_eq!(walk([StartersFirst, Newest, Newest]), starters);
+
+    let after = Cursor::parse(r#"[8,"worker","/w"]"#).unwrap();
+    let rest = page(
+        store.to_vec(),
+        StartersFirst,
+        Some(&after),
+        DEFAULT_PAGE_SIZE,
+    );
+    let rest: Vec<_> = rest.sessions.into_iter().map(|row| row.id).collect();
+    assert_eq!(rest, ["lead-new", "worker-old", "lead-old"]);
 }
 
 // Covers: a cursor Rho did not issue must fail rather than restart the walk
@@ -119,9 +181,15 @@ fn listed_store_sessions_open_by_their_listed_id() {
     let saved_id = saved_session(root.path(), &cwd);
     drop(StoredSession::create_in_root(root.path(), &cwd).unwrap());
 
-    let listed = list_in_root(root.path(), Some(&cwd), None, DEFAULT_PAGE_SIZE)
-        .unwrap()
-        .sessions;
+    let listed = list_in_root(
+        root.path(),
+        Some(&cwd),
+        ListOrder::Newest,
+        None,
+        DEFAULT_PAGE_SIZE,
+    )
+    .unwrap()
+    .sessions;
 
     assert_eq!(
         listed
@@ -161,13 +229,26 @@ fn a_workspace_lists_by_its_canonical_path() {
     std::os::unix::fs::symlink(&cwd, &link).unwrap();
     let missing = links.path().join("missing");
 
-    let through_link = list_in_root(root.path(), Some(&link), None, DEFAULT_PAGE_SIZE)
-        .unwrap()
-        .sessions
-        .into_iter()
-        .map(|summary| (summary.id, summary.cwd))
-        .collect::<Vec<_>>();
-    let nowhere = list_in_root(root.path(), Some(&missing), None, DEFAULT_PAGE_SIZE).unwrap();
+    let through_link = list_in_root(
+        root.path(),
+        Some(&link),
+        ListOrder::Newest,
+        None,
+        DEFAULT_PAGE_SIZE,
+    )
+    .unwrap()
+    .sessions
+    .into_iter()
+    .map(|summary| (summary.id, summary.cwd))
+    .collect::<Vec<_>>();
+    let nowhere = list_in_root(
+        root.path(),
+        Some(&missing),
+        ListOrder::Newest,
+        None,
+        DEFAULT_PAGE_SIZE,
+    )
+    .unwrap();
 
     assert_eq!(
         (
@@ -200,13 +281,20 @@ fn a_session_whose_folder_cannot_be_looked_at_stays_listed() {
     with_added.added_dirs = vec![failing.join("added"), disks.path().join("gone")];
 
     let ids = |cwd| {
-        let listed = list_in_root(root.path(), cwd, None, DEFAULT_PAGE_SIZE).unwrap();
+        let listed =
+            list_in_root(root.path(), cwd, ListOrder::Newest, None, DEFAULT_PAGE_SIZE).unwrap();
         listed.sessions.into_iter().map(|row| row.id).collect()
     };
     let (all, alone): (Vec<_>, Vec<_>) = (ids(None), ids(Some(cwd.as_path())));
     let link = disks.path().join("link");
     std::os::unix::fs::symlink(&cwd, &link).unwrap();
-    let through_link = list_in_root(root.path(), Some(&link), None, DEFAULT_PAGE_SIZE);
+    let through_link = list_in_root(
+        root.path(),
+        Some(&link),
+        ListOrder::Newest,
+        None,
+        DEFAULT_PAGE_SIZE,
+    );
     assert!(matches!(through_link, Err(CatalogError::Store(_))));
     let mut with_added = vec![with_added];
     retain_listable(&mut with_added);

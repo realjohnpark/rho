@@ -795,11 +795,11 @@ impl Service for DaemonHost {
         self.sessions.list(params).await
     }
 
-    async fn list_sessions_detailed(
+    async fn list_sessions_detailed_query(
         &self,
-        params: SessionListParams,
+        query: SessionListQuery,
     ) -> Result<SessionListDetailedResponse, RpcError> {
-        self.sessions.list_detailed(params).await
+        self.sessions.list_detailed(query).await
     }
 
     async fn list_owned_sessions(

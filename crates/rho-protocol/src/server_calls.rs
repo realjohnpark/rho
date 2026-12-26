@@ -107,7 +107,7 @@ pub(crate) enum ServiceCall {
     ReloadSessionHooks(SessionHooksReloadParams),
     RefreshSessionCommands(SessionCommandsRefreshParams),
     ListSessions(SessionListParams),
-    ListSessionsDetailed(SessionListParams),
+    ListSessionsDetailed(SessionListQuery),
     ListOwnedSessions(SessionOwnedParams),
     SearchSessions(SessionSearchParams),
     SessionEvidence(SessionEvidenceParams),
@@ -303,7 +303,7 @@ impl ServiceCall {
             }
             SESSION_LIST => decode_params::<SessionList>(params).map(Self::ListSessions),
             SESSION_LIST_DETAILED => {
-                decode_params::<SessionListDetailed>(params).map(Self::ListSessionsDetailed)
+                decode_params::<SessionListDetailedQueried>(params).map(Self::ListSessionsDetailed)
             }
             SESSION_OWNED => decode_params::<SessionOwned>(params).map(Self::ListOwnedSessions),
             SESSION_SEARCH => decode_params::<SessionSearch>(params).map(Self::SearchSessions),
@@ -804,8 +804,8 @@ impl ServiceCall {
             Self::ListSessions(params) => {
                 answer::<SessionList, _>(|| service.list_sessions(params))
             }
-            Self::ListSessionsDetailed(params) => {
-                answer::<SessionListDetailed, _>(|| service.list_sessions_detailed(params))
+            Self::ListSessionsDetailed(query) => {
+                answer::<SessionListDetailed, _>(|| service.list_sessions_detailed_query(query))
             }
             Self::ListOwnedSessions(params) => {
                 answer::<SessionOwned, _>(|| service.list_owned_sessions(params))
