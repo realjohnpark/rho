@@ -301,6 +301,10 @@ or the clearing of deleted sessions keeps the index busy for more than 5
 seconds, the call answers from what the index holds and reports
 `may_miss_recent`.
 
+Common words can match so many messages that ranking them takes minutes on a
+large index. After 60 seconds the call gives up and says so; rarer words or a
+narrower scope find less to rank.
+
 Older caches with position-only anchors rebuild automatically on first use.
 
 The cache contains conversation text and has owner-only permissions. It is

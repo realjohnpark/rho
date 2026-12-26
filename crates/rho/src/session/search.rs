@@ -11,6 +11,7 @@ pub(crate) use super::search_scope::{Caller, Machines, Scope};
 use super::{
     search_dates::{exact_time, show_time, Date, Period},
     search_index::{self, Locate, Refresh},
+    search_limit,
     search_scope::{Places, Reader, Searched},
     search_window::window,
 };
@@ -201,8 +202,34 @@ enum Times {
     Exact,
 }
 
-/// Answers `request` from the index `connection` as it is.
+/// Answers `request` from the index `connection` as it is, unless that is
+/// cancelled or takes too long ([`search_limit::LONGEST`]).
 fn answer(
+    connection: &mut Connection,
+    asked: Asked<'_>,
+    request: Request,
+    context: Context,
+    max_output_bytes: usize,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<String> {
+    search_limit::within(
+        search_limit::LONGEST,
+        connection,
+        cancellation,
+        |connection| {
+            look_up(
+                connection,
+                asked,
+                request,
+                context,
+                max_output_bytes,
+                cancellation,
+            )
+        },
+    )
+}
+
+fn look_up(
     connection: &mut Connection,
     asked: Asked<'_>,
     request: Request,

@@ -41,6 +41,7 @@ mod search_dates;
 mod search_evidence;
 pub(crate) mod search_index;
 mod search_journal;
+pub(crate) mod search_limit;
 pub(crate) mod search_page;
 mod search_scope;
 mod search_window;

@@ -1121,3 +1121,46 @@ fn only_the_bots_chat_finds_its_channels() {
         assert_eq!(super::tests::ids(&found), [""; 0], "{scope}");
     }
 }
+
+// Covers: a cancelled search running on until its query is through the index
+// Owner: session storage/search integration
+#[test]
+fn a_cancel_ends_a_search_inside_its_query() {
+    let root = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    let session = Session::create_in_root(root.path(), cwd.path()).unwrap();
+    session
+        .append_message(&Message::user_text("endlessword"))
+        .unwrap();
+    let search = json!({"action":"search","query":"endlessword","scope":"all"});
+    run(root.path(), cwd.path(), "current", search.clone());
+    let mut connection = search_index::open(root.path()).unwrap();
+    // Hides the table of sessions behind one with no end.
+    connection
+        .execute_batch(
+            "create temp view files as
+             with recursive n(i) as (select 1 union all select i+1 from n)
+             select 'k'||i as key, 'id' as id, '' as cwd, '' as worktree, '' as repo,
+                    1 as person_facing, null as bot from n",
+        )
+        .unwrap();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let asked = Asked {
+        places: &Places::for_linked(root.path()),
+        current: "current",
+        times: Times::Shown,
+    };
+    let answered = answer(
+        &mut connection,
+        asked,
+        serde_json::from_value(search).unwrap(),
+        Context::new(Refresh::default()),
+        rho_tools::DEFAULT_MAX_OUTPUT_BYTES,
+        &cancelled,
+    );
+    assert_eq!(
+        answered.unwrap_err().to_string(),
+        "sessions lookup cancelled"
+    );
+}

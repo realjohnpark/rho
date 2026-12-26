@@ -31,6 +31,7 @@ use crate::{
     app::row_locations,
     session::{
         search_index::{self, Refresh},
+        search_limit,
         search_page::{self, SearchError, SearchRequest},
     },
 };
@@ -169,10 +170,16 @@ impl Sessions {
             // Listing reconciles the catalog, which journals transcripts it
             // only now found for the refresh below to read.
             let listed = search_page::listed(&root, params.cwd.as_deref())?;
-            let (connection, refresh) = build
+            let (mut connection, refresh) = build
                 .up_to_date(&root, /*reconcile*/ false, &stopping)
                 .map_err(SearchError::Store)?;
-            let page = search_page::search(&connection, listed, request)?;
+            let page = search_limit::within(
+                search_limit::LONGEST,
+                &mut connection,
+                &stopping,
+                |connection| Ok(search_page::search(connection, listed, request)?),
+            )
+            .map_err(SearchError::Store)?;
             Ok::<_, SearchError>((page, refresh.indexing))
         })
         .await
