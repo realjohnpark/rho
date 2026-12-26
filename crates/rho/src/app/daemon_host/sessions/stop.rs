@@ -3,12 +3,12 @@
 //! detached, told why; then every turn stops and saves, and every job still
 //! under way is recorded interrupted.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use rho_protocol::{DetachReason, RpcError};
-use tokio::time::Instant;
+use tokio::{task::JoinSet, time::Instant};
 
-use super::{errors::stopping, Sessions};
+use super::{errors::stopping, LoadedSession, Sessions};
 use crate::daemon::Ending;
 
 /// How long the daemon's stop waits for its turns to save once it was
@@ -73,7 +73,7 @@ impl Sessions {
     /// Returns whether every turn saved and every runtime was torn down in
     /// time. Call once the daemon stopped serving.
     pub(in crate::app::daemon_host) async fn stop(
-        &self,
+        self: &Arc<Self>,
         ending: Ending,
         stop_requested: Instant,
     ) -> bool {
@@ -95,37 +95,14 @@ impl Sessions {
             // what a later daemon resumes (#1661).
             session.handle.close();
         }
-        let teardowns = sessions.iter().map(|session| async move {
-            // Free once the session's turn saved and recorded its end.
-            let engine = session.engine.lock().await.take();
-            if let Some(engine) = engine {
-                let saved = engine.is_saved();
-                let staged = if saved {
-                    Ok(None)
-                } else {
-                    self.stage_discard(session).await
-                };
-                self.drain_uploads(session).await;
-                let retired = match staged {
-                    Ok(None) => true,
-                    Ok(Some(mut retirement)) => matches!(
-                        tokio::task::spawn_blocking(move || retirement.discard()).await,
-                        Ok(Ok(()))
-                    ),
-                    Err(_) => false,
-                };
-                // What the teardown ends, a later daemon tells the agent;
-                // recorded before it too, should it overrun the deadline.
-                session.background.record();
-                engine.shutdown().await;
-                session.background.record();
-                return (retired, (!saved).then_some(session));
-            }
-            (true, None)
-        });
-        let mut tearing_down = Box::pin(futures_util::future::join_all(teardowns));
+        // A task each: a teardown frees the session's whole conversation, and
+        // one after another those outlast the deadline and hide it.
+        let mut tearing_down = JoinSet::new();
+        for session in &sessions {
+            tearing_down.spawn(Arc::clone(self).tear_down(Arc::clone(session)));
+        }
         let (teardowns, unloads, pending) = tokio::join!(
-            tokio::time::timeout_at(deadline, &mut tearing_down),
+            tokio::time::timeout_at(deadline, torn_down(&mut tearing_down)),
             tokio::time::timeout_at(deadline, self.unloading.write()),
             tokio::time::timeout_at(deadline, self.finish_discards()),
         );
@@ -151,7 +128,7 @@ impl Sessions {
         if matches!(ending, Ending::Restart | Ending::Replace) {
             self.background_history.hand_off();
         }
-        drop(tearing_down);
+        tearing_down.shutdown().await;
         let (retired, dropped): (Vec<_>, Vec<_>) =
             teardowns.unwrap_or_default().into_iter().unzip();
         if !matches!(pending, Ok(true)) || retired.contains(&false) {
@@ -175,8 +152,46 @@ impl Sessions {
             browsers.close().await;
         }
         self.jobs.close();
+        // Side by side, as the teardowns, and waited for: until then this
+        // process holds the sessions' files, which the next daemon opens.
+        let freed = sessions
+            .into_iter()
+            .map(|session| tokio::task::spawn_blocking(move || drop(session)));
+        futures_util::future::join_all(freed).await;
         // Restart depends on runtime teardown, not upload storage availability.
         drained
+    }
+
+    /// Tears `session` down once its turn saved and recorded its end. Whether
+    /// its uploads are retired, and the session if it saved nothing.
+    async fn tear_down(
+        self: Arc<Self>,
+        session: Arc<LoadedSession>,
+    ) -> (bool, Option<Arc<LoadedSession>>) {
+        let Some(engine) = session.engine.lock().await.take() else {
+            return (true, None);
+        };
+        let saved = engine.is_saved();
+        let staged = if saved {
+            Ok(None)
+        } else {
+            self.stage_discard(&session).await
+        };
+        self.drain_uploads(&session).await;
+        let retired = match staged {
+            Ok(None) => true,
+            Ok(Some(mut retirement)) => matches!(
+                tokio::task::spawn_blocking(move || retirement.discard()).await,
+                Ok(Ok(()))
+            ),
+            Err(_) => false,
+        };
+        // What the teardown ends, a later daemon tells the agent; recorded
+        // before it too, should it overrun the deadline.
+        session.background.record();
+        engine.shutdown().await;
+        session.background.record();
+        (retired, (!saved).then_some(session))
     }
 
     /// `Ok` until the daemon starts stopping, then the refusal every new
@@ -188,6 +203,15 @@ impl Sessions {
             Ok(())
         }
     }
+}
+
+/// What every task of `tearing_down` returned.
+async fn torn_down<T: 'static>(tearing_down: &mut JoinSet<T>) -> Vec<T> {
+    let mut torn = Vec::with_capacity(tearing_down.len());
+    while let Some(ended) = tearing_down.join_next().await {
+        torn.push(ended.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic())));
+    }
+    torn
 }
 
 #[cfg(test)]

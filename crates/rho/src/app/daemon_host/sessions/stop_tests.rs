@@ -1,6 +1,14 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 
 use pretty_assertions::assert_eq;
+use rho_sdk::model::{ModelIdentity, ModelRequest};
+use rho_sdk::provider::{ModelProvider, ProviderFuture};
 use tempfile::TempDir;
 use tokio::time::{advance, sleep, Instant};
 
@@ -12,7 +20,7 @@ use crate::{
             sessions::{
                 background::SessionBackground,
                 background_history::BackgroundHistory,
-                test_sessions::{load, load_waiting_on, Load, TEST_BUDGET},
+                test_sessions::{load, load_on, load_waiting_on, Load, TEST_BUDGET},
                 Sessions,
             },
         },
@@ -169,4 +177,61 @@ async fn a_stop_waits_for_no_disk_past_its_time() {
     assert!(stopped.is_ok(), "it waits for the disk");
     let states: Vec<_> = found.into_iter().map(|job| job.state).collect();
     assert_eq!(states, [JobState::Ended(TurnEnd::Interrupted)]);
+}
+
+/// A provider that, as its session frees it, waits for the other one's to be
+/// freed too, and says whether it was.
+struct FreedTogether {
+    here: Sender<()>,
+    other: Mutex<Receiver<()>>,
+    met: Sender<bool>,
+}
+
+impl ModelProvider for FreedTogether {
+    fn identity(&self) -> ModelIdentity {
+        ModelIdentity::new("test", "test", "model")
+    }
+
+    fn send_turn<'a>(&'a self, _request: ModelRequest<'a>) -> ProviderFuture<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+
+impl Drop for FreedTogether {
+    fn drop(&mut self) {
+        let _ = self.here.send(());
+        let other = self.other.get_mut().unwrap();
+        // Bounds a failure; never the way the test syncs.
+        let met = other.recv_timeout(Duration::from_secs(30)).is_ok();
+        let _ = self.met.send(met);
+    }
+}
+
+// Covers: a session slow to free, as one with a long conversation is, holds
+// up no other as the daemon stops. One after another, hundreds of them outlast
+// the stop's budget by a minute.
+// Owner: daemon session teardown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_frees_its_sessions_side_by_side() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
+    let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
+    let (first, second) = (mpsc::channel(), mpsc::channel());
+    let (met, freed) = mpsc::channel();
+    for (here, other) in [(first.0, second.1), (second.0, first.1)] {
+        let provider = FreedTogether {
+            here,
+            other: Mutex::new(other),
+            met: met.clone(),
+        };
+        load_on(&sessions, &root, Load::Saved, Arc::new(provider)).await;
+    }
+    drop(met);
+
+    let drained = sessions.stop(Ending::Stop, Instant::now()).await;
+
+    assert_eq!(
+        (drained, freed.iter().collect::<Vec<_>>()),
+        (true, vec![true, true])
+    );
 }
