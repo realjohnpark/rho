@@ -22,7 +22,7 @@ use connection::{open_spelled, OpenIndex};
 mod list;
 pub(super) use list::{
     child_summaries, list_all_when, read_messages, summaries_matching_id_prefix, workplace,
-    Messages,
+    FileCheck, Messages,
 };
 #[cfg(test)]
 pub(super) use list::{list_all_sessions, BEFORE_MESSAGES};
