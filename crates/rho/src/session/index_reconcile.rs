@@ -32,7 +32,8 @@ use super::super::{
     SessionIndexRecord,
 };
 use super::{
-    indexed_file, indexed_file_from_row, open_spelled, upsert_record, IndexedFile, OpenIndex,
+    indexed_file, indexed_file_from_row, open_spelled, schema::ensure_listing_index, upsert_record,
+    IndexedFile, OpenIndex,
 };
 use crate::sqlite_support::{is_lock_contention, BUSY_TIMEOUT};
 
@@ -323,6 +324,7 @@ impl RowsBehind {
         }
 
         apply_reconciliation_transaction(transaction, upserts, deletes)?;
+        ensure_listing_index(writer);
         Ok(true)
     }
 }

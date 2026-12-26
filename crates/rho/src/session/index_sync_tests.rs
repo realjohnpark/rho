@@ -20,7 +20,7 @@ use super::{
     list_all_sessions, list_workspace_sessions, matching_session_paths,
     matching_sessions_any_workspace, migrate_index, open_index, open_spelled,
     reconcile::{apply_reconciliation_updates, reconcile_sessions_with_hook, ReconcileScope},
-    summaries_matching_id_prefix, sync_workspace, RootSpelling, BEFORE_FILE_CHECK,
+    summaries_matching_id_prefix, sync_workspace, Messages, RootSpelling, BEFORE_FILE_CHECK,
 };
 
 #[test]
@@ -287,7 +287,8 @@ fn rows_sorted_here_come_out_as_sql_sorted_them() {
         .unwrap();
 
     let spelling = RootSpelling::of(Path::new("/p"));
-    let rows = one_row_per_file(read_unsorted(&connection, &spelling, "", []).unwrap());
+    let rows =
+        one_row_per_file(read_unsorted(&connection, &spelling, Messages::Whole, "", []).unwrap());
 
     let text = |path: PathBuf| path.into_os_string().into_string().unwrap();
     let here: Vec<_> = rows

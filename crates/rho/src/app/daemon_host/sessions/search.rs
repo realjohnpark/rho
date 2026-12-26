@@ -172,7 +172,9 @@ impl Sessions {
             let (connection, refresh) = build
                 .up_to_date(&root, /*reconcile*/ false, &stopping)
                 .map_err(SearchError::Store)?;
-            let page = search_page::search(&connection, listed, request)?;
+            let mut page = search_page::search(&connection, listed, request)?;
+            drop(connection);
+            page.read_messages(&root)?;
             Ok::<_, SearchError>((page, refresh.indexing))
         })
         .await

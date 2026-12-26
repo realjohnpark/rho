@@ -142,7 +142,8 @@ pub(crate) fn listed(root: &Path, cwd: Option<&Path>) -> Result<Listed, SearchEr
 
 /// The page of `request` among the `listed` sessions whose evidence in the
 /// search index `connection` holds every word of its query, the last as a
-/// prefix too. Blocking: reads SQLite.
+/// prefix too, without the sessions' messages:
+/// [`SearchPage::read_messages`]. Blocking: reads SQLite.
 pub(crate) fn search(
     connection: &Connection,
     Listed(mut listed): Listed,
@@ -261,6 +262,15 @@ pub(crate) fn search(
         next_cursor,
         total,
     })
+}
+
+impl SearchPage {
+    /// Reads the messages of its sessions, which [`listed`] left out.
+    /// Blocking: reads SQLite.
+    pub(crate) fn read_messages(&mut self, root: &Path) -> Result<(), SearchError> {
+        index::read_messages(root, &mut self.hits, |hit| &mut hit.summary)
+            .map_err(SearchError::Store)
+    }
 }
 
 /// A matching session before its page is cut.

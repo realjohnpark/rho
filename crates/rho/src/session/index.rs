@@ -20,9 +20,12 @@ pub(super) use connection::{database_path, open_index, sync_committed_writes};
 use connection::{open_spelled, OpenIndex};
 #[path = "index_list.rs"]
 mod list;
+pub(super) use list::{
+    child_summaries, list_all_when, read_messages, summaries_matching_id_prefix, workplace,
+    Messages,
+};
 #[cfg(test)]
-pub(super) use list::list_all_sessions;
-pub(super) use list::{child_summaries, list_all_when, summaries_matching_id_prefix, workplace};
+pub(super) use list::{list_all_sessions, BEFORE_MESSAGES};
 #[path = "index_paths.rs"]
 mod paths;
 pub(super) use paths::RootSpelling;
@@ -79,7 +82,7 @@ pub(super) fn list_workspace_sessions(
     session_root: &Path,
     cwd: &Path,
 ) -> anyhow::Result<Vec<SessionSummary>> {
-    list_workspace_when(session_root, cwd, WhenBusy::Answer)
+    list_workspace_when(session_root, cwd, WhenBusy::Answer, Messages::Whole)
 }
 
 /// Lists the sessions saved in workspace `cwd`, newest first.
@@ -87,6 +90,7 @@ pub(super) fn list_workspace_when(
     session_root: &Path,
     cwd: &Path,
     when_busy: WhenBusy,
+    messages: Messages,
 ) -> anyhow::Result<Vec<SessionSummary>> {
     let workspace_key = workspace_key(cwd);
     let scope = ReconcileScope::Workspace {
@@ -101,6 +105,7 @@ pub(super) fn list_workspace_when(
     let mut summaries = list::read_with_behind(
         &connection,
         &index.spelling,
+        messages,
         "where workspace_key = ?1",
         params![workspace_key],
         behind.as_deref(),
@@ -704,6 +709,11 @@ pub(super) fn remove_sessions(session_root: &Path, sessions: &[IndexKey]) -> any
 /// The columns [`summary_from_row`] reads, in its order.
 const SUMMARY_COLUMNS: &str = "id, path, cwd, created_at, updated_at, message_count, title,
     first_user_message, last_user_message, added_dirs, origin, agent_starter, mark";
+
+/// [`SUMMARY_COLUMNS`] without the messages. `sessions_listing_idx` holds
+/// each, so reading them touches no message.
+const SUMMARY_COLUMNS_BUT_MESSAGES: &str = "id, path, cwd, created_at, updated_at,
+    message_count, title, null, null, added_dirs, origin, agent_starter, mark";
 
 fn summary_from_row(
     spelling: &RootSpelling,

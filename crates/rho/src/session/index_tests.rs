@@ -112,7 +112,8 @@ fn a_current_version_index_gains_its_missing_parts() {
     let complete = schema_parts(&fresh).unwrap();
 
     for missing in [
-        "alter table sessions drop column mark",
+        "drop index sessions_listing_idx; alter table sessions drop column mark",
+        "drop index sessions_listing_idx",
         "drop trigger search_session_update",
         "drop table search_journal_identity",
         "drop index sessions_parent_idx",
@@ -126,6 +127,32 @@ fn a_current_version_index_gains_its_missing_parts() {
 
         assert_eq!(schema_parts(&older).unwrap(), complete, "{missing}");
     }
+}
+
+// Covers: the first open after an update, while another process writes for
+// longer than an open waits, must still open the store.
+// Owner: session index
+#[test]
+fn an_index_opens_without_its_listing_index_while_another_process_writes() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("index.sqlite3");
+    let mut older = Connection::open(&path).unwrap();
+    older.pragma_update(None, "journal_mode", "WAL").unwrap();
+    migrate_index(&mut older).unwrap();
+    let complete = schema_parts(&older).unwrap();
+    older
+        .execute_batch("drop index sessions_listing_idx; begin immediate")
+        .unwrap();
+
+    let mut opening = Connection::open(&path).unwrap();
+    opening.busy_timeout(std::time::Duration::ZERO).unwrap();
+    migrate_index(&mut opening).unwrap();
+    let while_held = schema_parts(&opening).unwrap();
+    older.execute_batch("commit").unwrap();
+    migrate_index(&mut opening).unwrap();
+
+    assert_ne!(while_held, complete);
+    assert_eq!(schema_parts(&opening).unwrap(), complete);
 }
 
 #[test]

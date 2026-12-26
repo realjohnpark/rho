@@ -16,6 +16,7 @@ use super::{
     reconcile::{reconcile_to_list, ReconcileScope, RowsBehind, WhenBusy},
     still_saved, summary_from_row, workspace_key, RootSpelling, SessionSummary, SessionTarget,
     StampedAgentStarter, StampedDirs, ID_PREFIX_MATCH, SUMMARY_COLUMNS,
+    SUMMARY_COLUMNS_BUT_MESSAGES,
 };
 
 /// Where a saved session works, and which session it works for.
@@ -57,19 +58,34 @@ pub(in crate::session) fn workplace(
     Ok(workplace)
 }
 
+/// Which messages a list reads. Rows hold them whole, so they are most of the
+/// index.
+#[derive(Clone, Copy)]
+pub(in crate::session) enum Messages {
+    Whole,
+    /// None but those of transcripts it had to read, for a caller that needs
+    /// none, or shows a few of the sessions and has [`read_messages`] read
+    /// theirs.
+    LeftOut,
+}
+
 /// The sessions of the rows `filter`, a `where` clause or nothing, selects.
 ///
 /// In no order, for the caller to sort once it released `connection`: a row
-/// carries whole messages, and a sort of those in SQL outgrows the
+/// may carry whole messages, and a sort of those in SQL outgrows the
 /// connection's page cache and goes through temporary files.
 pub(super) fn read_unsorted(
     connection: &Connection,
     spelling: &RootSpelling,
+    messages: Messages,
     filter: &str,
     params: impl rusqlite::Params,
 ) -> rusqlite::Result<Vec<SessionSummary>> {
-    let mut statement =
-        connection.prepare(&format!("select {SUMMARY_COLUMNS} from sessions {filter}"))?;
+    let columns = match messages {
+        Messages::Whole => SUMMARY_COLUMNS,
+        Messages::LeftOut => SUMMARY_COLUMNS_BUT_MESSAGES,
+    };
+    let mut statement = connection.prepare(&format!("select {columns} from sessions {filter}"))?;
     let summaries = statement
         .query_map(params, |row| summary_from_row(spelling, row))?
         .collect();
@@ -89,16 +105,17 @@ pub(super) fn read_unsorted(
 pub(super) fn read_with_behind(
     connection: &Connection,
     spelling: &RootSpelling,
+    messages: Messages,
     filter: &str,
     params: impl rusqlite::Params,
     behind: Option<&RowsBehind>,
 ) -> rusqlite::Result<Vec<SessionSummary>> {
     let Some(behind) = behind else {
-        return read_unsorted(connection, spelling, filter, params);
+        return read_unsorted(connection, spelling, messages, filter, params);
     };
     // One snapshot, so each row compared below is the one listed.
     let connection = &connection.unchecked_transaction()?;
-    let mut summaries = read_unsorted(connection, spelling, filter, params)?;
+    let mut summaries = read_unsorted(connection, spelling, messages, filter, params)?;
     // By what tells a listed row from the others: `None` for one to leave out.
     let mut listed_as = HashMap::new();
     let changed = behind
@@ -144,6 +161,9 @@ pub(super) fn read_with_behind(
 
 #[cfg(test)]
 thread_local! {
+    /// Runs once, before the next [`read_messages`] of this thread reads.
+    pub(in crate::session) static BEFORE_MESSAGES: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
     /// How often each [`read_unsorted`] of this thread sorted in SQL.
     pub(super) static SQL_SORTS: std::cell::RefCell<Vec<i32>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -180,7 +200,7 @@ pub(super) fn sort_newest_first(summaries: &mut [SessionSummary]) {
 pub(in crate::session) fn list_all_sessions(
     session_root: &Path,
 ) -> anyhow::Result<Vec<SessionSummary>> {
-    list_all_when(session_root, WhenBusy::Answer)
+    list_all_when(session_root, WhenBusy::Answer, Messages::Whole)
 }
 
 /// Lists sessions across every workspace under `session_root`.
@@ -191,6 +211,7 @@ pub(in crate::session) fn list_all_sessions(
 pub(in crate::session) fn list_all_when(
     session_root: &Path,
     when_busy: WhenBusy,
+    messages: Messages,
 ) -> anyhow::Result<Vec<SessionSummary>> {
     let behind = reconcile_to_list(session_root, ReconcileScope::All, when_busy)?;
     let index = open_spelled(session_root)?;
@@ -198,9 +219,83 @@ pub(in crate::session) fn list_all_when(
         .reader
         .lock()
         .expect("session index connection poisoned");
-    let summaries = read_with_behind(&connection, &index.spelling, "", [], behind.as_deref())?;
+    let summaries = read_with_behind(
+        &connection,
+        &index.spelling,
+        messages,
+        "",
+        [],
+        behind.as_deref(),
+    )?;
     let summaries = still_saved(connection, summaries, |summary| &summary.path);
     Ok(one_row_per_file(summaries))
+}
+
+/// Reads the messages a list left out ([`Messages::LeftOut`]) of the sessions
+/// in `shown`, each `summary` of one.
+///
+/// The list checked files since it read the rows, which no one should hold
+/// the connection for, so a session may have saved or been deleted meanwhile.
+/// One that saved is shown as it is now, in the place the list gave it. One
+/// that is gone is left out.
+pub(in crate::session) fn read_messages<T>(
+    session_root: &Path,
+    shown: &mut Vec<T>,
+    summary: impl Fn(&mut T) -> &mut SessionSummary,
+) -> anyhow::Result<()> {
+    #[cfg(test)]
+    BEFORE_MESSAGES.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+    // Where nothing is saved there may be no index, and `--no-save` lets none
+    // be made.
+    if shown.is_empty() {
+        return Ok(());
+    }
+    let index = open_spelled(session_root)?;
+    let connection = index
+        .reader
+        .lock()
+        .expect("session index connection poisoned");
+    // One transaction, so SQLite locks the file once and not for each row.
+    let transaction = connection.unchecked_transaction()?;
+    let mut statement = transaction.prepare(
+        "select updated_at, message_count, title, first_user_message, last_user_message
+         from sessions where workspace_key = ?1 and id = ?2",
+    )?;
+    let mut has_row = Vec::with_capacity(shown.len());
+    for item in &mut *shown {
+        let summary = summary(item);
+        if summary.first_user_message.is_some() || summary.last_user_message.is_some() {
+            has_row.push(true);
+            continue;
+        }
+        let row = statement
+            .query_row(params![workspace_key(&summary.cwd), summary.id], |row| {
+                let updated_at = row.get::<_, i64>(0)?.max(0) as u64;
+                let message_count = row.get::<_, i64>(1)?.max(0) as u64;
+                // The transcript was read and is ahead of its row.
+                if (updated_at, message_count) < (summary.updated_at, summary.message_count) {
+                    return Ok(());
+                }
+                summary.updated_at = updated_at;
+                summary.message_count = message_count;
+                summary.title = row.get(2)?;
+                summary.first_user_message = row.get(3)?;
+                summary.last_user_message = row.get(4)?;
+                Ok(())
+            })
+            .optional()?;
+        has_row.push(row.is_some());
+    }
+    drop(statement);
+    drop(transaction);
+    drop(connection);
+    let mut has_row = has_row.into_iter();
+    shown.retain_mut(|item| has_row.next().unwrap_or(true) || summary(item).path.exists());
+    Ok(())
 }
 
 /// The saved sessions `parent` owns, oldest first: those whose header names

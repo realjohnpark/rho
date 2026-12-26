@@ -10,8 +10,10 @@ use super::super::{
 };
 use super::{
     list::read_with_behind,
-    list_all_sessions, list_workspace_sessions, open_index, open_spelled,
+    list_all_sessions, list_all_when, list_workspace_sessions, open_index, open_spelled,
+    read_messages,
     reconcile::{finish_later_write, reconcile_to_list, ReconcileScope, WhenBusy},
+    Messages,
 };
 
 /// A failure bound for a list, which must not wait at all.
@@ -181,6 +183,7 @@ fn a_row_written_after_its_transcript_was_read_is_listed_as_it_is() {
     let summaries = read_with_behind(
         &index.reader.lock().unwrap(),
         &index.spelling,
+        Messages::Whole,
         "where message_count > ?1",
         params![0],
         behind.as_deref(),
@@ -198,4 +201,97 @@ fn a_row_written_after_its_transcript_was_read_is_listed_as_it_is() {
         shown,
         owned(&[("new", "saved since"), ("saving", "saved since")])
     );
+}
+
+// Covers: a page reads its messages after the list read the rows. A session
+// whose transcript was ahead of its row keeps what the list read, even without
+// a text in it, one that saved in between is shown as saved, and one deleted in
+// between is not shown.
+// Owner: session index list
+#[test]
+fn messages_read_after_the_list_fit_the_sessions_it_shows() {
+    let root = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    for (id, created_at) in [("kept", 10), ("ahead", 20), ("saves", 30), ("gone", 40)] {
+        write_session(root.path(), cwd.path(), id, created_at, &["old"]);
+    }
+    list_all_sessions(root.path()).unwrap();
+    write_session(root.path(), cwd.path(), "ahead", 20, &["old", "newer"]);
+
+    let index = open_index(root.path()).unwrap();
+    let writer = index.lock().unwrap();
+    let mut shown = list_all_when(root.path(), WhenBusy::Answer, Messages::LeftOut).unwrap();
+    writer
+        .execute_batch(
+            "update sessions set last_user_message = 'saved since', message_count = 9,
+                 updated_at = updated_at + 5 where id = 'saves';
+             delete from sessions where id = 'gone';",
+        )
+        .unwrap();
+    fs::remove_file(session_dir_in_root(root.path(), cwd.path()).join("40_gone.jsonl")).unwrap();
+    let without_messages: Vec<_> = shown
+        .iter()
+        .filter(|session| session.last_user_message.is_none())
+        .map(|session| session.id.clone())
+        .collect();
+    // As the transcript of a session no one wrote text in is read.
+    let mut without_text = shown
+        .iter()
+        .find(|session| session.id == "ahead")
+        .cloned()
+        .unwrap();
+    without_text.first_user_message = None;
+    without_text.last_user_message = None;
+    let mut read_again = vec![without_text.clone()];
+    read_messages(root.path(), &mut read_again, |session| session).unwrap();
+    read_messages(root.path(), &mut shown, |session| session).unwrap();
+    drop(writer);
+    finish_later_write(root.path());
+
+    assert_eq!(without_messages, ["gone", "saves", "kept"]);
+    assert_eq!(read_again, vec![without_text]);
+    let shown: Vec<_> = shown
+        .into_iter()
+        .map(|session| {
+            let last = session.last_user_message.unwrap();
+            (session.id, last, session.message_count == 9)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("saves".to_owned(), "saved since".to_owned(), true),
+            ("ahead".to_owned(), "newer".to_owned(), false),
+            ("kept".to_owned(), "old".to_owned(), false),
+        ]
+    );
+}
+
+// Covers: a daemon opens the index once and runs for days, so one that could
+// not make the listing index then must still get it.
+// Owner: session index
+#[test]
+fn a_list_that_writes_rows_makes_a_missing_listing_index() {
+    let root = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    let is_there = || -> bool {
+        let index = open_index(root.path()).unwrap();
+        let connection = index.lock().unwrap();
+        connection
+            .query_row(
+                "select exists(select 1 from sqlite_schema where name = 'sessions_listing_idx')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let index = open_index(root.path()).unwrap();
+    let drop_it = "drop index sessions_listing_idx";
+    index.lock().unwrap().execute_batch(drop_it).unwrap();
+    write_session(root.path(), cwd.path(), "new", 10, &["prompt"]);
+
+    let before = is_there();
+    list_all_sessions(root.path()).unwrap();
+
+    assert_eq!((before, is_there()), (false, true));
 }

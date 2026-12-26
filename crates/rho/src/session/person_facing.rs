@@ -2,7 +2,30 @@
 
 use std::{cell::OnceCell, path::Path};
 
-use super::{SessionMark, SessionOrigin, SessionSummary};
+use super::{index, persistence::SessionStore, SessionMark, SessionOrigin, SessionSummary};
+
+/// Those saved in workspace `cwd`, newest first.
+pub(super) fn list(
+    session_root: &Path,
+    cwd: &Path,
+    when_busy: index::WhenBusy,
+    messages: index::Messages,
+) -> anyhow::Result<Vec<SessionSummary>> {
+    let mut sessions = SessionStore::new(session_root, cwd).list(when_busy, messages)?;
+    keep(session_root, &mut sessions);
+    Ok(sessions)
+}
+
+/// Those saved in any workspace, newest first.
+pub(super) fn list_all(
+    session_root: &Path,
+    when_busy: index::WhenBusy,
+    messages: index::Messages,
+) -> anyhow::Result<Vec<SessionSummary>> {
+    let mut sessions = index::list_all_when(session_root, when_busy, messages)?;
+    keep(session_root, &mut sessions);
+    Ok(sessions)
+}
 
 /// Leaves in `sessions`, saved under `session_root`, those of person-facing
 /// origins (see [`SessionOrigin::is_person_facing`]) and those older than

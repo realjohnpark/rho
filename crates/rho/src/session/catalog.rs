@@ -15,7 +15,7 @@ use super::{
     folder_check::{self, Presence},
     index,
     layout::session_dir_in_root,
-    session_root, Session, SessionSummary, SessionTarget,
+    person_facing, session_root, SessionSummary, SessionTarget,
 };
 
 /// Sessions per page unless a caller asks for another size. Zed's thread
@@ -129,15 +129,19 @@ fn list_in_root(
         return Err(CatalogError::RelativeCwd);
     }
     let after = parse_cursor(cursor)?;
-    Ok(page(
+    let mut page = page(
         listable_in_root(root, cwd, index::WhenBusy::Answer)?,
         after.as_ref(),
         limit,
-    ))
+    );
+    index::read_messages(root, &mut page.sessions, |summary| summary)
+        .map_err(CatalogError::Store)?;
+    Ok(page)
 }
 
 /// Every session the catalog lists, in no order: [`list`]'s sessions,
-/// unpaged. Blocking, as [`list`] is.
+/// unpaged, and without the messages, which [`index::read_messages`] reads for
+/// those a caller shows. Blocking, as [`list`] is.
 pub(super) fn listable_in_root(
     root: &Path,
     cwd: Option<&Path>,
@@ -159,7 +163,8 @@ fn saved_in_root(
     when_busy: index::WhenBusy,
 ) -> Result<Vec<SessionSummary>, CatalogError> {
     let Some(cwd) = cwd else {
-        return Session::list_all_in_root_when(root, when_busy).map_err(CatalogError::Store);
+        return person_facing::list_all(root, when_busy, index::Messages::LeftOut)
+            .map_err(CatalogError::Store);
     };
     // In the form a session's workspace is saved under.
     let presence = folder_check::look_at(cwd);
@@ -171,7 +176,8 @@ fn saved_in_root(
     match saved_as {
         // Listing would create the directory.
         Some(cwd) if session_dir_in_root(root, &cwd).is_dir() => {
-            Session::list_in_root_when(root, &cwd, when_busy).map_err(CatalogError::Store)
+            person_facing::list(root, &cwd, when_busy, index::Messages::LeftOut)
+                .map_err(CatalogError::Store)
         }
         Some(_) if presence == Presence::Unknown => Err(CatalogError::Store(anyhow::anyhow!(
             "could not look at {}, so the sessions saved in it are not known",

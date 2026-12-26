@@ -717,17 +717,8 @@ impl Session {
     }
 
     fn list_in_root(session_root: &Path, cwd: &Path) -> anyhow::Result<Vec<SessionSummary>> {
-        Self::list_in_root_when(session_root, cwd, index::WhenBusy::Answer)
-    }
-
-    fn list_in_root_when(
-        session_root: &Path,
-        cwd: &Path,
-        when_busy: index::WhenBusy,
-    ) -> anyhow::Result<Vec<SessionSummary>> {
-        let mut sessions = SessionStore::new(session_root, cwd).list(when_busy)?;
-        person_facing::keep(session_root, &mut sessions);
-        Ok(sessions)
+        let (when_busy, messages) = (index::WhenBusy::Answer, index::Messages::Whole);
+        person_facing::list(session_root, cwd, when_busy, messages)
     }
 
     #[cfg(test)]
@@ -759,16 +750,8 @@ impl Session {
     }
 
     pub(crate) fn list_all_in_root(session_root: &Path) -> anyhow::Result<Vec<SessionSummary>> {
-        Self::list_all_in_root_when(session_root, index::WhenBusy::Answer)
-    }
-
-    fn list_all_in_root_when(
-        session_root: &Path,
-        when_busy: index::WhenBusy,
-    ) -> anyhow::Result<Vec<SessionSummary>> {
-        let mut sessions = index::list_all_when(session_root, when_busy)?;
-        person_facing::keep(session_root, &mut sessions);
-        Ok(sessions)
+        let (when_busy, messages) = (index::WhenBusy::Answer, index::Messages::Whole);
+        person_facing::list_all(session_root, when_busy, messages)
     }
 
     #[cfg(test)]
@@ -793,7 +776,7 @@ impl Session {
         id_prefix: &str,
     ) -> anyhow::Result<Vec<SessionSummary>> {
         let local = SessionStore::new(session_root, cwd)
-            .list(index::WhenBusy::Wait)?
+            .list(index::WhenBusy::Wait, index::Messages::Whole)?
             .into_iter()
             .filter(|session| session.id.starts_with(id_prefix))
             .collect::<Vec<_>>();

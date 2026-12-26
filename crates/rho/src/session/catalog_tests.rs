@@ -7,8 +7,9 @@ use super::{
     list_in_root, owned_in_root, page, retain_listable, CatalogError, Cursor, DEFAULT_PAGE_SIZE,
 };
 use crate::session::{
-    layout::session_dir_in_root, Session as StoredSession, SessionOrigin, SessionProvenance,
-    SessionSummary, SessionTarget,
+    index::{self, BEFORE_MESSAGES},
+    layout::session_dir_in_root,
+    Session as StoredSession, SessionOrigin, SessionProvenance, SessionSummary, SessionTarget,
 };
 
 fn summary(id: &str, cwd: &Path, updated_at: u64, message_count: u64) -> SessionSummary {
@@ -315,4 +316,73 @@ fn an_owner_lists_the_sessions_it_owns_and_no_others() {
             None
         )
     );
+}
+
+// Covers: the TUI asks for the newest session of its folder before the first
+// prompt, also under `--no-save`, which may leave no file. The PTY scenario
+// `no_save_session` sees that only when the daemon answers in time.
+// Owner: session catalog.
+#[test]
+fn a_list_where_nothing_was_saved_makes_no_file() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let root = home.path().join("sessions");
+
+    let page = list_in_root(&root, Some(workspace.path()), None, DEFAULT_PAGE_SIZE).unwrap();
+
+    assert_eq!(page.sessions, []);
+    assert!(!root.exists());
+}
+
+// Covers: sessions deleted while a page is read leave it short, or empty, and
+// the next page must still start where the list put the last of them.
+// Owner: session catalog paging
+#[test]
+fn a_page_that_lost_sessions_leads_to_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = crate::paths::canonicalize(folder.path()).unwrap();
+    for id in ["a", "b", "c", "d", "e"] {
+        saved(root.path(), &cwd, id, SessionOrigin::Daemon.into());
+    }
+    index::open_index(root.path())
+        .unwrap()
+        .lock()
+        .unwrap()
+        .execute_batch("update sessions set updated_at = 100 - unicode(id)")
+        .unwrap();
+    let two = std::num::NonZeroUsize::new(2).unwrap();
+    let page = |cursor: Option<&str>, lost: &[&str]| {
+        let lost: Vec<_> = lost
+            .iter()
+            .map(|id| SessionTarget::new(*id, &cwd))
+            .collect();
+        let sessions = root.path().to_owned();
+        BEFORE_MESSAGES.set(Some(Box::new(move || {
+            for target in lost {
+                StoredSession::delete_by_id_in_roots(
+                    &sessions,
+                    &sessions.join("subagents"),
+                    &target.cwd,
+                    &target.id,
+                    crate::session::DeleteOptions::default(),
+                )
+                .unwrap();
+            }
+        })));
+        let page = list_in_root(root.path(), None, cursor, two).unwrap();
+        let ids: Vec<_> = page
+            .sessions
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        (ids, page.next_cursor)
+    };
+
+    let (first, after_first) = page(None, &["b"]);
+    let (second, after_second) = page(after_first.as_deref(), &["c", "d"]);
+    let (third, end) = page(after_second.as_deref(), &[]);
+
+    assert_eq!((first, second), (vec!["a".to_owned()], Vec::new()));
+    assert_eq!((third, end), (vec!["e".to_owned()], None));
 }

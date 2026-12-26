@@ -11,10 +11,41 @@ pub(super) const INDEX_SCHEMA_VERSION: u32 = 3;
 /// it opens the index, so one already there is only read: it takes no write
 /// lock, which another process may hold.
 pub(super) fn migrate_index(connection: &mut Connection) -> anyhow::Result<()> {
-    if is_current(connection)? {
+    if !is_current(connection)? {
+        migrate_index_with_hook(connection, |_| Ok(()))?;
+    }
+    ensure_listing_index(connection);
+    Ok(())
+}
+
+/// Makes the index a list reads its rows from, which passes over the messages
+/// a row holds whole, if it isn't there. Lists give the same answer without
+/// it, so nothing fails for want of it: the next open, or the next list that
+/// writes rows, tries again.
+pub(super) fn ensure_listing_index(connection: &Connection) {
+    if let Err(error) = add_listing_index(connection) {
+        tracing::warn!("session lists read whole rows, their index could not be made: {error}");
+    }
+}
+
+///
+/// An older Rho keeps it up to date and never reads it. A list that needs one
+/// more column needs an index of a new name: one of this name is kept as is.
+fn add_listing_index(connection: &Connection) -> rusqlite::Result<()> {
+    let is_there: bool = connection.query_row(
+        "select exists(select 1 from sqlite_schema where name = 'sessions_listing_idx')",
+        [],
+        |row| row.get(0),
+    )?;
+    if is_there {
         return Ok(());
     }
-    migrate_index_with_hook(connection, |_| Ok(()))
+    connection.execute_batch(
+        "create index if not exists sessions_listing_idx
+            on sessions(workspace_key, id, cwd, path, created_at, updated_at, message_count,
+                        title, added_dirs, origin, agent_starter, mark,
+                        file_size, file_mtime, effective_format_version);",
+    )
 }
 
 /// Whether the index has this build's version and every table, column, index
