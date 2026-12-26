@@ -15,7 +15,7 @@ use super::{
     folder_check::{self, Presence},
     index,
     layout::session_dir_in_root,
-    session_root, Session, SessionSummary, SessionTarget,
+    person_facing, session_root, Session, SessionSummary, SessionTarget,
 };
 
 /// Sessions per page unless a caller asks for another size. Zed's thread
@@ -71,6 +71,30 @@ pub(crate) fn list(
 pub(crate) fn newest(cwd: &Path) -> Result<Option<String>, CatalogError> {
     let page = list(Some(cwd), None, NonZeroUsize::MIN)?;
     Ok(page.sessions.into_iter().next().map(|newest| newest.id))
+}
+
+/// The session [`list`] lists first of those saved under exactly `id`, without
+/// reading the others; `None` also for one the index has not seen yet, which
+/// only a list finds. Blocking: reads SQLite.
+pub(crate) fn indexed(id: &str) -> Result<Option<SessionSummary>, CatalogError> {
+    let root = session_root().map_err(CatalogError::Store)?;
+    indexed_in_root(&root, id)
+}
+
+fn indexed_in_root(root: &Path, id: &str) -> Result<Option<SessionSummary>, CatalogError> {
+    let mut saved = index::summaries_of_id(root, id).map_err(CatalogError::Store)?;
+    person_facing::keep(root, &mut saved);
+    retain_listable(&mut saved);
+    Ok(page(saved, /*after*/ None, NonZeroUsize::MIN)
+        .sessions
+        .pop())
+}
+
+/// The title of each of `sessions`, in order, `None` for one without.
+/// Blocking: reads SQLite.
+pub(crate) fn titles(sessions: &[SessionTarget]) -> Result<Vec<Option<String>>, CatalogError> {
+    let root = session_root().map_err(CatalogError::Store)?;
+    index::titles(&root, sessions).map_err(CatalogError::Store)
 }
 
 /// The page of at most `limit` of the sessions session `owner` owns after

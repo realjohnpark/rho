@@ -9,9 +9,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::super::id_match::prefer_exact;
 use super::{
-    open_spelled, reconcile_all_workspaces, still_saved, summary_from_row, workspace_key,
-    RootSpelling, SessionSummary, SessionTarget, StampedAgentStarter, StampedDirs, ID_PREFIX_MATCH,
-    SUMMARY_COLUMNS,
+    database_path, open_spelled, reconcile_all_workspaces, still_saved, summary_from_row,
+    workspace_key, RootSpelling, SessionSummary, SessionTarget, StampedAgentStarter, StampedDirs,
+    ID_PREFIX_MATCH, SUMMARY_COLUMNS,
 };
 
 /// Where a saved session works, and which session it works for.
@@ -161,6 +161,55 @@ pub(in crate::session) fn child_summaries(
     let summaries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     drop(statement);
     Ok(still_saved(connection, summaries, |summary| &summary.path))
+}
+
+/// The sessions saved under exactly `id`, in any workspace, newest first. Reads
+/// the index only, so one it has not seen yet is not among them. Makes none
+/// where there is none, as `--no-save` lets no file be made.
+pub(in crate::session) fn summaries_of_id(
+    session_root: &Path,
+    id: &str,
+) -> anyhow::Result<Vec<SessionSummary>> {
+    if !database_path(session_root).try_exists()? {
+        return Ok(Vec::new());
+    }
+    let index = open_spelled(session_root)?;
+    let connection = index
+        .reader
+        .lock()
+        .expect("session index connection poisoned");
+    let summaries = read_unsorted(&connection, &index.spelling, "where id = ?1", [id])?;
+    let summaries = still_saved(connection, summaries, |summary| &summary.path);
+    Ok(one_row_per_file(summaries))
+}
+
+/// The title of each of `sessions`, in order, `None` for one without. Only the
+/// index holds titles, so this reads no transcript, and makes no index.
+pub(in crate::session) fn titles(
+    session_root: &Path,
+    sessions: &[SessionTarget],
+) -> anyhow::Result<Vec<Option<String>>> {
+    if !database_path(session_root).try_exists()? {
+        return Ok(vec![None; sessions.len()]);
+    }
+    let index = open_spelled(session_root)?;
+    let connection = index
+        .reader
+        .lock()
+        .expect("session index connection poisoned");
+    let mut statement =
+        connection.prepare("select title from sessions where workspace_key = ?1 and id = ?2")?;
+    sessions
+        .iter()
+        .map(|session| {
+            let title = statement
+                .query_row(params![workspace_key(&session.cwd), session.id], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .optional()?;
+            Ok(title.flatten().filter(|title| !title.is_empty()))
+        })
+        .collect()
 }
 
 /// Returns index summaries whose id starts with `id_prefix` (any workspace).

@@ -4,10 +4,11 @@ use pretty_assertions::assert_eq;
 use rho_sdk::model::Message;
 
 use super::{
-    list_in_root, owned_in_root, page, retain_listable, CatalogError, Cursor, DEFAULT_PAGE_SIZE,
+    indexed_in_root, list_in_root, owned_in_root, page, retain_listable, CatalogError, Cursor,
+    DEFAULT_PAGE_SIZE,
 };
 use crate::session::{
-    layout::session_dir_in_root, Session as StoredSession, SessionOrigin, SessionProvenance,
+    index, layout::session_dir_in_root, Session as StoredSession, SessionOrigin, SessionProvenance,
     SessionSummary, SessionTarget,
 };
 
@@ -315,4 +316,56 @@ fn an_owner_lists_the_sessions_it_owns_and_no_others() {
             None
         )
     );
+}
+
+// Covers: a session looked up by id is the one a walk of the list finds: not
+// a copy whose workspace is gone, a subagent's, or one with nothing saved. Its
+// title is that of the copy in the workspace asked for.
+// Owner: session catalog (lookup by id)
+#[test]
+fn a_lookup_by_id_finds_what_the_list_shows() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = || {
+        let folder = tempfile::tempdir().unwrap();
+        let path = crate::paths::canonicalize(folder.path()).unwrap();
+        (folder, path)
+    };
+    let ((_here, here), (_there, there), (gone, gone_dir)) = (folder(), folder(), folder());
+    for (cwd, title) in [(&here, "here"), (&there, "there"), (&gone_dir, "gone")] {
+        saved(root.path(), cwd, "twin", SessionOrigin::Daemon.into());
+        StoredSession::set_title_in_root_for_test(root.path(), cwd, "twin", title).unwrap();
+    }
+    saved(root.path(), &gone_dir, "lost", SessionOrigin::Daemon.into());
+    saved(root.path(), &here, "script", SessionOrigin::Run.into());
+    StoredSession::create_with_id_in_root_for_test(root.path(), &here, "empty").unwrap();
+    drop(gone);
+
+    let listed = list_in_root(root.path(), None, None, DEFAULT_PAGE_SIZE)
+        .unwrap()
+        .sessions;
+    for id in ["twin", "lost", "script", "empty", "twi"] {
+        assert_eq!(
+            indexed_in_root(root.path(), id).unwrap(),
+            listed.iter().find(|summary| summary.id == id).cloned(),
+            "{id}"
+        );
+    }
+
+    let targets = [(&there, "twin"), (&here, "script"), (&here, "twin")]
+        .map(|(cwd, id)| SessionTarget::new(id, cwd));
+    let titles = index::titles(root.path(), &targets).unwrap();
+    assert_eq!(
+        titles,
+        [Some("there".to_owned()), None, Some("here".to_owned())]
+    );
+
+    // As under `--no-save`, which may leave no file.
+    let home = tempfile::tempdir().unwrap();
+    let unused = home.path().join("sessions");
+    assert_eq!(indexed_in_root(&unused, "twin").unwrap(), None);
+    assert_eq!(
+        index::titles(&unused, &targets).unwrap(),
+        [None, None, None]
+    );
+    assert!(!unused.exists());
 }
