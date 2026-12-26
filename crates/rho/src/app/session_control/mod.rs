@@ -83,9 +83,9 @@ use std::{
 
 use futures_util::future::join_all;
 use rho_protocol::{
-    methods::{JobList, SessionCancel, SessionPromptQueried},
-    ClientEnvironment, ClientError, ContentBlock, ControlFailureKind, DaemonId, ErrorCode, JobKind,
-    JobListParams, JobState, JobSummary, SessionAddress, SessionCancelParams, SessionId,
+    methods::{SessionCancel, SessionPromptQueried},
+    ClientEnvironment, ClientError, ContentBlock, ControlFailureKind, DaemonId, ErrorCode,
+    FinishedJobs, JobState, JobSummary, SessionAddress, SessionCancelParams, SessionId,
     SessionPromptParams, SessionPromptQuery,
 };
 use serde::Serialize;
@@ -116,6 +116,7 @@ mod dispatch;
 mod driven;
 mod evidence;
 mod follow;
+mod jobs;
 mod lead_folder;
 mod list;
 mod new;
@@ -135,6 +136,10 @@ pub(crate) use dispatch::{parse_arguments, schema_of};
 pub(crate) use evidence::{Covered, HistoryOn};
 use follow::Via;
 pub(crate) use follow::{look, Connect, Follow, FollowEnd, Followed, Look, NewsKey};
+use jobs::{
+    job_of, jobs_of, lists_to_place, or_untitled, place_of, placed, title_and_state,
+    unfinished_jobs, Place, UNFINISHED_FIRST,
+};
 pub(crate) use lead_folder::{serve_lead_folders, LeadFolders};
 pub(crate) use list::EVERY_MACHINE;
 pub(crate) use params::{
@@ -358,9 +363,13 @@ impl SessionControl {
         let mut news = News::None;
         let result = match checked.call {
             CheckedCall::List(params) => json(self.list(caller, params).await?),
-            CheckedCall::Read { params, at } => {
-                let read = self.read(&at, params).await?;
-                self.titled(&at, read).await
+            CheckedCall::Read { params, at, job } => {
+                let job = job.map(|job| *job);
+                let result = self.read(&at, params, job.as_ref()).await?;
+                let titled =
+                    async { title_and_state(&self.reached(&at.target)?, &at.session, job).await };
+                let (title, _) = or_untitled(&at, titled.await);
+                json(Titled { result, title })
             }
             CheckedCall::New {
                 params,
@@ -423,49 +432,26 @@ impl SessionControl {
     /// title, not the call. With it, the state of the session's job. What it
     /// hears of a remote child of this machine's sessions, it records.
     async fn now(&self, at: &Routed) -> (Option<String>, Option<JobState>) {
-        let session = &at.session;
         let looked_up = async {
             let reached = self.reached(&at.target)?;
-            let jobs = jobs_of(&reached).await?;
-            let job = jobs
-                .into_iter()
-                .find(|job| job.session.as_ref() == Some(session));
-            let state = job.as_ref().map(|job| job.state);
-            let title = match job {
-                Some(JobSummary {
-                    live: Some(live), ..
-                }) => live.title,
-                Some(job) => catalog::titles(&reached, [(session, job.workspace.as_path())])
-                    .await
-                    .remove(session),
-                None => catalog::scan(&reached, /*cwd*/ None, |saved| {
-                    (&saved.session == session).then_some(saved.title)
-                })
-                .await?
-                .flatten(),
-            };
-            reached.heard(session, title.clone(), state);
-            Ok::<_, ControlError>((title, state))
+            let job = job_of(&reached, &at.session, UNFINISHED_FIRST).await?;
+            title_and_state(&reached, &at.session, job).await
         };
-        match looked_up.await {
-            Ok(now) => now,
-            Err(error) => {
-                tracing::warn!(%error, session = %at.shown(), "could not look up the session's title; answering without it");
-                (None, None)
-            }
-        }
+        or_untitled(at, looked_up.await)
     }
 
-    /// A window of the session's transcript as text, its turn in progress
-    /// included.
-    async fn read(&self, at: &Routed, params: ReadParams) -> Result<ReadResult, ControlError> {
+    /// A window of the transcript of the session `job` writes as text, its
+    /// turn in progress included.
+    async fn read(
+        &self,
+        at: &Routed,
+        params: ReadParams,
+        job: Option<&JobSummary>,
+    ) -> Result<ReadResult, ControlError> {
         let window = params.window()?;
         let reached = self.reached(&at.target)?;
         let text = follow::transcript(Via::of(&reached), &at.session).await?;
-        let is_channels = jobs_of(&reached)
-            .await?
-            .iter()
-            .any(|job| job.session.as_ref() == Some(&at.session) && job.bot_channel.is_some());
+        let is_channels = job.is_some_and(|job| job.bot_channel.is_some());
         Ok(ReadResult {
             note: is_channels.then(|| crate::session::search::CHANNEL_NOTE.to_owned()),
             ..ReadResult::window(at.shown(), &text, window)
@@ -704,7 +690,7 @@ impl SessionControl {
                 .filter_map(|job| job.session)
                 .collect()
         };
-        let here = in_progress(self.jobs().await?);
+        let here = in_progress(unfinished_jobs(&Reached::Local(&self.daemon)).await?);
         let machines: HashSet<&DaemonId> = driven
             .iter()
             .filter_map(|session| match session {
@@ -735,8 +721,9 @@ impl SessionControl {
             .collect())
     }
 
-    /// Linked machine `machine`'s jobs, none once it is no longer linked,
-    /// or `None` while it cannot be asked. Fails only as this daemon stops.
+    /// Linked machine `machine`'s unfinished jobs, none once it is no longer
+    /// linked, or `None` while it cannot be asked. Fails only as this daemon
+    /// stops.
     async fn running_on(
         &self,
         machine: &DaemonId,
@@ -750,23 +737,23 @@ impl SessionControl {
         let Ok(reached) = self.reached(&Target::Peer(peer)) else {
             return Ok(None);
         };
-        match jobs_of(&reached).await {
+        match unfinished_jobs(&reached).await {
             Ok(jobs) => Ok(Some(jobs)),
             Err(ControlError::Stopping) => Err(ControlError::Stopping),
             Err(_) => Ok(None),
         }
     }
 
-    /// The workspace of the session `at` names, which must be one its
-    /// daemon knows, in the caller's grant's workspaces. A session in a
-    /// worktree is in them when its project is.
-    async fn reach_session(&self, caller: &Caller, at: &Routed) -> Result<PathBuf, ControlError> {
+    /// Where the session `at` names works, which must be one its daemon
+    /// knows, in the caller's grant's workspaces. A session in a worktree is
+    /// in them when its project is.
+    async fn reach_session(&self, caller: &Caller, at: &Routed) -> Result<Place, ControlError> {
         let reached = self.reached(&at.target)?;
         reach_session_on(&reached, &caller.on(&at.target), &at.session).await
     }
 
     async fn jobs(&self) -> Result<Vec<JobSummary>, ControlError> {
-        jobs_of(&Reached::Local(&self.daemon)).await
+        jobs_of(&Reached::Local(&self.daemon), FinishedJobs::Include).await
     }
 
     /// The environment a session `caller` starts or prompts runs with: the
@@ -874,75 +861,13 @@ async fn reach_session_on(
     daemon: &Reached<'_>,
     caller: &Caller,
     session: &SessionId,
-) -> Result<PathBuf, ControlError> {
-    let place = place_of(daemon, session).await?;
+) -> Result<Place, ControlError> {
+    let lists = lists_to_place(&caller.grant.scope.workspaces);
+    let place = place_of(daemon, session, lists).await?;
     if !caller.grant.scope.workspaces.allows(&place.project) {
         caller.grant.reach(&place.workspace)?;
     }
-    Ok(place.workspace)
-}
-
-/// Where `session` works: its job's workspace and project, or, for a
-/// saved session no daemon has run, the catalog's workspace.
-async fn place_of(daemon: &Reached<'_>, session: &SessionId) -> Result<Place, ControlError> {
-    let jobs = jobs_of(daemon).await?;
-    if let Some(job) = jobs
-        .iter()
-        .find(|job| job.session.as_ref() == Some(session))
-    {
-        return Ok(Place {
-            workspace: job.workspace.clone(),
-            project: job.project().to_path_buf(),
-        });
-    }
-    catalog::scan(daemon, /*cwd*/ None, |saved| {
-        (&saved.session == session).then(|| Place {
-            workspace: saved.cwd.clone(),
-            project: saved.cwd,
-        })
-    })
-    .await?
-    .ok_or_else(|| {
-        let shown = Routed {
-            target: daemon.target(),
-            session: session.clone(),
-        };
-        ControlError::UnknownSession(shown.shown())
-    })
-}
-
-/// `waited`, with its turn's place in line while it is `queued`, which the
-/// daemon's job list knows and the session's events do not. A list that
-/// fails leaves the place out rather than failing the wait.
-async fn placed(daemon: &Reached<'_>, mut waited: WaitResult) -> WaitResult {
-    if waited.state != JobState::Queued {
-        return waited;
-    }
-    match jobs_of(daemon).await {
-        Ok(jobs) => waited.queue = session_job(jobs, &waited.session).and_then(|job| job.queue),
-        Err(error) => {
-            tracing::warn!(%error, session = %waited.session, "could not read a queued turn's place; waiting without it");
-        }
-    }
-    waited
-}
-
-/// The job that writes `session`.
-fn session_job(jobs: Vec<JobSummary>, session: &SessionId) -> Option<JobSummary> {
-    jobs.into_iter()
-        .find(|job| job.kind == JobKind::Session && job.session.as_ref() == Some(session))
-}
-
-async fn jobs_of(daemon: &Reached<'_>) -> Result<Vec<JobSummary>, ControlError> {
-    Ok(daemon.read::<JobList>(&JobListParams {}).await?.jobs)
-}
-
-/// Where a session works: its workspace, and the project it works for,
-/// which for a session in a worktree is the workspace the worktree was
-/// added from (`JobSummary::project`).
-struct Place {
-    workspace: PathBuf,
-    project: PathBuf,
+    Ok(place)
 }
 
 /// The workspaces `job` counts as in, for the grant and `list`'s filter: its

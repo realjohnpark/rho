@@ -8,7 +8,9 @@
 
 use std::path::PathBuf;
 
-use rho_protocol::{Ask, InputRequest, InputRequestId, QuestionAnswer, QuestionAsk, SessionId};
+use rho_protocol::{
+    Ask, InputRequest, InputRequestId, JobSummary, QuestionAnswer, QuestionAsk, SessionId,
+};
 use serde_json::{Map, Value};
 
 use super::{
@@ -32,9 +34,11 @@ pub(crate) struct Checked {
 /// (`at`), the params' own id as it was named.
 pub(super) enum CheckedCall {
     List(ListParams),
+    /// `job` is the session's, as the check found it.
     Read {
         params: ReadParams,
         at: Routed,
+        job: Option<Box<JobSummary>>,
     },
     New {
         params: NewParams,
@@ -154,8 +158,8 @@ impl SessionControl {
                 let params: ReadParams = parse_arguments(action.name(), arguments)?;
                 params.window()?;
                 let at = self.routed(caller, &params.session)?;
-                self.reach_session(caller, &at).await?;
-                (CheckedCall::Read { params, at }, None)
+                let job = self.reach_session(caller, &at).await?.job.map(Box::new);
+                (CheckedCall::Read { params, at, job }, None)
             }
             Action::Wait => {
                 let params: WaitParams = parse_arguments(action.name(), arguments)?;
@@ -224,7 +228,7 @@ impl SessionControl {
             Action::Prompt => {
                 let params: PromptParams = parse_arguments(action.name(), arguments)?;
                 let at = self.routed(caller, &params.session)?;
-                let workspace = self.reach_session(caller, &at).await?;
+                let workspace = self.reach_session(caller, &at).await?.workspace;
                 prompt_content(&params.prompt)?;
                 let acted_on = acted_on(&at, workspace, Some(params.prompt.clone()));
                 (CheckedCall::Prompt { params, at }, acted_on)
@@ -232,14 +236,14 @@ impl SessionControl {
             Action::Steer => {
                 let params: SteerParams = parse_arguments(action.name(), arguments)?;
                 let at = self.routed(caller, &params.session)?;
-                let workspace = self.reach_session(caller, &at).await?;
+                let workspace = self.reach_session(caller, &at).await?.workspace;
                 let acted_on = acted_on(&at, workspace, Some(params.prompt.clone()));
                 (CheckedCall::Steer { params, at }, acted_on)
             }
             Action::Cancel => {
                 let params: CancelParams = parse_arguments(action.name(), arguments)?;
                 let at = self.routed(caller, &params.session)?;
-                let workspace = self.reach_session(caller, &at).await?;
+                let workspace = self.reach_session(caller, &at).await?.workspace;
                 let acted_on = acted_on(&at, workspace, None);
                 (CheckedCall::Cancel { at }, acted_on)
             }
@@ -248,7 +252,7 @@ impl SessionControl {
                 let answer = params.answer()?;
                 let by = Answerer::of(caller)?;
                 let at = self.routed(caller, &params.session)?;
-                let workspace = self.reach_session(caller, &at).await?;
+                let workspace = self.reach_session(caller, &at).await?.workspace;
                 let question = self.open_question(&at, params.request).await?;
                 let answer = by_choice_values(answer, &question);
                 let text = answer_text(&params, &question, &answer);

@@ -9,10 +9,11 @@
 use std::collections::HashMap;
 
 use futures_util::future::join_all;
-use rho_protocol::{JobId, JobKind, JobSummary, SessionId};
+use rho_protocol::{FinishedJobs, JobId, JobKind, JobSummary, SessionId};
 
 use super::{
-    canonical, catalog, jobs_of,
+    canonical, catalog,
+    jobs::jobs_of,
     params::{ListFailure, ListParams, ListResult, SessionEntry},
     router::{permit_peer, qualified, MachineError, Reached, Target},
     workspaces_of, Caller, ControlError, SessionControl,
@@ -135,7 +136,7 @@ impl SessionControl {
             (Some(path), Target::Local) => Some(canonical(caller, path)?),
             (Some(path), Target::Peer(_)) => Some(super::absolute(path)?.to_path_buf()),
         };
-        let jobs = jobs_of(&reached).await?;
+        let jobs = jobs_of(&reached, FinishedJobs::Include).await?;
         let writers: HashMap<JobId, SessionId> = jobs
             .iter()
             .filter_map(|job| Some((job.id.clone(), job.session.clone()?)))

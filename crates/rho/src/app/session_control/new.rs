@@ -24,9 +24,10 @@ use rho_protocol::{
 };
 
 use super::{
+    jobs::{place_of, UNFINISHED_FIRST},
     lead_folder::NewWorkspace,
     params::{NewParams, NewResult, WorktreeAsk},
-    place_of, prompt_content,
+    prompt_content,
     router::{MachineError, Reached, Routed, Sender, Target},
     Caller, ControlError, DaemonError, SessionControl,
 };
@@ -289,7 +290,7 @@ impl SessionControl {
                 session: parent, ..
             }) => {
                 let local = Reached::Local(&self.daemon);
-                match place_of(&local, parent).await {
+                match place_of(&local, parent, UNFINISHED_FIRST).await {
                     Ok(place) => ChildStarter::Session {
                         parent: parent.clone(),
                         parent_workspace: place.workspace,
