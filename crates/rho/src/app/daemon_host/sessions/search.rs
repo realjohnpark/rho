@@ -50,8 +50,8 @@ impl Sessions {
         let stopping = self.stopping.clone();
         let jobs = self.jobs.clone();
         let searched = tokio::task::spawn_blocking(move || {
-            // Listing reconciles the catalog, which journals transcripts it
-            // only now found for the refresh below to read.
+            // Listing fills a new session index, which journals its
+            // transcripts for the refresh below to read.
             let listed =
                 search_page::listed(&root, params.cwd.as_deref(), &jobs.pruned_worktrees())?;
             let (connection, refresh) = search_refresh::up_to_date(
