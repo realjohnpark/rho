@@ -17,11 +17,10 @@ impl LoadedSession {
     /// and what that makes of its activity.
     pub(super) fn change_queue<T>(&self, change: impl FnOnce(&Queue) -> T) -> T {
         let ran_on = self.queue.runs_on();
-        let changed = self.feed.update_queue(|| {
-            let changed = change(&self.queue);
-            (changed, self.queue.listed())
-        });
+        let changed = change(&self.queue);
+        self.feed.update_queue(|| self.queue.listed());
         self.queue.moved.notify_waiters();
+        self.jobs.work_moved(&self.job);
         self.report_activity();
         // Results that wait were left for the turn of a message that no
         // more starts one.
@@ -178,10 +177,8 @@ impl LoadedSession {
                 jobs.turn_began(&job.id, &last.id, /*message*/ None);
             }
         }
-        self.feed.update_queue(|| {
-            self.queue.forget_begun(known);
-            ((), self.queue.listed())
-        });
+        self.queue.forget_begun(known);
+        self.feed.update_queue(|| self.queue.listed());
     }
 
     /// A message can only outlive the daemon in a session that can be

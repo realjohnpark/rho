@@ -223,6 +223,7 @@ use hold::{Held, Hold};
 use idle_wake::IdleWatch;
 use inputs::Inputs;
 use job_record::{JobOpening, SessionJobRecord};
+use keyed_locks::KeyedLocks;
 pub(super) use limit::SessionLimit;
 pub(super) use new::{Opener, RemoteStarter};
 use open::OpenedSession;
@@ -261,6 +262,9 @@ pub(super) struct Sessions {
     /// delete holds a session's until its files are gone, so a reopen then
     /// finds nothing saved.
     reopening: ReopenLocks,
+    /// Held from the read or save of a session's mark until its clients are
+    /// told, so the last one told is the last one saved.
+    telling_marks: KeyedLocks<SessionId>,
     /// Reads of unloaded sessions' trees, one at a time each; no other
     /// session lock is taken under one.
     tree_reads: tree::FileReads,
@@ -587,7 +591,6 @@ impl LoadedSession {
                 active: None,
                 cancel: CancellationToken::new(),
                 stopped: false,
-                settling: None,
                 kind: TurnKind::Prompt,
                 keys,
                 residency: Residency::InUse,
@@ -672,7 +675,9 @@ impl LoadedSession {
                 turn: turn.clone(),
                 outcome,
             });
-        self.feed.publish_change(|| {
+        let tells_a_session =
+            self.peer_wake.reports_to().is_some() || !self.jobs.owed_of(&self.job).is_empty();
+        let record = || {
             let moved = self
                 .jobs
                 .end_turn(&self.job, end, outcome, starter, told.word, left)
@@ -680,13 +685,20 @@ impl LoadedSession {
                     tracing::warn!(job = %self.job, %error, "could not record a turn's end");
                 })
                 .ok();
-            (
-                (),
-                ended
-                    .into_iter()
-                    .chain(moved.map(|moved| state_event(&moved))),
-            )
-        });
+            ended
+                .into_iter()
+                .chain(moved.map(|moved| state_event(&moved)))
+        };
+        // A starter told of an end that is lost would hear of another, and one
+        // that waits on this session hears its notice with the end. Not under
+        // the feed's lock, which the job list takes.
+        if tells_a_session {
+            let events = record();
+            self.jobs.wait_saved(&self.job);
+            self.feed.publish(events);
+        } else {
+            self.feed.publish_change(|| ((), record()));
+        }
         self.tell_ended(&turn, told.owed, told.end);
         if owes_another {
             self.tell_earlier_reports();
@@ -758,6 +770,7 @@ impl Sessions {
             choices: choices::Transactions::default(),
             open_count: open_count::OpenCount::default(),
             reopening: ReopenLocks::default(),
+            telling_marks: KeyedLocks::default(),
             tree_reads: Default::default(),
             uploads: uploads::Batches::default(),
             sharing: guest::Sharing::default(),
@@ -874,11 +887,16 @@ impl Sessions {
             subagent_of: entry.owner.as_ref().and_then(Owner::subagent_of).cloned(),
             opening: SavedOpening::of(&entry),
         };
+        // Ahead of `loaded`, which the job list takes.
+        let job = seeded
+            .and_then(|()| self.refuse_when_stopping())
+            .and_then(|()| job.saved(&self.jobs, &opening));
         let refused = 'added: {
             let mut loaded = self.loaded();
-            match seeded
-                .and_then(|()| self.refuse_when_stopping())
-                .and_then(|()| job.claim(&self.jobs, &session, opening))
+            match self
+                .refuse_when_stopping()
+                .and(job)
+                .and_then(|job| job.claim(&self.jobs, &session, opening))
             {
                 Ok(()) => {
                     let entry = Arc::new(entry);
@@ -914,12 +932,16 @@ impl Sessions {
                     self.tell_untold_ends(&entry);
                     entry.show_queue();
                     entry.look_at_queue();
+                    drop(choices);
+                    // A daemon turn may do later what the job says it may.
+                    self.jobs.wait_saved(&entry.job);
                     return Ok(entry);
                 }
                 Err(error) => break 'added error,
             }
         };
         drop(choices);
+        self.jobs.forget_unadded(&entry.job);
         // Never added, so nothing else holds the runtime or queues on it.
         if let Some(engine) = Arc::into_inner(entry.engine).and_then(tokio::sync::Mutex::into_inner)
         {

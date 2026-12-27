@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rho_protocol::{PromptedBy, TurnError, TurnErrorKind, TurnOutcome};
 use rho_sdk::SessionId;
 
-use super::{persist, prompted, starter::latest_session_jobs, JobRegistry, WorkLeft};
+use super::{persist, prompted, starter::latest_session_jobs, JobRegistry, Then, WorkLeft};
 use crate::{
     app::daemon_host::{
         jobs::{JobEvent, JobId, JobRecord, JobState, TurnEnd, TurnRecord},
@@ -25,7 +25,7 @@ impl JobRegistry {
         };
         if record.opening.as_ref() != Some(&opening) {
             record.opening = Some(opening);
-            persist(&self.store, record);
+            persist(&self.store, record, Then::LaterWaits);
         }
     }
 
@@ -43,7 +43,7 @@ impl JobRegistry {
         };
         if record.subagent_of.is_none() && subagent_of.is_some() {
             record.subagent_of = subagent_of;
-            persist(&self.store, record);
+            persist(&self.store, record, Then::LaterWaits);
             self.changed.notify_waiters();
         }
     }
@@ -59,7 +59,9 @@ impl JobRegistry {
             .as_mut()
             .is_some_and(|opening| opening.set_mode(mode))
         {
-            persist(&self.store, record);
+            persist(&self.store, record, Then::Waits);
+            drop(jobs);
+            self.wait_saved(id);
         }
     }
 
@@ -70,7 +72,7 @@ impl JobRegistry {
         &self,
         hooks_setting: Option<bool>,
     ) -> HashSet<SessionId> {
-        let last: Vec<(SessionId, JobRecord)> = latest_session_jobs(&self.lock())
+        let last: Vec<(SessionId, JobRecord)> = latest_session_jobs(self.lock().values())
             .into_iter()
             .filter(|(_, record)| SavedOpening::of_job(record, OpenedFor::DaemonTurn).is_ok())
             .map(|(session, record)| (session.clone(), record.clone()))
@@ -123,8 +125,11 @@ impl JobRegistry {
         });
         // Its end stands for the report the session could not make.
         record.word = None;
-        persist(&self.store, record);
+        persist(&self.store, record, Then::Waits);
         self.changed.notify_waiters();
+        drop(jobs);
+        // Its starter is told next, once.
+        self.wait_saved(id);
         true
     }
 }

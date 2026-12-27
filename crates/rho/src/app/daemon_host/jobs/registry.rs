@@ -1,12 +1,12 @@
 //! Every job the daemon knows, in memory and in the store.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
 };
 
@@ -25,18 +25,13 @@ use crate::{
 /// The daemon's jobs: the ones it runs and the records it loaded at
 /// startup. Shared by every request and turn task.
 ///
-/// Every change goes through one lock and rewrites the job's record before
-/// the lock is released, so the file always holds the job's latest state
-/// even when two changes race.
+/// Every change goes through one lock and queues the job's record under it,
+/// so the file ends as the job's latest state even when two changes race.
+/// Nothing waits for the disk under the lock: a change that promises to be
+/// saved waits after it, so call those without a lock others need.
 //
-// Holding a std lock across the fsync blocks one runtime worker and any
-// `job/list` or `status` caller for the write, and, for a move a session's
-// or subagent run's feed tells, which records under that feed's lock (see
-// `Feed::publish_change`), that feed's attaches and pushes. Measured on
-// ext4 (NVMe): a record-sized write, fsync, rename and directory fsync took
-// 0.64 ms median and 1.9 ms max over 300 runs, so this stays until a
-// profile says otherwise. The lock is a leaf: nothing under it takes
-// another lock or runs a caller's code, so callers may hold theirs.
+// The lock is a leaf: nothing under it but the store's queue takes another
+// lock or runs a caller's code, so callers may hold theirs.
 pub(in crate::app::daemon_host) struct JobRegistry {
     store: JobStore,
     jobs: Mutex<BTreeMap<JobId, JobRecord>>,
@@ -54,6 +49,10 @@ pub(in crate::app::daemon_host) struct JobRegistry {
     restarting: AtomicBool,
     /// Woken after every job is added, moves, or is forgotten.
     changed: tokio::sync::Notify,
+    /// Told each job as what says whether its session is finished may have
+    /// changed; see `registry_finished.rs`.
+    work: tokio::sync::mpsc::UnboundedSender<JobId>,
+    work_moves: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<JobId>>>,
 }
 
 /// The daemon found idle, as of [`JobRegistry::idle`]: no job was in
@@ -179,6 +178,7 @@ impl JobRegistry {
             tracing::error!(%error, "could not read job records; listing none from earlier daemons");
             Vec::new()
         });
+        let (work, work_moves) = tokio::sync::mpsc::unbounded_channel();
         let registry = Self {
             store,
             jobs: Mutex::new(
@@ -191,6 +191,8 @@ impl JobRegistry {
             started: AtomicU64::new(0),
             restarting: AtomicBool::new(false),
             changed: tokio::sync::Notify::new(),
+            work,
+            work_moves: Mutex::new(Some(work_moves)),
         };
         {
             let mut jobs = registry.lock();
@@ -212,7 +214,7 @@ impl JobRegistry {
                         began: true,
                         ..TurnRecord::starting(/*key*/ None)
                     });
-                    persist(&registry.store, record);
+                    persist(&registry.store, record, Then::LaterWaits);
                 }
             }
         }
@@ -225,6 +227,26 @@ impl JobRegistry {
     /// a job the daemon could not record would vanish at its next restart.
     pub(in crate::app::daemon_host) fn register(
         &self,
+        record: JobRecord,
+    ) -> Result<(), RegisterError> {
+        self.save_new(&record)?;
+        let id = record.id.clone();
+        self.add(record).inspect_err(|_| self.forget_unadded(&id))
+    }
+
+    /// Has the file of a job that [`Self::save_new`] saved and nothing added
+    /// deleted.
+    pub(in crate::app::daemon_host) fn forget_unadded(&self, id: &JobId) {
+        if !self.lock().contains_key(id) {
+            self.store.remove(id);
+            self.wait_saved(id);
+        }
+    }
+
+    /// Adds `record`, which [`Self::save_new`] saved. One that is refused is the
+    /// caller's to [`Self::forget_unadded`].
+    pub(in crate::app::daemon_host) fn add(
+        &self,
         mut record: JobRecord,
     ) -> Result<(), RegisterError> {
         let mut jobs = self.lock();
@@ -236,17 +258,14 @@ impl JobRegistry {
             match parent.keeping {
                 Keeping::MemoryOnly => record.keeping = Keeping::MemoryOnly,
                 // The record names it from here on.
-                Keeping::OnceUsed => persist(&self.store, parent),
+                Keeping::OnceUsed => persist(&self.store, parent, Then::LaterWaits),
                 Keeping::Stored => {}
             }
-        }
-        match record.keeping {
-            Keeping::Stored => self.store.write(&record)?,
-            Keeping::MemoryOnly | Keeping::OnceUsed => {}
         }
         if record.state.in_progress() {
             self.started.fetch_add(1, Ordering::Relaxed);
         }
+        self.store.tell(&record);
         jobs.insert(record.id.clone(), record);
         self.forget_ended_runs(&mut jobs);
         self.changed.notify_waiters();
@@ -279,6 +298,12 @@ impl JobRegistry {
         self.changed.notified()
     }
 
+    /// Woken after every change of job `id` and of each it started, on which
+    /// [`Self::runs_alone`] depends.
+    pub(in crate::app::daemon_host) fn follow(&self, id: &JobId) -> Arc<tokio::sync::Notify> {
+        self.store.follow(id)
+    }
+
     /// Whether job `id` runs a turn alone: `running`, with no job it
     /// started still queued, running, or waiting for input. Only then does
     /// a started session's turn hold its slot in the daemon-wide budget
@@ -295,8 +320,7 @@ impl JobRegistry {
     }
 
     /// Whether a job that writes `session` started a job still queued,
-    /// running, or waiting for input, which keeps a merge from marking the
-    /// session done (see `sessions::marks`). Every job that writes the
+    /// running, or waiting for input. Every job that writes the
     /// session counts, its turns' and a subagent run's alike, so the answer
     /// does not turn on which of them is under way.
     pub(in crate::app::daemon_host) fn session_started_in_progress(
@@ -367,6 +391,15 @@ impl JobRegistry {
         })
     }
 
+    /// The sessions a job under way writes, each [`SessionJob::Busy`].
+    pub(in crate::app::daemon_host) fn busy_sessions(&self) -> HashSet<rho_sdk::SessionId> {
+        self.lock()
+            .values()
+            .filter(|record| record.state.in_progress())
+            .filter_map(|record| record.subject.session().cloned())
+            .collect()
+    }
+
     /// The root of the git worktree the daemon added for each of
     /// `sessions` (#1673), in order, with when it was added (the job's
     /// creation, in unix seconds), as a job of its turns records it; `None`
@@ -428,7 +461,7 @@ impl JobRegistry {
         let grant = record.held(grant);
         if record.grant != grant {
             record.grant = grant;
-            persist(&self.store, record);
+            persist(&self.store, record, Then::LaterWaits);
         }
     }
 
@@ -442,7 +475,7 @@ impl JobRegistry {
         };
         if record.agent.as_ref() != Some(&agent) {
             record.agent = Some(agent);
-            persist(&self.store, record);
+            persist(&self.store, record, Then::MayBeLost);
             // The job list names it, even with nothing else live.
             self.changed.notify_waiters();
         }
@@ -457,7 +490,7 @@ impl JobRegistry {
         };
         if record.title.as_deref() != Some(title) {
             record.title = Some(title.to_owned());
-            persist(&self.store, record);
+            persist(&self.store, record, Then::MayBeLost);
             // The job list shows it, even with nothing else live.
             self.changed.notify_waiters();
         }
@@ -478,7 +511,9 @@ impl JobRegistry {
         };
         if next > record.next_input_request {
             record.next_input_request = next;
-            persist(&self.store, record);
+            persist(&self.store, record, Then::Waits);
+            drop(jobs);
+            self.wait_saved(id);
         }
     }
 
@@ -496,7 +531,9 @@ impl JobRegistry {
             return Ok(());
         };
         record.set_removed_worktree(removed);
-        save(&self.store, record)
+        persist(&self.store, record, Then::Waits);
+        drop(jobs);
+        self.store.saved(id)
     }
 
     /// The session job whose turn job `id` runs under: itself, for a
@@ -644,8 +681,13 @@ impl JobRegistry {
         if record.state.in_progress() && !was_in_progress {
             self.started.fetch_add(1, Ordering::Relaxed);
         }
-        persist(&self.store, record);
+        persist(&self.store, record, Then::MayBeLost);
         self.changed.notify_waiters();
+        self.work_moved(&record.id);
+        // The one that started it waits on it.
+        if let Some(parent) = &record.parent {
+            self.work_moved(parent);
+        }
         record.moved()
     }
 
@@ -672,9 +714,7 @@ impl JobRegistry {
             starter.record(turn);
         }
         word.apply(record);
-        persist(&self.store, record);
-        self.changed.notify_waiters();
-        Ok(record.moved())
+        Ok(self.wrote(record, /*was_in_progress*/ true))
     }
 
     /// Rests job `id` idle, without its last turn's outcome, once the
@@ -691,20 +731,17 @@ impl JobRegistry {
         let mut jobs = self.lock();
         let record = jobs.get_mut(id).ok_or(UnknownJob)?;
         self.transition(record, JobEvent::ConversationMoved)?;
-        persist(&self.store, record);
+        persist(&self.store, record, Then::Waits);
         self.changed.notify_waiters();
         Ok(record.moved())
     }
 
-    /// Drops job `id` from `jobs`, the registry's, and deletes its record. A
-    /// record that cannot be deleted is logged, and a restarted daemon lists
-    /// the job again.
+    /// Drops job `id` from `jobs`, the registry's, and has its record deleted.
+    /// A restarted daemon lists the job of one that cannot be again.
     fn forget(&self, jobs: &mut BTreeMap<JobId, JobRecord>, id: &JobId) {
         let removed = jobs.remove(id);
         if removed.is_some_and(|record| record.keeping == Keeping::Stored) {
-            if let Err(error) = self.store.remove(id) {
-                tracing::error!(job = %id, %error, "could not delete job record");
-            }
+            self.store.remove(id);
         }
     }
 
@@ -739,6 +776,8 @@ impl JobRegistry {
         let mut jobs = self.lock();
         self.closed.store(true, Ordering::Relaxed);
         self.interrupt_unfinished(&mut jobs);
+        drop(jobs);
+        self.store.all_saved();
     }
 
     /// Records how the daemon's stop, about to begin, ends. Once it is a
@@ -756,8 +795,9 @@ impl JobRegistry {
             Ending::Restart => true,
         };
         self.restarting.store(restarting, Ordering::Relaxed);
-        if !restarting {
-            self.take_marks(&mut jobs);
+        if !restarting && !self.take_marks(&mut jobs).is_empty() {
+            drop(jobs);
+            self.store.all_saved();
         }
     }
 
@@ -767,7 +807,9 @@ impl JobRegistry {
     /// continuing them never continues them again. Call once, as the daemon
     /// starts: every start clears the marks, a restart's or not.
     pub(in crate::app::daemon_host) fn take_restart_interrupted(&self) -> Vec<rho_sdk::SessionId> {
-        self.take_marks(&mut self.lock())
+        let sessions = self.take_marks(&mut self.lock());
+        self.store.all_saved();
+        sessions
     }
 
     fn take_marks(&self, jobs: &mut BTreeMap<JobId, JobRecord>) -> Vec<rho_sdk::SessionId> {
@@ -777,7 +819,7 @@ impl JobRegistry {
                 continue;
             }
             record.resume_after_restart = false;
-            persist(&self.store, record);
+            persist(&self.store, record, Then::Waits);
             match &record.subject {
                 JobSubject::Session { session } => sessions.push(session.clone()),
                 // Only a session job is ever marked.
@@ -795,7 +837,7 @@ impl JobRegistry {
                 .transition(record, JobEvent::TurnEnded(TurnEnd::Interrupted))
                 .is_ok()
             {
-                persist(&self.store, record);
+                persist(&self.store, record, Then::Waits);
             }
         }
     }
@@ -821,6 +863,23 @@ impl JobRegistry {
         Ok(())
     }
 
+    /// Waits until the disk has every change made so far.
+    pub(in crate::app::daemon_host) fn all_saved(&self) {
+        self.store.all_saved();
+    }
+
+    /// Waits until the disk has job `id`'s last change. One it could not take
+    /// is logged, and the job goes on.
+    pub(in crate::app::daemon_host) fn wait_saved(&self, id: &JobId) {
+        let _ = self.store.saved(id);
+    }
+
+    /// Has `waits` told of each wait for a job's file.
+    #[cfg(test)]
+    pub(in crate::app::daemon_host) fn on_wait(&self, waits: impl Fn(&JobId) + Send + 'static) {
+        *self.store.waits.lock().unwrap() = Some(Box::new(waits));
+    }
+
     fn lock(&self) -> MutexGuard<'_, BTreeMap<JobId, JobRecord>> {
         // A panic mid-update leaves at worst a record one transition
         // behind, which the next transition rewrites.
@@ -837,7 +896,9 @@ fn apply(record: &mut JobRecord, event: JobEvent) -> Result<(), TransitionRefuse
     if drops_outcome {
         record.outcome = None;
     }
-    seen::turn_moved(record, &event, super::unix_now_ms());
+    let now_ms = super::unix_now_ms();
+    seen::turn_moved(record, &event, now_ms);
+    finished::turn_moved(record, &event, now_ms);
     record.updated_at = unix_now();
     Ok(())
 }
@@ -877,11 +938,15 @@ fn runs_under<'a>(
 
 #[path = "registry_keeping.rs"]
 mod keeping;
-use keeping::{persist, save};
+use keeping::{persist, Then};
 
 #[path = "registry_questions.rs"]
 mod questions;
 pub(in crate::app::daemon_host) use questions::{HeldBy, QuestionState, SavedQuestion};
+
+#[path = "registry_finished.rs"]
+mod finished;
+pub(in crate::app::daemon_host) use finished::{Left, WorkFacts};
 
 #[path = "registry_gone.rs"]
 mod gone;

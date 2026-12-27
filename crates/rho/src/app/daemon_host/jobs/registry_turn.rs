@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use rho_protocol::{MessageId, TurnId};
 
-use super::{persist, prompted, JobRegistry, Moved, StartTurnError, UnknownJob, Word};
+use super::{persist, prompted, JobRegistry, Moved, StartTurnError, Then, UnknownJob, Word};
 use crate::{
     app::daemon_host::jobs::{Admission, JobEvent, JobId, SentSteer, TurnEnd, TurnRecord},
     caller_context::CallerContext,
@@ -82,10 +82,15 @@ impl JobRegistry {
             if let Some(turn) = current.filter(|current| current.id == *turn && !current.began) {
                 turn.began = true;
                 turn.message = message;
+                if turn.written {
+                    record.work.person_wrote();
+                }
                 record.queue_ran.append(&mut turn.waited_as);
-                persist(&self.store, record);
+                persist(&self.store, record, Then::Waits);
             }
         }
+        drop(jobs);
+        self.wait_saved(id);
     }
 
     /// Job `id`'s last turn, if the daemon stopped, or died, during it and
@@ -112,7 +117,9 @@ impl JobRegistry {
         };
         if let Some(turn) = record.turn.as_mut() {
             turn.steer_keys.push(steer);
-            persist(&self.store, record);
+            persist(&self.store, record, Then::Waits);
+            drop(jobs);
+            self.wait_saved(id);
         }
     }
 }

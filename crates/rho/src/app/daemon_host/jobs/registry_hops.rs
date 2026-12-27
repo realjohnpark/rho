@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{persist, starter_job, JobRegistry};
+use super::{persist, starter_job, JobRegistry, Then};
 use crate::app::{
     daemon_host::jobs::{JobId, JobRecord},
     mesh::addressed::Addressed,
@@ -66,7 +66,7 @@ impl JobRegistry {
                 hops: 1,
             }),
         }
-        persist(&self.store, record);
+        persist(&self.store, record, Then::MayBeLost);
     }
 
     /// A person wrote to `session`, whose job is `id`: each conversation it
@@ -107,7 +107,7 @@ impl JobRegistry {
                 record.peer_hops.retain(|sent| sent.peer != *session);
             }
             if record.peer_hops.len() != before {
-                persist(&self.store, record);
+                persist(&self.store, record, Then::MayBeLost);
             }
         }
     }

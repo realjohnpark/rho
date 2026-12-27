@@ -18,7 +18,7 @@
 use rho_protocol::PromptedBy;
 use serde::{Deserialize, Serialize};
 
-use super::{persist, JobRegistry};
+use super::{persist, JobRegistry, Then};
 use crate::app::daemon_host::jobs::{JobId, JobRecord, JobState, TurnEnd};
 
 /// What is left of a session's own background work as a turn of it ends.
@@ -99,14 +99,15 @@ impl JobRegistry {
     /// acted on a surface it shows: the turn under way is theirs. With
     /// none, they wait for `idle`: the next turn when that one takes what
     /// they did, else the result of the work that took it. Call it under
-    /// the lock that hands over what they did, so both reach the same turn.
+    /// the lock that hands over what they did, so both reach the same turn, and
+    /// [`JobRegistry::wait_saved`] once it is let go, before they are answered.
     pub(in crate::app::daemon_host) fn person_joined(&self, id: &JobId, idle: PersonWaits) {
         let mut jobs = self.lock();
         let Some(record) = jobs.get_mut(id) else {
             return;
         };
-        let before = (record.person_waits, prompted_by(record));
-        let came_back = record.waiting.person_came();
+        record.waiting.person_came();
+        record.work.person_wrote();
         match &mut record.turn {
             Some(turn) if record.state.in_progress() => {
                 turn.prompted_by = Some(PromptedBy::Person);
@@ -116,11 +117,9 @@ impl JobRegistry {
             Some(_) | None if record.person_waits == PersonWaits::NextTurn => {}
             Some(_) | None => record.person_waits = idle,
         }
-        if (record.person_waits, prompted_by(record)) == before && !came_back {
-            return;
-        }
-        persist(&self.store, record);
+        persist(&self.store, record, Then::Waits);
         self.changed.notify_waiters();
+        self.work_moved(id);
     }
 }
 
