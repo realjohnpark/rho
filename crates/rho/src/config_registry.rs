@@ -52,6 +52,7 @@ pub(crate) static AGENT_SETTINGS: &[&dyn AnySetting<Config>] = &[
     &INLINE_SHELL,
     &EDIT_TOOL,
     &RTK,
+    &TOOL_NICENESS,
     &CODEMODE,
     &WEB_SEARCH_MODE,
     &WEB_SEARCH_BACKEND,
@@ -581,6 +582,25 @@ static RTK: Setting<Config, bool> = Setting {
     spec: (),
     get: |config| config.rtk,
     set: |config, enabled| config.rtk = enabled,
+    validate: any_value,
+};
+
+static TOOL_NICENESS: Setting<Config, u64> = Setting {
+    key: "behavior.tool_niceness",
+    meta: per_machine(daemon_wide(meta(
+        "tools",
+        None,
+        "Tool niceness",
+        "How far agents' commands give way to the daemon when the CPU is busy. 0 turns it off. No effect on Windows.",
+        Apply::Immediately,
+    ))),
+    spec: IntegerSpec {
+        min: 0,
+        max: Some(19),
+        unit: None,
+    },
+    get: |config| u64::from(config.tool_niceness),
+    set: |config, niceness| config.tool_niceness = niceness as u8,
     validate: any_value,
 };
 

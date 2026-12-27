@@ -593,6 +593,10 @@ The error names the cause rho found and how to fix it:
 
 `behavior.rtk` enables built-in [RTK](/integrations/rtk) command rewriting when the `rtk` binary is available. It defaults to `true`. Set it to `false` to leave shell commands unchanged.
 
+## Tool niceness
+
+`behavior.tool_niceness` is how much higher than the [daemon](/daemon)'s the niceness of the commands agents run is, so that the daemon still answers while they want more CPU than there is. It takes `0` to `19` and defaults to `10`; `0` turns it off. When the CPU is short, commands then also give way to other programs on the machine. It covers the `bash` and `process` tools and the commands of [workflows](/workflows), with all they start. A change applies to commands started afterwards. It has no effect on Windows. A daemon started by an agent's command keeps that command's niceness; restart it from your own terminal to undo that.
+
 ## Tool output limit
 
 `output.max_output_bytes` is how much output Rho keeps from [tool](/tools-workspace) calls such as command output, file reads, and loaded skills. It defaults to `64000` and must be at least `1`. A longer command output keeps its start, more of its end, and its exit code, with a line where the middle was that says how many bytes are left out. A limit of only a few hundred bytes can cut these too. What a [`codemode`](/tools-workspace/codemode) script returns to the model stays within 64,000 bytes, even with a higher limit, and says when it was cut. The model calls `get_search_content` from scripts, so to read more of a stored page than that, its script returns a later slice of the text, such as `content[60000:]`.
