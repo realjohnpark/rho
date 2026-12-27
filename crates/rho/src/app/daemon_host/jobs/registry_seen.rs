@@ -20,7 +20,7 @@ use std::{
 
 use rho_protocol::SessionSeen;
 
-use super::{finished::Work, persist, starter::latest_session_jobs, JobRegistry};
+use super::{finished::Work, persist, starter::latest_session_jobs, JobRegistry, Then};
 use crate::app::{
     daemon_host::jobs::{unix_now_ms, JobEvent, JobRecord, JobSubject},
     mesh::addressed::Addressed,
@@ -88,7 +88,7 @@ impl JobRegistry {
             record.seen.seen_at_ms = Some(now.max(ended));
         }
         if ended.is_some() || came_back {
-            persist(&self.store, record);
+            persist(&self.store, record, Then::MayBeLost);
             self.changed.notify_waiters();
         }
         Some(record.seen)
