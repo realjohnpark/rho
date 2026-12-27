@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{mesh::addressed::Addressed, peer_sessions::Stop, starter_report::ReportId};
 
-use super::{persist, reports, starter_job, JobRegistry};
+use super::{persist, reports, starter_job, JobRegistry, Then};
 use crate::app::daemon_host::jobs::{
     JobId, JobRecord, JobState, JobStore, JobSubject, TurnEnd, TurnRecord,
 };
@@ -133,7 +133,7 @@ impl JobRegistry {
         };
         if record.reports_to.as_ref() != starter {
             record.reports_to = starter.cloned();
-            persist(&self.store, record);
+            persist(&self.store, record, Then::LaterWaits);
         }
     }
 
@@ -168,7 +168,7 @@ impl JobRegistry {
             let current = record.turn.as_mut();
             if let Some(turn) = current.filter(|current| current.id == *turn) {
                 turn.starter = Some(starter.clone());
-                persist(&self.store, record);
+                persist(&self.store, record, Then::LaterWaits);
             }
         }
     }
@@ -188,7 +188,7 @@ impl JobRegistry {
             let current = record.turn.as_mut();
             if let Some(turn) = current.filter(|current| current.id == *turn) {
                 turn.prompter = Some(prompter.clone());
-                persist(&self.store, record);
+                persist(&self.store, record, Then::LaterWaits);
             }
         }
     }
@@ -224,7 +224,7 @@ impl JobRegistry {
             return None;
         };
         *owed = Some(sender.clone());
-        persist(&self.store, record);
+        persist(&self.store, record, Then::LaterWaits);
         Some(owed_as)
     }
 
@@ -241,7 +241,7 @@ impl JobRegistry {
             let current = record.turn.as_mut();
             if let Some(turn) = current.filter(|current| current.id == *turn) {
                 if turn.prompter.take().is_some() {
-                    persist(&self.store, record);
+                    persist(&self.store, record, Then::LaterWaits);
                 }
             }
         }
@@ -256,7 +256,7 @@ impl JobRegistry {
                 starter: starter.clone(),
                 word: Word::Working,
             });
-            persist(&self.store, record);
+            persist(&self.store, record, Then::LaterWaits);
         }
     }
 
@@ -286,7 +286,7 @@ impl JobRegistry {
             answer: Some(answer.clone()),
         };
         let starter = owed.starter.clone();
-        persist(&self.store, record);
+        persist(&self.store, record, Then::LaterWaits);
         Some((starter, answer))
     }
 
@@ -357,8 +357,11 @@ impl JobRegistry {
             Delivered::Report(id) => reports::delivered(record, id),
         };
         if changed {
-            persist(&self.store, record);
+            persist(&self.store, record, Then::Waits);
         }
+        drop(jobs);
+        // A linked machine is sent the notice right after.
+        self.wait_saved(id);
     }
 
     /// The session job `id`'s last turn tells of its end, if one does.
@@ -649,7 +652,7 @@ fn stop(store: &JobStore, record: &mut JobRecord, starter: &Addressed) -> Option
         stop,
     };
     if first {
-        persist(store, record);
+        persist(store, record, Then::LaterWaits);
     }
     Some(stopped)
 }

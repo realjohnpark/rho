@@ -25,7 +25,7 @@ impl Sessions {
             .ok_or_else(|| invalid(format!("the session has no surface `{}`", params.surface)))?;
         // Under the turn lock, as a delivery turn starts, so the action and
         // whose it is reach the same turn: the one under way or the next.
-        let _turn = session.turn();
+        let turn = session.turn();
         surfaces
             .act(&params.surface, &params.action, params.data_model)
             .map_err(invalid)?;
@@ -36,6 +36,8 @@ impl Sessions {
         session
             .jobs
             .person_joined(&session.job, PersonWaits::NextTurn);
+        drop(turn);
+        self.jobs.wait_saved(&session.job);
         Ok(SessionSurfaceActionResponse {})
     }
 }

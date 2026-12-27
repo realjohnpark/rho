@@ -235,6 +235,9 @@ impl DaemonView {
     /// until the turn told it how that went, or it would send a saved prompt
     /// again.
     pub(in crate::app::daemon_host::sessions) fn may_save_prompt(&self) -> bool {
+        // The turn's start is on disk before its message, or the wait for its
+        // begin takes in that save too, with the message unread meanwhile.
+        self.session.jobs.wait_saved(&self.session.job);
         // In this order, so a request that sees the stop sees the save too.
         self.message.saves();
         !self.stopping.is_cancelled()

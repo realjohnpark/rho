@@ -19,7 +19,7 @@
 use rho_protocol::JobWaiting;
 use serde::{Deserialize, Serialize};
 
-use super::{persist, JobRegistry};
+use super::{persist, JobRegistry, Then};
 use crate::{
     app::{
         daemon_host::jobs::{unix_now_ms, JobId, JobRecord},
@@ -306,10 +306,19 @@ impl JobRegistry {
         found: Found,
         pushes: Pushes,
     ) -> Grace {
-        self.change_waiting(id, |record| {
-            record.waiting.update(waiting, found, pushes, unix_now_ms())
-        })
-        .unwrap_or(Grace::No)
+        let Some((grace, more_waits)) = self.change_waiting(id, Then::Waits, |record| {
+            let before = (record.waiting.count, record.waiting.newest_at_ms);
+            let grace = record.waiting.update(waiting, found, pushes, unix_now_ms());
+            let now = (record.waiting.count, record.waiting.newest_at_ms);
+            (grace, now.0 > before.0 || now.1 > before.1)
+        }) else {
+            return Grace::No;
+        };
+        // Lost, a later daemon could show the session as done while it waits.
+        if more_waits {
+            self.wait_saved(id);
+        }
+        grace
     }
 
     /// Ends the grace period of job `id`'s items and gives the push to send,
@@ -320,21 +329,26 @@ impl JobRegistry {
         id: &JobId,
         send: bool,
     ) -> Option<ItemsDue> {
-        self.change_waiting(id, |record| {
+        let due = self.change_waiting(id, Then::Waits, |record| {
             let session = record.subject.session()?.clone();
             Some(ItemsDue {
                 session,
                 title: record.title.clone(),
                 question: record.waiting.end_grace(send)?,
             })
-        })?
+        })?;
+        // Before the push goes: a later daemon sends none it finds as sending.
+        self.wait_saved(id);
+        due
     }
 
     /// The push [`Self::end_grace`] gave for job `id` ended with `reach`.
     /// Says whether what began to wait meanwhile began a grace period.
     pub(in crate::app::daemon_host) fn push_ended(&self, id: &JobId, reach: Reach) -> Grace {
-        self.change_waiting(id, |record| record.waiting.push_ended(reach))
-            .unwrap_or(Grace::No)
+        self.change_waiting(id, Then::MayBeLost, |record| {
+            record.waiting.push_ended(reach)
+        })
+        .unwrap_or(Grace::No)
     }
 
     /// The jobs whose items' grace period no one ends, as the daemon
@@ -350,20 +364,25 @@ impl JobRegistry {
     /// A person sent job `id`'s session a message that waits in its queue,
     /// so they came back to it, as with one whose turn starts at once.
     pub(in crate::app::daemon_host) fn person_queued(&self, id: &JobId) {
-        self.change_waiting(id, |record| record.waiting.person_came());
+        self.change_waiting(id, Then::MayBeLost, |record| record.waiting.person_came());
     }
 
     /// Changes job `id`'s record with `change`, which touches only what
     /// waits, saving it when that differs after; `None` for a job the
     /// registry does not know. Not a transition: `updated_at` keeps when the
     /// job was last used.
-    fn change_waiting<T>(&self, id: &JobId, change: impl FnOnce(&mut JobRecord) -> T) -> Option<T> {
+    fn change_waiting<T>(
+        &self,
+        id: &JobId,
+        then: Then,
+        change: impl FnOnce(&mut JobRecord) -> T,
+    ) -> Option<T> {
         let mut jobs = self.lock();
         let record = jobs.get_mut(id)?;
         let before = record.waiting.clone();
         let changed = change(record);
         if record.waiting != before {
-            persist(&self.store, record);
+            persist(&self.store, record, then);
         }
         if record.waiting.wire() != before.wire() {
             self.changed.notify_waiters();

@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{persist, JobRegistry};
+use super::{persist, JobRegistry, Then};
 use crate::app::{
     daemon_host::jobs::{JobId, JobRecord, JobSubject},
     mesh::addressed::Addressed,
@@ -60,7 +60,7 @@ impl JobRegistry {
                 starter: starter.clone(),
                 report,
             }));
-        persist(&self.store, record);
+        persist(&self.store, record, Then::LaterWaits);
     }
 
     /// The reports job `id`'s session made that `starter` has yet to take,
