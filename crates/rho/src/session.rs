@@ -43,6 +43,7 @@ mod search_evidence;
 pub(crate) mod search_index;
 mod search_journal;
 pub(crate) mod search_page;
+pub(crate) mod search_refresh;
 mod search_scope;
 mod search_window;
 pub(crate) mod seen_files;
@@ -923,13 +924,15 @@ impl Session {
         path: PathBuf,
         lease: SessionLease,
     ) -> Self {
+        let write_lock = Arc::new(Mutex::new(AppendCursor::default()));
+        tree_reader::opened(&path, &write_lock);
         Self {
             workspace_key: workspace_key(&cwd),
             id,
             path,
             session_root: session_root.to_path_buf(),
             cwd,
-            write_lock: Arc::new(Mutex::new(AppendCursor::default())),
+            write_lock,
             prepared_instructions: Default::default(),
             lease,
         }
