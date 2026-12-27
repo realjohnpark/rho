@@ -2,9 +2,10 @@
 //! alone.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 
 use super::{
@@ -64,6 +65,33 @@ impl TreeReader {
             return Ok(None);
         };
         read_cached_tree(&cursor, &self.path, visit).map(Some)
+    }
+}
+
+/// The cursors of the sessions open in this process, by transcript.
+static OPEN: Mutex<BTreeMap<PathBuf, Weak<Mutex<AppendCursor>>>> = Mutex::new(BTreeMap::new());
+
+/// Lets [`with_tree_at`] find the session at `path`, open from now on.
+pub(super) fn opened(path: &Path, cursor: &Arc<Mutex<AppendCursor>>) {
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    open.retain(|_, cursor| cursor.strong_count() > 0);
+    open.insert(path.to_owned(), Arc::downgrade(cursor));
+}
+
+/// Runs `visit` on the tree the transcript at `path` holds: the one its
+/// session keeps while it is open in this process, as reading a long
+/// transcript again after each save takes far longer. A save waits for
+/// `visit`.
+pub(super) fn with_tree_at<R>(
+    path: &Path,
+    visit: impl FnOnce(&SessionTree) -> anyhow::Result<R>,
+) -> anyhow::Result<R> {
+    let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let cursor = open.get(path).and_then(Weak::upgrade);
+    drop(open);
+    match cursor {
+        Some(cursor) => read_cached_tree(&cursor, path, visit),
+        None => visit(&SessionTree::load(path)?),
     }
 }
 

@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     paths::{BotPlace, BotRoot},
-    sqlite_support::{is_lock_contention, OwnerOnlySqlite, ParentDirectoryPrivacy, BUSY_TIMEOUT},
+    sqlite_support::{is_lock_contention, OwnerOnlySqlite, ParentDirectoryPrivacy},
 };
 
 use super::{
@@ -31,7 +31,9 @@ use super::{
     layout::{self, SessionUnit},
     loaded_history::active_display_from_tree,
     search_evidence::{self, Evidence},
-    tree::{ProjectedMessage, SessionTree},
+    search_refresh::turn_patience,
+    tree::ProjectedMessage,
+    tree_reader::with_tree_at,
     workspace_scope::Workspace,
     SessionOrigin,
 };
@@ -410,7 +412,16 @@ pub(crate) fn refresh(
     // Before the cursor is read, so one that waited finds what the refresh
     // before it did.
     let turns = turns_of(spelling.stored_root());
-    let _turn = take_turn(&turns, BUSY_TIMEOUT, cancellation)?;
+    let asked = Instant::now();
+    let patience = turn_patience(connection, reconcile)?;
+    let mut last_began = take_turn(&turns, patience, cancellation)?;
+    let began = Instant::now();
+    if !reconcile && last_began.is_some_and(|last| last > asked) {
+        return Ok(Refresh {
+            omitted_records: connection.query_row(OMITTED_SQL, [], |row| row.get(0))?,
+            ..Refresh::default()
+        });
+    }
     let cursor = connection
         .query_row("select identity,seq from cursor", [], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -481,6 +492,7 @@ pub(crate) fn refresh(
          create index if not exists files_omitted on files(omitted) where omitted>0;",
     )?;
     transaction.commit()?;
+    *last_began = Some(began);
     report.omitted_records = connection.query_row(OMITTED_SQL, [], |row| row.get(0))?;
     if let Err(error) = vacuum_if_bloated(connection, VACUUM_MIN_FREE_BYTES) {
         // Compaction is an optimization; the committed index is still valid.
@@ -497,17 +509,9 @@ pub(crate) fn refresh(
 /// may miss matches. Such a transcript is still tried on every refresh.
 pub(crate) const MAX_COUNTED_ATTEMPTS: u32 = 3;
 
-/// Whether a refresh has read every transcript once: false before the first
-/// finishes, as after a schema change. Until then searches leave reading
-/// to the background build.
-pub(crate) fn bootstrapped(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row("select exists(select 1 from cursor)", [], |row| row.get(0))
-}
-
-/// Whether the index holds every transcript it can: [`bootstrapped`], with
-/// no transcript waiting to be read again (`pending`) that has failed fewer
-/// than [`MAX_COUNTED_ATTEMPTS`] times. Until then a search may miss
-/// sessions.
+/// Whether the index holds every transcript it can: a refresh has read them
+/// all once, with none waiting to be read again (`pending`) that has failed
+/// fewer than [`MAX_COUNTED_ATTEMPTS`] times.
 pub(crate) fn complete(connection: &Connection) -> rusqlite::Result<bool> {
     connection.query_row(
         "select exists(select 1 from cursor)
@@ -517,13 +521,17 @@ pub(crate) fn complete(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
+/// When the last refresh of an index that got to its end began. It covers all
+/// who asked before that, so any number of searches wait for two at most.
+type Turns = Mutex<Option<Instant>>;
+
 /// The lock this process's refresh of the index of `root`, a
 /// [`RootSpelling::stored_root`], holds to its end. Searches at once refresh
 /// the same files: in turn, the first reads them and the rest find them
 /// indexed. Were it let go between files, each newcomer could take it from
 /// the refresh under way, which might then never move the cursor.
-fn turns_of(root: &Path) -> Arc<Mutex<()>> {
-    static TURNS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+fn turns_of(root: &Path) -> Arc<Turns> {
+    static TURNS: Mutex<BTreeMap<PathBuf, Arc<Turns>>> = Mutex::new(BTreeMap::new());
     let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
     Arc::clone(turns.entry(root.to_path_buf()).or_default())
 }
@@ -533,10 +541,10 @@ fn turns_of(root: &Path) -> Arc<Mutex<()>> {
 ///
 /// [`is_lock_contention`]: crate::sqlite_support::is_lock_contention
 fn take_turn<'t>(
-    turns: &'t Mutex<()>,
+    turns: &'t Turns,
     patience: Duration,
     cancellation: &CancellationToken,
-) -> anyhow::Result<MutexGuard<'t, ()>> {
+) -> anyhow::Result<MutexGuard<'t, Option<Instant>>> {
     const POLL: Duration = Duration::from_millis(10);
     let waiting = Instant::now();
     loop {
@@ -564,10 +572,9 @@ fn begin(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
 }
 
 /// Brings one transcript's evidence up to date, or drops it when the file is
-/// gone or outside `root`. One whose read failed is left out, and one that
-/// changed while it was read keeps the evidence it had; both are read again
-/// next refresh (`pending`). A path that is no session transcript is left
-/// out for good.
+/// gone or outside `root`. One whose read failed is left out; it and one that
+/// changed while it was read are read again next refresh (`pending`). A path
+/// that is no session transcript is left out for good.
 ///
 /// Another process may index the file, or it may change, until the write
 /// lock is held, so what was read before is checked against the disk under it.
@@ -586,6 +593,7 @@ fn refresh_file(
     let listed = path.starts_with(root);
     let mut scope = None;
     let mut read = Err(ChangedWhileRead.into());
+    let mut replaces = None;
     if listed && path.try_exists()? {
         let indexed = IndexedFile::find(connection, &path_string)?;
         let stamp = Stamp::read(path);
@@ -598,6 +606,7 @@ fn refresh_file(
             _ => {
                 read = stamp
                     .and_then(|stamp| Reading::of(root, path, stamp, indexed.as_ref(), locate));
+                replaces = indexed.map(|indexed| indexed.stamp);
             }
         }
     }
@@ -608,7 +617,7 @@ fn refresh_file(
     let transaction = begin(connection)?;
     let clear_pending = || transaction.execute("delete from pending where path=?1", [&path_string]);
     // Not counted as missing: its messages are read.
-    let await_scope = || {
+    let read_again = || {
         transaction.execute(
             "insert or replace into pending(path,attempts) values(?1,?2)",
             params![path_string, MAX_COUNTED_ATTEMPTS],
@@ -623,11 +632,16 @@ fn refresh_file(
     let on_disk = Stamp::read(path).ok();
     let stored = IndexedFile::find(&transaction, &path_string)?.map(|indexed| indexed.stamp);
     match read {
-        Ok(read) if Some(&read.stamp) == on_disk.as_ref() => {
+        // One that a session saves to all the time changes under every read.
+        // What was read of it holds, unless another process has read more.
+        Ok(read)
+            if Some(&read.stamp) == on_disk.as_ref()
+                || (read.omitted == 0 && stored == replaces) =>
+        {
             clear_pending()?;
             read.write(&transaction, &path_string)?;
-            if !read.scope.answered {
-                await_scope()?;
+            if !read.scope.answered || Some(&read.stamp) != on_disk.as_ref() {
+                read_again()?;
             }
             report.files_updated += 1;
             report.bytes_read += read.stamp.size;
@@ -649,7 +663,7 @@ fn refresh_file(
                     ],
                 )?;
                 if !answered {
-                    await_scope()?;
+                    read_again()?;
                 }
             }
             // Another process read it, and may have left its scope to resolve.
@@ -910,7 +924,7 @@ impl Transcript {
         let person_facing = serde_json::from_value::<SessionOrigin>(header["origin"].clone())
             .ok()
             .is_none_or(SessionOrigin::is_person_facing);
-        let rows = active_display_from_tree(&SessionTree::load(path)?)?;
+        let rows = with_tree_at(path, active_display_from_tree)?;
         // A load skips a last record still being written, which the index
         // reports as omitted until it ends.
         let torn = torn_tail(&mut reader.into_inner(), stamp.size)?;
