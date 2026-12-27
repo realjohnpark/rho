@@ -289,6 +289,8 @@ pub struct Config {
     /// takes nothing from a session Rho opens again by itself.
     pub trust_project_hooks: Option<bool>,
     pub rtk: bool,
+    /// How much higher than the daemon's the niceness of agents' commands is.
+    pub tool_niceness: u8,
     pub inline_shell: String,
     pub prompt_templates: crate::prompt_templates::PromptTemplates,
     pub(crate) providers: ProviderConfigs,
@@ -338,6 +340,7 @@ impl Default for Config {
             credential_store: None,
             trust_project_hooks: None,
             rtk: true,
+            tool_niceness: 10,
             inline_shell: default_inline_shell(),
             prompt_templates: Default::default(),
             providers: ProviderConfigs::default(),

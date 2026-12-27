@@ -381,6 +381,7 @@ impl ConfigStore {
             errors: Vec::new(),
         };
         self.concurrency.set_total(config.agent_concurrency);
+        rho_tools::niceness::set_tool_niceness(config.tool_niceness);
         *self.config() = Some(Arc::new(config));
         let revision = state.revision.clone();
         self.publish(state);
