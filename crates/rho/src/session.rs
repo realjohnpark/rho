@@ -411,6 +411,7 @@ impl Session {
             &resolved.id,
             LeasePurpose::Open,
         )?;
+        let stamp = append_cursor::CacheStamp::of(&resolved.path);
         let tree = tree::SessionTree::load(&resolved.path)?;
         let history = loaded_history::history_from_tree(&tree)?;
         let session = Self::from_parts_with_lease(
@@ -420,7 +421,7 @@ impl Session {
             resolved.path,
             active_lease,
         );
-        session.cache_loaded_tree(tree);
+        session.cache_loaded_tree(tree, stamp);
         Ok((session, history))
     }
 

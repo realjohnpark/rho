@@ -68,14 +68,19 @@ impl TreeReader {
     }
 }
 
-/// The cursors of the sessions open in this process, by transcript.
-static OPEN: Mutex<BTreeMap<PathBuf, Weak<Mutex<AppendCursor>>>> = Mutex::new(BTreeMap::new());
+/// The cursors of the sessions open in this process, by transcript, in the
+/// order they opened: a side chat opens a working session's a second time.
+static OPEN: Mutex<BTreeMap<PathBuf, Vec<Weak<Mutex<AppendCursor>>>>> = Mutex::new(BTreeMap::new());
 
 /// Lets [`with_tree_at`] find the session at `path`, open from now on.
 pub(super) fn opened(path: &Path, cursor: &Arc<Mutex<AppendCursor>>) {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    open.retain(|_, cursor| cursor.strong_count() > 0);
-    open.insert(path.to_owned(), Arc::downgrade(cursor));
+    open.retain(|_, cursors| {
+        cursors.retain(|cursor| cursor.strong_count() > 0);
+        !cursors.is_empty()
+    });
+    let cursors = open.entry(path.to_owned()).or_default();
+    cursors.push(Arc::downgrade(cursor));
 }
 
 /// Runs `visit` on the tree the transcript at `path` holds: the one its
@@ -87,7 +92,8 @@ pub(super) fn with_tree_at<R>(
     visit: impl FnOnce(&SessionTree) -> anyhow::Result<R>,
 ) -> anyhow::Result<R> {
     let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let cursor = open.get(path).and_then(Weak::upgrade);
+    let cursors = open.get(path);
+    let cursor = cursors.and_then(|cursors| cursors.iter().find_map(Weak::upgrade));
     drop(open);
     match cursor {
         Some(cursor) => read_cached_tree(&cursor, path, visit),
