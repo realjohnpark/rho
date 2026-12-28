@@ -391,8 +391,8 @@ impl Shared {
                 Some(summary.url.as_str())
             });
             if changed || has_news || standing || named || linked_merged.contains(session) {
-                // A failed save is logged; the news stays queued in memory.
-                let _ = self.save(session, &entry.record);
+                // Nobody waits for it: one that a crash loses is read again.
+                self.save(session, &entry.record);
             }
             if has_news {
                 told.push(Told {
@@ -597,10 +597,12 @@ impl Shared {
                 BranchStood::Merged { at } => record.link_merged_branch(pr, url, at, now / 1000),
             };
             if linked {
-                // A failed save is logged; the link stays in memory.
-                let _ = self.save(session, record);
+                self.save(session, record);
             }
         });
+        // Before the branch counts as read, so that the next daemon knows the
+        // link. A failed save is logged; the link stays in memory.
+        let _ = self.saved(session);
         Ok(())
     }
 }

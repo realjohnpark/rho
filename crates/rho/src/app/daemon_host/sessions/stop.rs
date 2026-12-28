@@ -87,6 +87,8 @@ impl Sessions {
         };
         let deadline = from + timeout;
         self.jobs.limit_waits(deadline.into_std());
+        let pull_requests = self.pull_requests.service();
+        pull_requests.limit_waits(deadline.into_std());
         self.begin_stop(DetachReason::DaemonStopping);
         self.guest_revoke(None).await;
         let sessions: Vec<_> = self.loaded().drain().map(|(_, session)| session).collect();
@@ -158,6 +160,7 @@ impl Sessions {
             .into_iter()
             .map(|session| tokio::task::spawn_blocking(move || drop(session)));
         futures_util::future::join_all(freed).await;
+        pull_requests.all_saved();
         // Restart depends on runtime teardown, not upload storage availability.
         drained
     }
