@@ -9,9 +9,9 @@
 //! from, which `runs_under` walks to find the session it runs under, so it
 //! may keep a few more.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
-use super::{JobId, JobRecord, JobSubject};
+use super::{records::Records, JobId, JobRecord, JobSubject};
 
 /// How many ended subagent and workflow runs the daemon keeps.
 ///
@@ -26,7 +26,7 @@ pub(super) const ENDED_RUNS_KEPT: usize = 1000;
 /// The ended subagent and workflow runs in `jobs` beyond the newest
 /// `kept`, oldest first, skipping any run a job that stays descends from:
 /// one under way, a session's, or a newer run.
-pub(super) fn beyond_kept(jobs: &BTreeMap<JobId, JobRecord>, kept: usize) -> Vec<JobId> {
+pub(super) fn beyond_kept(jobs: &Records, kept: usize) -> Vec<JobId> {
     let mut ended: Vec<&JobRecord> = jobs
         .values()
         .filter(|record| {
@@ -66,10 +66,7 @@ pub(super) fn beyond_kept(jobs: &BTreeMap<JobId, JobRecord>, kept: usize) -> Vec
 /// ended subagent runs under them, whose files the delete takes. The
 /// sessions and workflow runs it started stay, naming a parent the daemon no
 /// longer knows.
-pub(super) fn of_session(
-    jobs: &BTreeMap<JobId, JobRecord>,
-    session: &rho_sdk::SessionId,
-) -> Vec<JobId> {
+pub(super) fn of_session(jobs: &Records, session: &rho_sdk::SessionId) -> Vec<JobId> {
     let wrote = |record: &&JobRecord| record.subject.session() == Some(session);
     let mut gone: Vec<JobId> = jobs.values().filter(wrote).map(|r| r.id.clone()).collect();
     let mut next = 0;
@@ -93,7 +90,7 @@ pub(super) fn of_session(
 
 /// The jobs in `jobs` that go with a session that is not there: as
 /// [`of_session`] says of each, in one pass, but none under way.
-pub(super) fn of_absent(jobs: &BTreeMap<JobId, JobRecord>) -> HashSet<JobId> {
+pub(super) fn of_absent(jobs: &Records) -> HashSet<JobId> {
     let absent: HashSet<&rho_sdk::SessionId> = jobs
         .values()
         .filter(|record| !record.presence.is_there())

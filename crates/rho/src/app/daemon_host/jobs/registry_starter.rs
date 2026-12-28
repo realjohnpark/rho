@@ -311,13 +311,11 @@ impl JobRegistry {
         skip: impl Fn(&rho_sdk::SessionId) -> bool,
     ) -> Vec<StoppedWord> {
         let mut jobs = self.lock();
-        jobs.values_mut()
-            .filter(|record| {
-                record
-                    .subject
-                    .session()
-                    .is_none_or(|session| !skip(session))
-            })
+        let owes = |record: &JobRecord| {
+            let session = record.subject.session();
+            session.is_none_or(|session| !skip(session)) && record.word.is_some()
+        };
+        jobs.matching_mut(owes)
             .filter_map(|record| stop(&self.store, record, starter))
             .collect()
     }
@@ -427,14 +425,14 @@ impl JobRegistry {
         skip: impl Fn(&rho_sdk::SessionId) -> bool,
     ) -> Vec<UntoldEnd> {
         let jobs = self.lock();
-        jobs.iter()
-            .filter(|(_, record)| {
+        jobs.values()
+            .filter(|record| {
                 record
                     .subject
                     .session()
                     .is_none_or(|session| !skip(session))
             })
-            .filter_map(|(id, record)| untold(id, record, starter))
+            .filter_map(|record| untold(&record.id, record, starter))
             .collect()
     }
 
@@ -460,14 +458,14 @@ impl JobRegistry {
         skip: impl Fn(&rho_sdk::SessionId) -> bool,
     ) -> Vec<(rho_protocol::SessionAddress, UntoldEnd)> {
         let jobs = self.lock();
-        jobs.iter()
-            .filter(|(_, record)| {
+        jobs.values()
+            .filter(|record| {
                 record
                     .subject
                     .session()
                     .is_none_or(|session| !skip(session))
             })
-            .flat_map(|(id, record)| remote_ends(id, record))
+            .flat_map(|record| remote_ends(&record.id, record))
             .collect()
     }
 

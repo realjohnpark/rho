@@ -233,7 +233,7 @@ fn work_a_daemons_end_cut_off_is_open_until_the_next_turn() {
             let cut = done(&jobs);
             turn(&jobs, Left::AsItWas);
             // A job keeps whole seconds: the turn ended in a later one.
-            let ended = jobs.lock()[&id].seen.turn_ended_at_ms.unwrap();
+            let ended = jobs.lock().get(&id).unwrap().seen.turn_ended_at_ms.unwrap();
             jobs.lock().get_mut(&id).unwrap().seen.turn_ended_at_ms = Some(ended + 1000);
             assert_eq!(
                 (reported, runs, cut, done(&jobs)),

@@ -73,8 +73,7 @@ impl JobRegistry {
     pub(super) fn see_at(&self, session: &rho_sdk::SessionId, now: u64) -> Option<SessionSeen> {
         let mut jobs = self.lock();
         let record = jobs
-            .values_mut()
-            .filter(|record| turns_of(record) == Some(session) && record.presence.is_there())
+            .matching_mut(|record| turns_of(record) == Some(session) && record.presence.is_there())
             .max_by(|a, b| a.order().cmp(&b.order()))?;
         let unseen = record.seen.ended_unseen();
         let ended = record.seen.turn_ended_at_ms;

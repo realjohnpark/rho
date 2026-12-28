@@ -5,13 +5,11 @@
 //! daemon's sessions counts the hops of both. Peers are named as
 //! `Addressed`, so the same records can count another machine's.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::{persist, starter_job, JobRegistry, Then};
 use crate::app::{
-    daemon_host::jobs::{JobId, JobRecord},
+    daemon_host::jobs::{records::Records, JobId, JobRecord},
     mesh::addressed::Addressed,
 };
 
@@ -98,10 +96,10 @@ impl JobRegistry {
         }
     }
 
-    fn start_over(&self, jobs: &mut BTreeMap<JobId, JobRecord>, id: &JobId, session: &Addressed) {
-        for (job, record) in jobs.iter_mut() {
+    fn start_over(&self, jobs: &mut Records, id: &JobId, session: &Addressed) {
+        for record in jobs.matching_mut(|record| !record.peer_hops.is_empty()) {
             let before = record.peer_hops.len();
-            if job == id {
+            if record.id == *id {
                 record.peer_hops.clear();
             } else {
                 record.peer_hops.retain(|sent| sent.peer != *session);

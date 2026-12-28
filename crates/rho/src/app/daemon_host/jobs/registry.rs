@@ -1,7 +1,7 @@
 //! Every job the daemon knows, in memory and in the store.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -11,6 +11,7 @@ use std::{
 };
 
 use super::{
+    records::Records,
     retention::{self, ENDED_RUNS_KEPT},
     state::TransitionRefused,
     unix_now, JobAgent, JobEvent, JobId, JobRecord, JobState, JobStore, JobSubject, Keeping,
@@ -34,7 +35,7 @@ use crate::{
 // lock or runs a caller's code, so callers may hold theirs.
 pub(in crate::app::daemon_host) struct JobRegistry {
     store: JobStore,
-    jobs: Mutex<BTreeMap<JobId, JobRecord>>,
+    jobs: Mutex<Records>,
     /// Set, under the `jobs` lock, once the daemon's stop recorded its
     /// unfinished jobs, or an upgrade found none in progress; no job is
     /// added and no turn starts after.
@@ -181,12 +182,7 @@ impl JobRegistry {
         let (work, work_moves) = tokio::sync::mpsc::unbounded_channel();
         let registry = Self {
             store,
-            jobs: Mutex::new(
-                records
-                    .into_iter()
-                    .map(|record| (record.id.clone(), record))
-                    .collect(),
-            ),
+            jobs: Mutex::new(records.into_iter().collect()),
             closed: AtomicBool::new(false),
             started: AtomicU64::new(0),
             restarting: AtomicBool::new(false),
@@ -203,7 +199,7 @@ impl JobRegistry {
             }
             registry.interrupt_unfinished(&mut jobs);
             registry.forget_ended_runs(&mut jobs);
-            for record in jobs.values_mut() {
+            for record in jobs.matching_mut(|_| true) {
                 record.waiting.sending_daemon_stopped();
                 // A record written before turns had ids (#1777) names its last
                 // turn from here on.
@@ -265,7 +261,7 @@ impl JobRegistry {
         if record.state.in_progress() {
             self.started.fetch_add(1, Ordering::Relaxed);
         }
-        jobs.insert(record.id.clone(), record);
+        jobs.insert(record);
         self.forget_ended_runs(&mut jobs);
         self.changed.notify_waiters();
         Ok(())
@@ -275,7 +271,7 @@ impl JobRegistry {
     /// [`ENDED_RUNS_KEPT`] and deletes their records, under the `jobs`
     /// lock. A record that cannot be deleted is logged, and a restarted
     /// daemon forgets it again.
-    fn forget_ended_runs(&self, jobs: &mut BTreeMap<JobId, JobRecord>) {
+    fn forget_ended_runs(&self, jobs: &mut Records) {
         let beyond = retention::beyond_kept(jobs, ENDED_RUNS_KEPT);
         if beyond.is_empty() {
             return;
@@ -321,7 +317,8 @@ impl JobRegistry {
         session: &rho_sdk::SessionId,
     ) -> bool {
         let jobs = self.lock();
-        jobs.values().any(|record| {
+        let mut all = jobs.values();
+        all.any(|record| {
             record.state.in_progress()
                 && record
                     .parent
@@ -338,7 +335,8 @@ impl JobRegistry {
 
     /// Every job, oldest first.
     pub(in crate::app::daemon_host) fn list(&self) -> Vec<JobRecord> {
-        let mut jobs: Vec<_> = self.lock().values().cloned().collect();
+        let shared = self.lock().shared();
+        let mut jobs: Vec<_> = shared.iter().map(|record| (**record).clone()).collect();
         jobs.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         jobs
     }
@@ -731,7 +729,7 @@ impl JobRegistry {
 
     /// Drops job `id` from `jobs`, the registry's, and has its record deleted.
     /// A restarted daemon lists the job of one that cannot be again.
-    fn forget(&self, jobs: &mut BTreeMap<JobId, JobRecord>, id: &JobId) {
+    fn forget(&self, jobs: &mut Records, id: &JobId) {
         let removed = jobs.remove(id);
         if removed.is_some_and(|record| record.keeping == Keeping::Stored) {
             self.store.remove(id);
@@ -741,7 +739,8 @@ impl JobRegistry {
     /// For an upgrade: the daemon as idle now, if no job is in progress.
     pub(in crate::app::daemon_host) fn idle(&self) -> Option<Idle> {
         let jobs = self.lock();
-        (!jobs.values().any(|record| record.state.in_progress())).then(|| Idle {
+        let runs = jobs.values().any(|record| record.state.in_progress());
+        (!runs).then(|| Idle {
             started: self.started.load(Ordering::Relaxed),
         })
     }
@@ -805,12 +804,9 @@ impl JobRegistry {
         sessions
     }
 
-    fn take_marks(&self, jobs: &mut BTreeMap<JobId, JobRecord>) -> Vec<rho_sdk::SessionId> {
+    fn take_marks(&self, jobs: &mut Records) -> Vec<rho_sdk::SessionId> {
         let mut sessions = Vec::new();
-        for record in jobs.values_mut() {
-            if !record.resume_after_restart {
-                continue;
-            }
+        for record in jobs.matching_mut(|record| record.resume_after_restart) {
             record.resume_after_restart = false;
             persist(&self.store, record, Then::Waits);
             match &record.subject {
@@ -823,8 +819,8 @@ impl JobRegistry {
     }
 
     /// Records every job in `jobs` with a turn under way as interrupted.
-    fn interrupt_unfinished(&self, jobs: &mut BTreeMap<JobId, JobRecord>) {
-        for record in jobs.values_mut() {
+    fn interrupt_unfinished(&self, jobs: &mut Records) {
+        for record in jobs.matching_mut(|record| record.state.in_progress()) {
             // Refused exactly for the jobs with no turn under way.
             if self
                 .transition(record, JobEvent::TurnEnded(TurnEnd::Interrupted))
@@ -873,7 +869,7 @@ impl JobRegistry {
         *self.store.waits.lock().unwrap() = Some(Box::new(waits));
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<JobId, JobRecord>> {
+    fn lock(&self) -> MutexGuard<'_, Records> {
         // A panic mid-update leaves at worst a record one transition
         // behind, which the next transition rewrites.
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
@@ -898,7 +894,7 @@ fn apply(record: &mut JobRecord, event: JobEvent) -> Result<(), TransitionRefuse
 
 /// Refuses unless the grant job `job` runs under, in `jobs`, may act on
 /// sessions. Only the grant's access counts, not the workspaces it reaches.
-fn acts_on_sessions(jobs: &BTreeMap<JobId, JobRecord>, job: &JobId) -> Result<(), AnswerRefused> {
+fn acts_on_sessions(jobs: &Records, job: &JobId) -> Result<(), AnswerRefused> {
     match runs_under(jobs, job).map(|(_, grant)| grant.scope.access) {
         Some(Access::Write) => Ok(()),
         Some(Access::Read) => Err(AnswerRefused::ReadOnly),
@@ -908,14 +904,14 @@ fn acts_on_sessions(jobs: &BTreeMap<JobId, JobRecord>, job: &JobId) -> Result<()
 
 /// The job that started job `id`, in `jobs`: the one that writes the
 /// session that started `id`'s, as a session job or a subagent run does.
-fn starter_job<'a>(jobs: &'a BTreeMap<JobId, JobRecord>, id: &JobId) -> Option<&'a JobRecord> {
+fn starter_job<'a>(jobs: &'a Records, id: &JobId) -> Option<&'a JobRecord> {
     jobs.get(jobs.get(id)?.parent.as_ref()?)
 }
 
 /// The session and the grant of the session job that job `id` runs under,
 /// in `jobs`: see [`JobRegistry::runs_under`].
 fn runs_under<'a>(
-    jobs: &'a BTreeMap<JobId, JobRecord>,
+    jobs: &'a Records,
     id: &JobId,
 ) -> Option<(&'a rho_sdk::SessionId, &'a CallerContext)> {
     let mut record = jobs.get(id)?;

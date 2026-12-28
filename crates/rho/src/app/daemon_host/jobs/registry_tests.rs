@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
@@ -1005,6 +1005,37 @@ fn a_session_whose_files_are_away_is_not_listed() {
 
     assert_eq!(away, [false, false, false, false, true]);
     assert_eq!(back, [true, true, false, false, true]);
+}
+
+// Covers: a list shares its records with the registry, so taking one copies
+// none under the lock every turn waits for. A job that changes after leaves the
+// list as it was read, and a change of one copies no other.
+// Owner: daemon job registry.
+#[test]
+fn a_list_copies_no_record_and_keeps_what_it_read() {
+    let home = TempDir::new().unwrap();
+    let registry = JobRegistry::open(JobStore::open(home.path()).unwrap());
+    let [moved, other] = [(); 2].map(|()| {
+        let (id, session) = (JobId::generate(), rho_sdk::SessionId::new());
+        let record = JobRecord::new_session(id.clone(), PathBuf::from("/work"), session.clone());
+        registry.register(record).unwrap();
+        (id, session)
+    });
+    let find = |listed: &[Arc<JobRecord>], id: &JobId| {
+        Arc::clone(listed.iter().find(|job| job.id == *id).unwrap())
+    };
+
+    let before = registry.lock().shared();
+    registry.set_title(&moved.0, "Later");
+    let after = registry.lock().shared();
+
+    let titles = [&before, &after].map(|listed| find(listed, &moved.0).title.clone());
+    assert_eq!(titles, [None, Some("Later".to_owned())]);
+    let [was, is] = [&before, &after].map(|listed| find(listed, &other.0));
+    assert!(
+        Arc::ptr_eq(&was, &is),
+        "a list copied a record nobody changed"
+    );
 }
 
 // Covers: a deleted session's job goes, on disk too, with the ended

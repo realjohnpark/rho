@@ -74,7 +74,7 @@ impl JobRegistry {
             clear_text(&mut record);
             if has_worktree(&record) {
                 persist(&self.store, &mut record, Then::Waits);
-                jobs.insert(id.clone(), record);
+                jobs.insert(record);
                 kept.push(id);
             } else {
                 // Out of `jobs`, so no change writes its record back.
@@ -88,7 +88,7 @@ impl JobRegistry {
             if self.store.saved(&record.id).is_err() {
                 persist(&self.store, &mut record, Then::Waits);
                 kept.push(record.id.clone());
-                self.lock().insert(record.id.clone(), record);
+                self.lock().insert(record);
             }
         }
         self.all_of_saved(&kept)
@@ -157,14 +157,14 @@ impl JobRegistry {
         presence: Presence,
     ) {
         let mut jobs = self.lock();
-        for record in jobs.values_mut() {
-            let own =
-                matches!(&record.subject, JobSubject::Session { session: own } if own == session);
-            if own && from(record.presence) {
-                record.presence = presence;
-                persist(&self.store, record, Then::MayBeLost);
-                self.changed.notify_waiters();
-            }
+        let moves = |record: &JobRecord| {
+            matches!(&record.subject, JobSubject::Session { session: own } if own == session)
+                && from(record.presence)
+        };
+        for record in jobs.matching_mut(moves) {
+            record.presence = presence;
+            persist(&self.store, record, Then::MayBeLost);
+            self.changed.notify_waiters();
         }
     }
 }

@@ -210,7 +210,7 @@ impl JobRegistry {
     /// its last turn.
     #[cfg(test)]
     pub(in crate::app::daemon_host) fn all_branches_read(&self, id: &JobId) -> bool {
-        self.lock()[id].work.unread_at.is_none()
+        self.lock().get(id).unwrap().work.unread_at.is_none()
     }
 
     /// Records that the forge answered for the branches of job `id`'s

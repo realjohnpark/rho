@@ -1,7 +1,7 @@
 //! What a session's job keeps for opening the session with no client (see
 //! `sessions/unattended.rs`), and that it could not be opened.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use rho_protocol::{PromptedBy, TurnError, TurnErrorKind, TurnOutcome};
 use rho_sdk::SessionId;
@@ -9,7 +9,7 @@ use rho_sdk::SessionId;
 use super::{persist, prompted, starter::latest_session_jobs, JobRegistry, Then, WorkLeft};
 use crate::{
     app::daemon_host::{
-        jobs::{JobEvent, JobId, JobRecord, JobState, TurnEnd, TurnRecord},
+        jobs::{JobEvent, JobId, JobState, TurnEnd, TurnRecord},
         sessions::{OpenedFor, SavedOpening},
     },
     permission::PermissionMode,
@@ -72,17 +72,15 @@ impl JobRegistry {
         &self,
         hooks_setting: Option<bool>,
     ) -> HashSet<SessionId> {
-        let last: Vec<(SessionId, JobRecord)> = latest_session_jobs(self.lock().values())
+        // Off the lock: it may read each project's hooks file.
+        let jobs = self.lock().shared();
+        latest_session_jobs(jobs.iter().map(Arc::as_ref))
             .into_iter()
             .filter(|(_, record)| SavedOpening::of_job(record, OpenedFor::DaemonTurn).is_ok())
-            .map(|(session, record)| (session.clone(), record.clone()))
-            .collect();
-        // Off the lock: it may read each project's hooks file.
-        last.into_iter()
             .filter(|(_, record)| {
                 SavedOpening::of_job_under(record, OpenedFor::DaemonTurn, hooks_setting).is_ok()
             })
-            .map(|(session, _)| session)
+            .map(|(session, _)| session.clone())
             .collect()
     }
 

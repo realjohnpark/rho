@@ -1,10 +1,10 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
 
 use super::beyond_kept;
 use crate::{
-    app::daemon_host::jobs::{JobId, JobRecord, JobState, TurnEnd},
+    app::daemon_host::jobs::{records::Records, JobId, JobRecord, JobState, TurnEnd},
     workflow::RunId,
 };
 
@@ -74,7 +74,7 @@ fn forgets_only_the_oldest_ended_runs_no_kept_job_needs() {
             ],
         ),
     ];
-    let jobs: BTreeMap<_, _> = [
+    let jobs: Records = [
         session,
         drive,
         node,
@@ -86,7 +86,6 @@ fn forgets_only_the_oldest_ended_runs_no_kept_job_needs() {
         newest,
     ]
     .into_iter()
-    .map(|record| (record.id.clone(), record))
     .collect();
 
     for (kept, expected) in cases {

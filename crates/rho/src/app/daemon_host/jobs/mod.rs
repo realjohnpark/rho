@@ -27,6 +27,7 @@ use crate::{
     workflow::RunId,
 };
 
+mod records;
 mod registry;
 mod retention;
 mod state;
