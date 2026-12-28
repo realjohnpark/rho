@@ -299,7 +299,8 @@ reconcile the filesystem. The response reports reconciliation, files checked,
 bytes read, skipped files and incomplete/malformed records. A search waits up to
 3 seconds for that. If it takes longer, the call answers from what the index
 holds and reports `may_miss_recent`, and the reindexing goes on for the next
-one. With `"refresh":true` it waits for all of it.
+one. With `"refresh":true` it waits up to a minute instead. Searches that ask for
+one at once share it.
 
 Common words can match so many messages that ranking them takes minutes on a
 large index. After 10 minutes the call gives up and says so; rarer words or a

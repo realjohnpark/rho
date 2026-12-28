@@ -6,12 +6,11 @@
 //! refresh never a half-read file.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Instant, UNIX_EPOCH},
 };
 
 use rho_protocol::SearchLocation;
@@ -31,7 +30,7 @@ use super::{
     layout::{self, SessionUnit},
     loaded_history::active_display_from_tree,
     search_evidence::{self, Evidence},
-    search_refresh::turn_patience,
+    search_refresh::{take_turn, turn_patience, turns_of},
     tree::ProjectedMessage,
     tree_reader::with_tree_at,
     workspace_scope::Workspace,
@@ -397,6 +396,7 @@ const OMITTED_SQL: &str = "select coalesce(sum(omitted),0) from files where omit
 /// has, so an interrupted refresh resumes where it stopped: files it
 /// indexed keep their stamps and are not read again. After the last
 /// commit, a best-effort `VACUUM` reclaims space left by deletes.
+/// `cancellation` ends only its wait for the refresh under way.
 ///
 /// Paths are indexed as the catalog's rows spell them, whichever name of the
 /// root this process was given. Any indexed under another is a reason to
@@ -411,13 +411,14 @@ pub(crate) fn refresh(
     let spelling = RootSpelling::of(root);
     // Before the cursor is read, so one that waited finds what the refresh
     // before it did.
-    let turns = turns_of(spelling.stored_root());
     let asked = Instant::now();
+    let turns = turns_of(spelling.stored_root());
     let patience = turn_patience(connection, reconcile)?;
     let mut last_began = take_turn(&turns, patience, cancellation)?;
     let began = Instant::now();
-    if !reconcile && last_began.is_some_and(|last| last > asked) {
+    if last_began.covers(asked, reconcile) {
         return Ok(Refresh {
+            reconciled: reconcile,
             omitted_records: connection.query_row(OMITTED_SQL, [], |row| row.get(0))?,
             ..Refresh::default()
         });
@@ -465,8 +466,7 @@ pub(crate) fn refresh(
     for path in inside.into_iter().chain(outside) {
         #[cfg(test)]
         tests::before_file();
-        anyhow::ensure!(!cancellation.is_cancelled(), "sessions indexing cancelled");
-        refresh_file(connection, root, &path, locate, cancellation, &mut report)?;
+        refresh_file(connection, root, &path, locate, &mut report)?;
     }
     let transaction = begin(connection)?;
     // Another process's refresh may run beside this one, so one that read the
@@ -492,7 +492,7 @@ pub(crate) fn refresh(
          create index if not exists files_omitted on files(omitted) where omitted>0;",
     )?;
     transaction.commit()?;
-    *last_began = Some(began);
+    last_began.ended(began, reconcile);
     report.omitted_records = connection.query_row(OMITTED_SQL, [], |row| row.get(0))?;
     if let Err(error) = vacuum_if_bloated(connection, VACUUM_MIN_FREE_BYTES) {
         // Compaction is an optimization; the committed index is still valid.
@@ -521,51 +521,6 @@ pub(crate) fn complete(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-/// When the last refresh of an index that got to its end began. It covers all
-/// who asked before that, so any number of searches wait for two at most.
-type Turns = Mutex<Option<Instant>>;
-
-/// The lock this process's refresh of the index of `root`, a
-/// [`RootSpelling::stored_root`], holds to its end. Searches at once refresh
-/// the same files: in turn, the first reads them and the rest find them
-/// indexed. Were it let go between files, each newcomer could take it from
-/// the refresh under way, which might then never move the cursor.
-fn turns_of(root: &Path) -> Arc<Turns> {
-    static TURNS: Mutex<BTreeMap<PathBuf, Arc<Turns>>> = Mutex::new(BTreeMap::new());
-    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(turns.entry(root.to_path_buf()).or_default())
-}
-
-/// Waits up to `patience` for one of the [`turns_of`] an index, then fails as
-/// SQLite does on a lock it cannot get ([`is_lock_contention`]).
-///
-/// [`is_lock_contention`]: crate::sqlite_support::is_lock_contention
-fn take_turn<'t>(
-    turns: &'t Turns,
-    patience: Duration,
-    cancellation: &CancellationToken,
-) -> anyhow::Result<MutexGuard<'t, Option<Instant>>> {
-    const POLL: Duration = Duration::from_millis(10);
-    let waiting = Instant::now();
-    loop {
-        anyhow::ensure!(!cancellation.is_cancelled(), "sessions indexing cancelled");
-        match turns.try_lock() {
-            Ok(turn) => return Ok(turn),
-            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
-            Err(TryLockError::WouldBlock) => {}
-        }
-        let left = patience.saturating_sub(waiting.elapsed());
-        if left.is_zero() {
-            return Err(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                Some("another search is still refreshing the index".into()),
-            )
-            .into());
-        }
-        std::thread::sleep(POLL.min(left));
-    }
-}
-
 /// Starts a write, waiting for another refresh's.
 fn begin(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -583,7 +538,6 @@ fn refresh_file(
     root: &Path,
     path: &Path,
     locate: Locate,
-    cancellation: &CancellationToken,
     report: &mut Refresh,
 ) -> anyhow::Result<()> {
     let path_string = path.to_string_lossy();
@@ -610,10 +564,6 @@ fn refresh_file(
             }
         }
     }
-    // A cancel during a long read writes nothing of that file; the files
-    // committed before it stay.
-    anyhow::ensure!(!cancellation.is_cancelled(), "sessions indexing cancelled");
-
     let transaction = begin(connection)?;
     let clear_pending = || transaction.execute("delete from pending where path=?1", [&path_string]);
     // Not counted as missing: its messages are read.

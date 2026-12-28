@@ -5,7 +5,10 @@ use rho_providers::model::Message;
 use tempfile::TempDir;
 
 use super::*;
-use crate::{app::row_locations, session::Session};
+use crate::{
+    app::row_locations,
+    session::{index::RootSpelling, Session},
+};
 
 // Covers: a search waiting for all of a long refresh, or not saying that it
 // didn't; a cancelled one waiting on; and a refresh that ends with its search,
@@ -71,6 +74,59 @@ fn only_the_first_build_is_not_waited_for() {
     )
     .unwrap();
     assert_eq!((before, waits()), (false, true));
+}
+
+// Covers: a search that asks for a reconcile waiting for hours behind others'
+// long ones, or leaving a thread that still waits; and each of many at once
+// looking at every file again.
+// Owner: search index refresh.
+#[test]
+fn reconciles_at_once_share_one_and_none_waits_without_end() {
+    let (root, cwd) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let _session = Session::create_in_root(root.path(), cwd.path()).unwrap();
+    let turns = turns_of(RootSpelling::of(root.path()).stored_root());
+    let reconcile = |patience, cancellation: &CancellationToken| {
+        up_to_date_within(
+            patience,
+            root.path(),
+            /*reconcile*/ true,
+            row_locations,
+            cancellation,
+        )
+        .map(|(_, refresh)| refresh)
+    };
+    let live = CancellationToken::new();
+    let idle = Arc::strong_count(&turns);
+    let wait_for_waiting = |threads| {
+        while Arc::strong_count(&turns) != idle + threads {
+            std::thread::yield_now();
+        }
+    };
+
+    let under_way = turns.lock().unwrap();
+    std::thread::scope(|scope| {
+        let cancelled = CancellationToken::new();
+        let search = scope.spawn({
+            let cancelled = cancelled.clone();
+            move || reconcile(PATIENCE, &cancelled).is_err()
+        });
+        wait_for_waiting(1);
+        cancelled.cancel();
+        assert!(search.join().unwrap());
+        wait_for_waiting(0);
+
+        let searches = [(); 5].map(|()| scope.spawn(|| reconcile(PATIENCE, &live).unwrap()));
+        wait_for_waiting(5);
+        drop(under_way);
+        let found = searches.map(|search| search.join().unwrap());
+        assert!(found.iter().all(|refresh| refresh.reconciled));
+        let checked: usize = found.iter().map(|refresh| refresh.files_checked).sum();
+        assert_eq!(checked, 1, "one looked at the only file for all");
+    });
+
+    let _under_way = turns.lock().unwrap();
+    let late = reconcile(Duration::ZERO, &live).unwrap();
+    assert_eq!((late.may_miss_recent, late.reconciled), (true, false));
 }
 
 // Covers: a query going on for minutes after its search was cancelled or its

@@ -1,4 +1,8 @@
-use std::{cell::RefCell, sync::mpsc, time::Duration};
+use std::{
+    cell::RefCell,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
 
 use pretty_assertions::assert_eq;
 use rho_protocol::{MessageId, ToolCallId};
@@ -1246,10 +1250,10 @@ fn waiting_for_a_turn_ends() {
     cancelled.cancel();
 
     let gave_up = take_turn(&turns, Duration::ZERO, &CancellationToken::new()).unwrap_err();
-    let stopped = take_turn(&turns, Duration::ZERO, &cancelled).unwrap_err();
+    let stopped = take_turn(&turns, Duration::MAX, &cancelled).unwrap_err();
 
     let busy = |error: &anyhow::Error| crate::sqlite_support::is_lock_contention(error.as_ref());
-    assert_eq!((busy(&gave_up), busy(&stopped)), (true, false));
+    assert_eq!((busy(&gave_up), busy(&stopped)), (true, true));
 }
 
 // Covers: a refresh must not wait for one of another index, whose files it
@@ -1288,12 +1292,15 @@ fn a_refresh_covers_all_who_asked_before_it_began() {
         .files_checked
     };
 
-    *turns.lock().unwrap() = Some(Instant::now() + Duration::from_secs(3600));
+    let later = Instant::now() + Duration::from_secs(3600);
+    turns.lock().unwrap().ended(later, /*reconcile*/ false);
     assert_eq!([checked(false), checked(true)], [0, 1]);
     session
         .append_message(&Message::user_text("later"))
         .unwrap();
     assert_eq!(checked(false), 1, "it asked after the last one began");
+    turns.lock().unwrap().ended(later, /*reconcile*/ true);
+    assert_eq!([checked(false), checked(true)], [0, 0]);
 }
 
 thread_local! {
