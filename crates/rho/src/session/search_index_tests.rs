@@ -914,7 +914,6 @@ fn others_write_while_a_transcript_is_read() {
                             spelling.stored_root(),
                             &spelling.to_stored(other.path()),
                             row_locations,
-                            &CancellationToken::new(),
                             &mut Refresh::default(),
                         )
                         .unwrap();
@@ -1178,7 +1177,6 @@ fn what_was_seen_before_the_lock_is_checked_under_it() {
             spelling.stored_root(),
             &path,
             row_locations,
-            &CancellationToken::new(),
             &mut Refresh::default(),
         )
         .unwrap();
@@ -1249,8 +1247,10 @@ fn waiting_for_a_turn_ends() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
 
-    let gave_up = take_turn(&turns, Duration::ZERO, &CancellationToken::new()).unwrap_err();
-    let stopped = take_turn(&turns, Duration::MAX, &cancelled).unwrap_err();
+    let gave_up = take_turn(&turns, Duration::ZERO, &CancellationToken::new())
+        .err()
+        .unwrap();
+    let stopped = take_turn(&turns, Duration::MAX, &cancelled).err().unwrap();
 
     let busy = |error: &anyhow::Error| crate::sqlite_support::is_lock_contention(error.as_ref());
     assert_eq!((busy(&gave_up), busy(&stopped)), (true, true));
