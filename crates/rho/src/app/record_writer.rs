@@ -78,7 +78,7 @@ impl RecordWriter {
     /// the log, and the thread, in at most 15 bytes.
     pub(crate) fn open(dir: PathBuf, what: &'static str) -> io::Result<Self> {
         crate::daemon::create_private_dir(&dir)?;
-        delete_staged(&dir)?;
+        delete_staged(&dir);
         let disk = Arc::new(Disk::at(dir, what));
         let thread = std::thread::Builder::new().name(what.into()).spawn({
             let disk = Arc::clone(&disk);
@@ -381,13 +381,16 @@ impl Disk {
 }
 
 /// Deletes what a write that was cut off left in `dir`: it may hold the text
-/// of a session deleted since.
-fn delete_staged(dir: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if is_staged(&path) {
-            fs::remove_file(path)?;
+/// of a session deleted since. One that can't be deleted is logged, as the
+/// daemon is to start all the same.
+fn delete_staged(dir: &Path) {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    for path in entries.map(|entry| entry.path()) {
+        if !is_staged(&path) {
+            continue;
+        }
+        if let Err(error) = fs::remove_file(&path) {
+            tracing::warn!(path = %path.display(), %error, "could not delete what a cut off write of a record left");
         }
     }
-    Ok(())
 }

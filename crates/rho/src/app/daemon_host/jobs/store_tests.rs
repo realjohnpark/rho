@@ -410,6 +410,8 @@ fn a_write_cut_off_leaves_no_file_to_the_next_daemon() {
     let staged = format!(".rho-{}.tmp", uuid::Uuid::new_v4());
     let staged = home.path().join("jobs").join(staged);
     fs::write(&staged, "text").unwrap();
+    let undeletable = format!(".rho-{}.tmp", uuid::Uuid::new_v4());
+    fs::create_dir(home.path().join("jobs").join(undeletable)).unwrap();
 
     let store = JobStore::open(home.path()).unwrap();
 
