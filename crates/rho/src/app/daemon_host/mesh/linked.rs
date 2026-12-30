@@ -66,9 +66,10 @@ use crate::{
         },
         mesh::addressed::Addressed,
     },
-    caller_context::{CallerContext, ModeCap, Workspaces},
-    permission::PermissionMode,
+    caller_context::CallerContext,
+    grant_limits::{ModeCap, Workspaces},
 };
+use rho_other_agents::permission::PermissionMode;
 
 /// What a linked machine may do with the sessions here.
 pub(super) enum Allowed {
@@ -356,7 +357,9 @@ impl LinkedService for Mesh {
         let (sessions, limit) = self.driving(peer, SESSION_QUEUE_REMOVE).await?;
         sessions.reached_by(&params.session, &limit).await?;
         let asker = Asker::Machine(peer.id.clone());
-        sessions.remove_queued(&params.session, &params.turn, &asker)
+        sessions
+            .remove_queued(&params.session, &params.turn, &asker)
+            .await
     }
 
     async fn steer(

@@ -42,19 +42,13 @@ impl DaemonPathError {
     }
 }
 
-/// Creates `path` and its missing parents. An existing directory is left as
-/// it is.
-pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)
-}
-
 /// Creates `path`, or verifies an existing one is a real directory.
 pub(crate) fn prepare_private_dir(path: &Path) -> Result<(), DaemonPathError> {
     let io_error = |error: io::Error| DaemonPathError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),
     };
-    match create_private_dir(path) {
+    match rho_atomic_file::create_private_dir(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error(error)),
@@ -83,12 +77,6 @@ pub(in crate::daemon) fn open_lock_file(path: &Path) -> io::Result<File> {
 /// Opens the log file `path` for appending, creating it if it is missing.
 pub(in crate::daemon) fn open_log_file(path: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
-}
-
-/// Nothing to flush: Windows does not open a directory as a file, and NTFS
-/// journals the directory entries a create, rename, or remove changes.
-pub(crate) fn sync_dir(_path: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 /// Opens `path` for writing, emptied, creating it if it is missing.

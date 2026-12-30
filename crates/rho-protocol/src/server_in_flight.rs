@@ -13,9 +13,9 @@ use std::{
     time::Duration,
 };
 
-use tokio::{sync::watch, task::JoinSet};
+use tokio::{sync::watch, task::JoinSet, time::Instant};
 
-use crate::{server_effect::Effect, ErrorCode, RpcError};
+use crate::{server_effect::Effect, server_outbox::Outbox, ErrorCode, RpcError};
 
 /// How long a connection the daemon's shutdown closes waits for its calls
 /// that only read, before it answers them [`ErrorCode::DaemonStopping`].
@@ -57,6 +57,17 @@ pub(crate) struct InFlight {
     unanswered: Mutex<BTreeMap<u64, (String, Effect)>>,
     /// Set once the connection waits for no more calls that only read.
     reads_abandoned: watch::Sender<bool>,
+    /// Set by then too, if it still waited for calls that change something.
+    waited: Mutex<Option<Waited>>,
+}
+
+/// The calls a closing connection waited for longer than [`READ_GRACE`].
+#[derive(Debug)]
+pub(crate) struct Waited {
+    shutdown: Instant,
+    /// How many ended since, by method, and how long after the shutdown the
+    /// last did.
+    pub(crate) calls: BTreeMap<String, (usize, Duration)>,
 }
 
 impl InFlight {
@@ -73,22 +84,31 @@ impl InFlight {
     }
 
     /// `call`, dropped part-way if it only reads and the connection waits
-    /// for it no more. One that may change something always runs to its end.
+    /// for it no more, or `outbox` has no writer left to send its answer. One
+    /// that may change something always runs to its end.
     pub(crate) fn run(
         self: &Arc<Self>,
         effect: Effect,
+        outbox: &Outbox,
         call: impl Future<Output = ()> + Send,
     ) -> impl Future<Output = ()> + Send {
         let in_flight = Arc::clone(self);
+        let outbox = outbox.clone();
         async move {
             match effect {
-                Effect::Changes => call.await,
+                Effect::Changes => {
+                    // It may go on after its answer, which alone the writer
+                    // waits for.
+                    drop(outbox);
+                    call.await;
+                }
                 Effect::Reads => {
                     let mut abandoned = in_flight.reads_abandoned.subscribe();
                     tokio::select! {
                         biased;
                         () = call => {}
                         _ = abandoned.wait_for(|abandoned| *abandoned) => {}
+                        () = outbox.closed() => {}
                     }
                 }
             }
@@ -98,16 +118,35 @@ impl InFlight {
     /// Gives the calls that only read [`READ_GRACE`] from now, then abandons
     /// them. What the connection had not answered by then, if anything.
     pub(crate) async fn abandon_slow_reads(&self) -> Option<SlowClose> {
+        let shutdown = Instant::now();
         tokio::time::sleep(READ_GRACE).await;
         let mut slow = SlowClose::default();
-        for (method, effect) in self.lock().values() {
-            match effect {
-                Effect::Reads => slow.abandoned.push(method.clone()),
-                Effect::Changes => slow.waiting.push(method.clone()),
+        {
+            let unanswered = self.lock();
+            for (method, effect) in unanswered.values() {
+                match effect {
+                    Effect::Reads => slow.abandoned.push(method.clone()),
+                    Effect::Changes => slow.waiting.push(method.clone()),
+                }
+            }
+            if !slow.waiting.is_empty() {
+                *self.waited() = Some(Waited {
+                    shutdown,
+                    calls: BTreeMap::new(),
+                });
             }
         }
         self.reads_abandoned.send_replace(true);
         (slow != SlowClose::default()).then_some(slow)
+    }
+
+    /// What the connection waited for, once it answered every call.
+    pub(crate) fn take_waited(&self) -> Option<Waited> {
+        self.waited().take()
+    }
+
+    fn waited(&self) -> MutexGuard<'_, Option<Waited>> {
+        self.waited.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, (String, Effect)>> {
@@ -143,6 +182,17 @@ impl Unanswered {
 
 impl Drop for Unanswered {
     fn drop(&mut self) {
-        self.in_flight.lock().remove(&self.id);
+        let ended = self.in_flight.lock().remove(&self.id);
+        if let (Some((method, Effect::Changes)), Some(waited)) =
+            (ended, &mut *self.in_flight.waited())
+        {
+            let (calls, last) = waited.calls.entry(method).or_default();
+            *calls += 1;
+            *last = waited.shutdown.elapsed();
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "server_in_flight_tests.rs"]
+mod tests;

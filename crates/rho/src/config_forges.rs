@@ -100,7 +100,7 @@ impl AdapterConfig {
         let program = words
             .next()
             .ok_or("`command` names no program; give it as the first of the list")?;
-        crate::tools::mcp::validate_stdio_environment(&BTreeMap::new(), &env_from_env, &[])
+        rho_host_process::child_env::ChildVariables::validate(&BTreeMap::new(), &env_from_env)
             .map_err(|error| error.to_string())?;
         Ok(Self {
             program: ForgeProgram::try_from(program)?,

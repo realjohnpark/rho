@@ -7,13 +7,11 @@ use rho_protocol::{PromptedBy, TurnError, TurnErrorKind, TurnOutcome};
 use rho_sdk::SessionId;
 
 use super::{persist, prompted, starter::latest_session_jobs, JobRegistry, WorkLeft};
-use crate::{
-    app::daemon_host::{
-        jobs::{JobEvent, JobId, JobRecord, JobState, TurnEnd, TurnRecord},
-        sessions::{OpenedFor, SavedOpening},
-    },
-    permission::PermissionMode,
+use crate::app::daemon_host::{
+    jobs::{JobEvent, JobId, JobRecord, JobState, TurnEnd, TurnRecord},
+    sessions::{OpenedFor, SavedOpening},
 };
+use rho_other_agents::permission::PermissionMode;
 
 impl JobRegistry {
     /// Records what job `id`'s session just opened with. Not a transition:
@@ -60,6 +58,8 @@ impl JobRegistry {
             .is_some_and(|opening| opening.set_mode(mode))
         {
             persist(&self.store, record);
+            drop(jobs);
+            self.wait_saved(id);
         }
     }
 
@@ -70,7 +70,7 @@ impl JobRegistry {
         &self,
         hooks_setting: Option<bool>,
     ) -> HashSet<SessionId> {
-        let last: Vec<(SessionId, JobRecord)> = latest_session_jobs(&self.lock())
+        let last: Vec<(SessionId, JobRecord)> = latest_session_jobs(self.lock().values())
             .into_iter()
             .filter(|(_, record)| SavedOpening::of_job(record, OpenedFor::DaemonTurn).is_ok())
             .map(|(session, record)| (session.clone(), record.clone()))
@@ -125,6 +125,9 @@ impl JobRegistry {
         record.word = None;
         persist(&self.store, record);
         self.changed.notify_waiters();
+        drop(jobs);
+        // Its starter is told next, once.
+        self.wait_saved(id);
         true
     }
 }

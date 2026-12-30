@@ -235,8 +235,6 @@ impl ActivityPhase {
             ViewModelEvent::OutputDelta(_) => Some(Self::Responding),
             ViewModelEvent::ReasoningDelta(_) => Some(Self::Thinking),
             ViewModelEvent::LiveOutputText(_)
-            | ViewModelEvent::SteeringApplied(_)
-            | ViewModelEvent::SteeringDelivered(_)
             | ViewModelEvent::ContextUsage(_)
             | ViewModelEvent::Usage(_)
             | ViewModelEvent::ModelCallCompleted(_) => None,
@@ -305,7 +303,7 @@ impl ProviderRetryHint {
         let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
         let retrying = format!(
             "retrying in {}",
-            crate::subagent::format_elapsed_secs(seconds)
+            rho_other_agents::subagent::format_elapsed_secs(seconds)
         );
         match self.reason {
             ProviderStreamResetReason::RetryableFailure {

@@ -41,19 +41,13 @@ use super::{
     runtime_logins, runtime_sign_in,
     sessions::{session_environment, Asker, GuestInstalls},
 };
-use crate::{
-    app::{mesh::identity::ThisMachine, pull_requests::ForgeRegistry, triggers::By},
-    claude_runtime::install::has_npm,
-    daemon::user_login::{Login, UserLogin},
-};
-
-pub(super) use crate::daemon::user_login::{Origin, LOGIN_SHELL_DEADLINE};
-#[cfg(unix)]
-pub(super) use crate::process_tree::{kill_group, signal_group};
+use crate::app::{mesh::identity::ThisMachine, pull_requests::ForgeRegistry, triggers::By};
+use rho_host_process::user_login::{Login, Origin, UserLogin};
+use rho_other_agents::claude_runtime::install::has_npm;
 
 /// The daemon's machine.
 pub(super) struct Machine {
-    rho_home: PathBuf,
+    pub(super) rho_home: PathBuf,
     /// Gives the environment its calls run programs with.
     login: std::sync::Arc<UserLogin>,
     /// How `rho/forge/fetch` reaches the web, its client made on the first
@@ -86,6 +80,10 @@ pub(super) struct Machine {
 }
 
 impl Machine {
+    pub(super) fn with_shells(self, shells: Shells) -> Self {
+        Self { shells, ..self }
+    }
+
     /// The machine, whose `rho/device/push/reload` turns `push` on and off.
     pub(super) fn with_push(mut self, push: std::sync::Arc<crate::app::push::Push>) -> Self {
         self.devices.push_with(push);
@@ -191,7 +189,11 @@ impl Machine {
 
     #[cfg(test)]
     fn with_login(rho_home: &Path, login: Option<Login>, daemon: Daemon) -> Self {
-        Self::with(rho_home, std::sync::Arc::new(UserLogin::new(login)), daemon)
+        Self::with(
+            rho_home,
+            std::sync::Arc::new(UserLogin::new(login, crate::caller_context::SESSION_NAMES)),
+            daemon,
+        )
     }
 
     fn with(rho_home: &Path, login: std::sync::Arc<UserLogin>, daemon: Daemon) -> Self {
@@ -300,7 +302,9 @@ impl Machine {
 impl rho_protocol::WorktreeService for Machine {
     async fn list(&self, params: WorktreeListParams) -> Result<WorktreeListResponse, RpcError> {
         let sessions = self.sessions()?;
-        let folders = sessions.list_worktree_folders(params.measure).await?;
+        let WorktreeListParams { measure, names, .. } = params;
+        let names = names.as_deref();
+        let folders = sessions.list_worktree_folders(measure, names).await?;
         Ok(WorktreeListResponse::new(folders))
     }
 
@@ -368,6 +372,7 @@ impl rho_protocol::QueueService for Machine {
         let asker = asker_of(&params)?;
         self.sessions()?
             .remove_queued(&params.session, &params.turn, &asker)
+            .await
     }
 
     async fn stop_turn(
@@ -474,7 +479,7 @@ impl HostService for Machine {
 
     async fn host_info(&self, caller: Caller, _: HostInfoParams) -> Result<HostInfo, RpcError> {
         log_call(&caller, HOST_INFO, []);
-        let home = crate::paths::home_dir()
+        let home = rho_other_agents::paths::home_dir()
             .or_else(|| Some(self.login()?.home.clone()))
             .ok_or_else(|| {
                 RpcError::new(
@@ -706,18 +711,6 @@ pub(super) fn log_call_counted(caller: &Caller, method: &str, paths: &[HostPath]
         paths = ?paths.iter().map(HostPath::as_str).collect::<Vec<_>>(),
         "host call paths"
     );
-}
-
-/// Runs blocking file work off the runtime's threads.
-pub(super) async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(work).await.map_err(|error| {
-        RpcError::new(
-            ErrorCode::InternalError,
-            format!("the work on the daemon's machine stopped: {error}"),
-        )
-    })
 }
 
 /// Work on the machine that failed, for the reason `message` gives people.

@@ -8,9 +8,10 @@ use rho_protocol::{ClientEnvironment, SessionId, Trigger, TriggerTarget};
 use super::record::{By, Refused};
 use crate::{
     app::session_control::{Action, Caller, Limits},
-    caller_context::{CallerContext, ModeCap, Scope},
-    permission::PermissionMode,
+    caller_context::{CallerContext, Scope},
+    grant_limits::ModeCap,
 };
+use rho_other_agents::permission::PermissionMode;
 
 /// What a session's agent may do, as the daemon holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]

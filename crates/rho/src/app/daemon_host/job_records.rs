@@ -6,6 +6,14 @@ use std::{io, path::Path, sync::Arc};
 use super::jobs::{JobRegistry, JobStore};
 use crate::daemon::DaemonLock;
 
+impl super::DaemonHost {
+    /// Waits until the disk has every job and pull request record. Call last,
+    /// once nothing changes one any more: a restart in place drops nothing.
+    pub(in crate::app) fn save_records(&self) {
+        self.sessions.save_records();
+    }
+}
+
 /// The daemon's job records, opened before the daemon binds its socket, so
 /// a daemon that cannot keep records stops before any client reaches it.
 pub(in crate::app) struct JobRecords {

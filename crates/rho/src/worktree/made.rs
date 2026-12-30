@@ -66,7 +66,7 @@ impl Made {
         } else if is_linked_from_outside(path) {
             true
         } else if origin.is_dir() {
-            !path.is_dir() && crate::workspace::git_root(origin).is_some()
+            !path.is_dir() && rho_git::git_root(origin).is_some()
         } else {
             return None;
         };
@@ -153,7 +153,7 @@ pub(crate) fn project_files_of(cwd: &Path) -> ProjectFiles {
 /// [`project_files_of`] `cwd` in a folder in this process's rho home's
 /// directory for worktrees that no record names; `None` anywhere else.
 fn unrecorded(cwd: &Path) -> Option<ProjectFiles> {
-    let root = canonical(&super::root(&crate::paths::rho_dir().ok()?)).ok()?;
+    let root = canonical(&super::root(&rho_other_agents::paths::rho_dir().ok()?)).ok()?;
     // As it was typed, for a `rho run` in it; one that is gone, as written.
     let cwd = canonical(cwd).unwrap_or_else(|_| cwd.to_owned());
     let folder = root.join(cwd.strip_prefix(&root).ok()?.iter().next()?);
@@ -167,7 +167,7 @@ fn unrecorded(cwd: &Path) -> Option<ProjectFiles> {
 /// Whether `cwd`, in `folder`, is in a repository of its own there, below the
 /// folder itself.
 fn in_repository_below(folder: &Path, cwd: &Path) -> bool {
-    crate::workspace::git_root(cwd).is_some_and(|root| root != folder && root.starts_with(folder))
+    rho_git::git_root(cwd).is_some_and(|root| root != folder && root.starts_with(folder))
 }
 
 /// Whether `dir`, canonical, is a worktree git keeps in a repository outside
