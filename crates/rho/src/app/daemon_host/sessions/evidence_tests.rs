@@ -2,16 +2,19 @@ use std::{path::Path, sync::Arc};
 
 use pretty_assertions::assert_eq;
 use rho_protocol::{ErrorCode, SessionEvidenceParams};
-use rho_sdk::model::Message;
+use rho_sdk::{model::Message, CancellationToken};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use crate::{
-    app::daemon_host::{
-        jobs::{JobRegistry, JobStore},
-        sessions::Sessions,
+    app::{
+        daemon_host::{
+            jobs::{JobRegistry, JobStore},
+            sessions::Sessions,
+        },
+        row_locations,
     },
-    session::{search_index, session_root_in, Session, SessionOrigin},
+    session::{search, session_root_in, Session, SessionOrigin},
 };
 use rho_pull_requests::ScriptedForge;
 
@@ -43,12 +46,15 @@ async fn a_linked_machine_reads_only_a_persons_sessions() {
         let session = Session::create_in_root_from(&root, cwd, origin).unwrap();
         let message = Message::user_text("needle");
         session.append_message(&message).unwrap();
-        session.id().to_owned()
+        (session.id().to_owned(), cwd.to_owned())
     };
-    let mine = save(project.path(), SessionOrigin::Interactive);
-    save(project.path(), SessionOrigin::Subagent);
-    save(&chat, SessionOrigin::Daemon);
-    save(&channel, SessionOrigin::Daemon);
+    let saved = [
+        save(project.path(), SessionOrigin::Interactive),
+        save(project.path(), SessionOrigin::Subagent),
+        save(&chat, SessionOrigin::Daemon),
+        save(&channel, SessionOrigin::Daemon),
+    ];
+    let mine = saved[0].0.clone();
     let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
     let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
     let search = json!({"action": "search", "query": "needle"});
@@ -70,15 +76,27 @@ async fn a_linked_machine_reads_only_a_persons_sessions() {
         );
     }
 
-    let passages: Vec<(String, String, String)> = search_index::open(&root)
-        .unwrap()
-        .prepare("select f.id, f.key, e.anchor from evidence e join files f on f.key=e.session")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(passages.len(), 4);
+    let passages = saved.map(|(id, cwd)| {
+        let found = search::execute(
+            &root,
+            search::Caller {
+                id: &id,
+                cwd: &cwd,
+                added_dirs: &[],
+                bot_chat: None,
+            },
+            serde_json::from_value(
+                json!({"action": "search", "query": "needle", "scope": "current"}),
+            )
+            .unwrap(),
+            /*max_output_bytes*/ 10_000,
+            row_locations,
+            &CancellationToken::new(),
+        );
+        let found: Value = serde_json::from_str(&found.unwrap()).unwrap();
+        let anchor = found["matches"][0]["anchor"].clone();
+        (id, found["session"].clone(), anchor)
+    });
     for (id, session, anchor) in passages {
         for scope in ["current", "all"] {
             let read = json!({
