@@ -3,12 +3,19 @@
 //!
 //! The on-disk shape of these selections is read and written by `config_load`.
 
+use std::sync::LazyLock;
+
 use {
     crate::{
         config::{AuthOrigin, ProviderConfigs},
         model_aliases::ModelAliases,
     },
-    rho_providers::{reasoning::ReasoningLevel, CredentialStore},
+    rho_other_agents::claude_runtime::models::claude_effort,
+    rho_providers::{
+        model::{models_dev, ReasoningCapabilities, ReasoningLevelSet, ReasoningRequestSource},
+        reasoning::ReasoningLevel,
+        CredentialStore,
+    },
 };
 
 /// How a decision-model entry, such as the permission screen, asks its model.
@@ -158,6 +165,36 @@ impl InternalAgentModelConfig {
         }
     }
 
+    /// Reasoning levels this selection can take.
+    ///
+    /// Rho selections read the model's advertised controls. Claude Code
+    /// resolves the model itself and never appears in the models.dev catalog,
+    /// so a delegating selection uses Claude's fixed effort ladder instead.
+    pub(crate) fn reasoning_capabilities(&self) -> ReasoningCapabilities {
+        match &self.target {
+            InternalAgentTarget::Rho(rho) => {
+                models_dev::current_reasoning_capabilities(&rho.provider, &rho.model)
+            }
+            InternalAgentTarget::ClaudeCli { .. } => CLAUDE_REASONING_CAPABILITIES.clone(),
+        }
+    }
+
+    /// Reasoning override to store for this selection when `requested` is
+    /// asked for: fitted to the levels the selection takes, and `None` when it
+    /// takes none or nothing was asked.
+    pub(crate) fn fit_reasoning(
+        &self,
+        requested: Option<ReasoningLevel>,
+    ) -> Option<ReasoningLevel> {
+        let capabilities = self.reasoning_capabilities();
+        if capabilities == ReasoningCapabilities::NotConfigurable {
+            return None;
+        }
+        capabilities
+            .resolve(requested?, ReasoningRequestSource::PersistedOrDefault)
+            .effective()
+    }
+
     /// How the selection reads on a status line, badge, or picker row.
     ///
     /// Both runtimes render as `<source>/<model>` so one row format covers the
@@ -168,10 +205,10 @@ impl InternalAgentModelConfig {
                 rho_providers::provider::model_reference(&selection.provider, &selection.model)
             }
             InternalAgentTarget::ClaudeCli { model } => rho_providers::provider::model_reference(
-                crate::claude_runtime::models::CLAUDE_CODE_SOURCE_LABEL,
-                model
-                    .as_deref()
-                    .unwrap_or(crate::claude_runtime::models::CLAUDE_DEFAULT_MODEL_BADGE),
+                rho_other_agents::claude_runtime::models::CLAUDE_CODE_SOURCE_LABEL,
+                model.as_deref().unwrap_or(
+                    rho_other_agents::claude_runtime::models::CLAUDE_DEFAULT_MODEL_BADGE,
+                ),
             ),
         }
     }
@@ -203,6 +240,22 @@ impl InternalAgentModelConfig {
     }
 }
 
+/// Reasoning levels a Claude run can actually be asked for, derived from
+/// [`claude_effort`] so the mapping is stated once.
+pub(crate) static CLAUDE_EFFORT_LEVELS: LazyLock<ReasoningLevelSet> = LazyLock::new(|| {
+    ReasoningLevelSet::new(
+        ReasoningLevel::ALL
+            .into_iter()
+            .filter(|level| claude_effort(*level).is_some())
+            .collect(),
+    )
+});
+
+/// Claude's fixed effort ladder as selection capabilities. Built once:
+/// picker render paths ask for this on every frame.
+static CLAUDE_REASONING_CAPABILITIES: LazyLock<ReasoningCapabilities> =
+    LazyLock::new(|| ReasoningCapabilities::Levels(CLAUDE_EFFORT_LEVELS.clone()));
+
 /// Whether every request to `provider`, as a config or a client names it,
 /// comes with xAI's own search of X, whatever tools the session has.
 pub(crate) fn searches_x(provider: &str) -> bool {
@@ -216,7 +269,7 @@ impl super::Config {
     /// xAI, which searches X as it does: for a session that answers in a
     /// Discord channel.
     pub(crate) fn drop_xai_summarizer(&mut self) {
-        let id = crate::agent::COMPACTION_AGENT_ID;
+        let id = crate::config::agent_keys::COMPACTION_AGENT_ID;
         let rho = self.internal_agent_model(id).and_then(|model| model.rho());
         if rho.is_some_and(|model| searches_x(&model.provider)) {
             self.clear_internal_agent_model(id);

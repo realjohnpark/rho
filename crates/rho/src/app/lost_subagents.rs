@@ -8,14 +8,15 @@ use std::path::PathBuf;
 use rho_sdk::SessionId;
 use rho_tools::tool::truncate;
 
+use crate::notification_format::join_budgeted_sections;
 use crate::{
-    agent::AgentRuntime,
     session::SessionPersistence,
+    tools::agent::{SubagentNotification, SubagentSnapshot},
+};
+use rho_other_agents::context_fence::MODEL_NOTIFICATION_BYTES;
+use rho_other_agents::{
+    agent_runtime::AgentRuntime,
     subagent::{self, RecordedRuntime, RunState, RunStatus},
-    tools::{
-        agent::{SubagentNotification, SubagentSnapshot},
-        notification_format::{join_budgeted_sections, MODEL_NOTIFICATION_BYTES},
-    },
 };
 
 /// The most of one task a notice quotes: a title, or the start of a prompt.

@@ -6,11 +6,12 @@
 use rho_protocol::{ClientEnvironment, SessionId, Trigger, TriggerTarget};
 
 use super::record::{By, Refused};
+use crate::session::command::Action;
 use crate::{
-    app::session_control::{Action, Caller, Limits},
-    caller_context::{CallerContext, ModeCap, Scope},
-    permission::PermissionMode,
+    app::session_control::{Caller, Limits},
+    caller_context::{CallerContext, Scope},
 };
+use rho_other_agents::{grant_limits::ModeCap, permission::PermissionMode};
 
 /// What a session's agent may do, as the daemon holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +84,7 @@ impl Rights {
             limits,
         );
         caller.grant.permit(Action::New)?;
-        let folder = crate::paths::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let folder = rho_other_agents::paths::canonicalize(path).unwrap_or_else(|_| path.clone());
         caller.grant.reach(&folder)?;
         match act {
             Act::Run => Ok(caller.check_depth()?),

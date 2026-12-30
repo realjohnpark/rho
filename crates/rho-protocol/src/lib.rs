@@ -111,6 +111,8 @@ pub mod methods;
 mod pairing;
 mod pairing_redeem;
 mod push_payload;
+#[doc(hidden)]
+pub mod request_count;
 mod root_method_names;
 mod root_methods;
 pub mod schema;

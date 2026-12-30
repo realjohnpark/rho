@@ -9,10 +9,8 @@ use rho_protocol::{JobState, SessionId, TurnId};
 use rho_sdk::ProcessEnvironment;
 
 use super::{Rights, TriggerHost, Triggers};
-use crate::{
-    caller_context::{CallerContext, ModeCap},
-    permission::PermissionMode,
-};
+use crate::caller_context::CallerContext;
+use rho_other_agents::{grant_limits::ModeCap, permission::PermissionMode};
 
 /// The one session no host here knows.
 pub(crate) const UNKNOWN: &str = "unknown";

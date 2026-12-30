@@ -48,12 +48,10 @@ use super::{
     unattended::{NotUnattended, OpenedFor},
     LoadedSession, Sessions,
 };
+use crate::app::{daemon_host::wire::session_to_wire, unix_ms};
 #[cfg(test)]
-use crate::app::pull_requests::ScriptedForge;
-use crate::app::{
-    daemon_host::wire::session_to_wire,
-    pull_requests::{unix_ms, ForgeRegistry, PullRequestInbox, PullRequests},
-};
+use rho_pull_requests::ScriptedForge;
+use rho_pull_requests::{ForgeRegistry, PullRequestInbox, PullRequests};
 
 /// The daemon's pull request service, owned by [`Sessions`], and what it
 /// keeps to wake the unloaded sessions its news, or a trigger's run, is for.
@@ -172,9 +170,9 @@ impl PullRequestWake {
 
 impl Sessions {
     /// Polls the pull requests that are linked to sessions or that clients
-    /// look at, wakes the unloaded sessions that get news, marks done the
-    /// sessions whose linked pull requests have all merged (see `marks`),
-    /// and tells loaded sessions' clients their pull requests as they change,
+    /// look at, wakes the unloaded sessions that get news, tells
+    /// loaded sessions' clients their pull requests as they change, and
+    /// whether their work is over (see `marks`),
     /// until the daemon starts stopping; then drops every kept opening.
     /// News opens no closed session for the first `reconnect`, which is what a
     /// client may take to come back to a daemon that restarted: the time a
@@ -182,9 +180,11 @@ impl Sessions {
     /// `UNLOAD_IDLE_AFTER`).
     pub(in crate::app::daemon_host) async fn poll_pull_requests(&self, reconnect: Duration) {
         tokio::join!(
-            self.pull_requests.service.run(self.stopping.cancelled()),
+            self.pull_requests
+                .service
+                .run(self.stopping.cancelled(), unix_ms),
             self.wake_unloaded(reconnect),
-            self.mark_merged_done(),
+            self.tell_finished(),
             self.report_pull_requests(unix_ms),
         );
         self.pull_requests.kept().clear();

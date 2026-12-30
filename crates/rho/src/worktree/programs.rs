@@ -12,11 +12,9 @@
 use std::{
     ffi::{OsStr, OsString},
     path::Path,
-    process::Stdio,
 };
 
 use super::{settings::Without, succeeded, WorktreeError};
-use crate::{permission::PermissionMode, workspace::ProjectTrust};
 
 /// The commands that only read names, refs or settings: they start nothing
 /// but, in a partial clone, a fetch of what is missing, which is off.
@@ -47,17 +45,6 @@ pub(crate) enum Allowed {
 }
 
 impl Allowed {
-    /// For a worktree an agent asks for, or a session's that rho adds back:
-    /// the session trusts projects' hooks as `trust` says, and runs in `mode`,
-    /// `None` when that isn't known.
-    pub(crate) fn to_session(trust: ProjectTrust, mode: Option<PermissionMode>) -> Self {
-        match (mode, trust) {
-            (Some(PermissionMode::Bypass), _) => Self::All,
-            (_, ProjectTrust::Trusted) => Self::Project,
-            (_, ProjectTrust::Untrusted) => Self::Nothing,
-        }
-    }
-
     /// Whose programs git starts in the checkout `path` is in.
     pub(super) async fn in_checkout(self, path: &Path) -> Programs {
         match self {
@@ -111,34 +98,7 @@ pub(super) enum Programs {
     Persons,
 }
 
-/// git in `dir` as the person's own runs, less what names another repository.
-pub(super) fn as_the_persons(dir: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new("git");
-    for name in crate::git::LOCATION_ENV {
-        command.env_remove(name);
-    }
-    // Its stdin is no terminal: git fails rather than asking for a
-    // username or password.
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("-C")
-        .arg(dir)
-        .stdin(Stdio::null());
-    command
-}
-
-/// Turns off what needs no look-up: the file watcher and hooks in files.
-pub(super) fn off(command: &mut tokio::process::Command) {
-    command
-        // Has `git config` read that one file alone.
-        .env_remove("GIT_CONFIG")
-        // Empty, as git before 2.36 takes `false` for a program's name.
-        .args(["-c", "core.fsmonitor="])
-        .args(["-c", "core.hooksPath=/dev/null"])
-        // Checks each signature with a program.
-        .args(["-c", "log.showSignature=false"]);
-}
-
+use rho_git::checkout::{as_the_persons, no_fetch, off};
 /// `git args` in `dir`, with none of the programs that only the repository's
 /// own settings name.
 pub(super) async fn command(
@@ -158,10 +118,7 @@ pub(super) async fn command(
     );
     match rest.first() {
         Some(name) if READS.iter().any(|read| name == read) => {
-            // Git before 2.44 knows only the first.
-            command
-                .env("GIT_ALLOW_PROTOCOL", "none")
-                .env("GIT_NO_LAZY_FETCH", "1");
+            no_fetch(&mut command);
         }
         _ => Without::read(dir, globals).await?.apply(&mut command),
     }

@@ -26,8 +26,8 @@ use crate::{
     agent::AgentDefinition,
     app::session_runtime::{resolve_switch_reasoning, CurrentModel, SettingChangeError},
     config::{unchosen_auth, Config},
-    permission::PermissionMode,
 };
+use rho_other_agents::permission::PermissionMode;
 
 /// `config.toml` as it is now, without an agent's model policy or a
 /// launch's flags: what a choice of setting is made against. Its warnings
@@ -55,7 +55,7 @@ pub(crate) fn config_for_new_session(
 ) -> anyhow::Result<Config> {
     file.providers.activate()?;
     let mut config = crate::app::relaunch_config(agent, file);
-    crate::app::cli_config::normalize_reasoning(
+    crate::app::agent_binding::settlement::normalize_reasoning(
         &mut config,
         rho_providers::model::ReasoningRequestSource::PersistedOrDefault,
     )?;
@@ -698,7 +698,7 @@ impl DraftOptions {
         if self.added_dirs.contains(&dir) {
             return Err(SettingChangeError::Unsupported(format!(
                 "the session already reaches {}",
-                crate::paths::display(&dir)
+                rho_other_agents::paths::display(&dir)
             )));
         }
         self.added_dirs.push(dir);

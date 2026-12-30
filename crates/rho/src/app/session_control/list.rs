@@ -17,10 +17,8 @@ use super::{
     router::{elsewhere, permit_peer, qualified, MachineError, Reached, Target},
     workspaces_of, Caller, ControlError, SessionControl,
 };
-use crate::app::{bot::is_saved_chat, mesh::reach::MeshReach};
-
-/// What `list` and a history search name every machine with.
-pub(crate) const EVERY_MACHINE: &str = "*";
+use crate::{app::mesh::reach::MeshReach, session::handles::EVERY_MACHINE};
+use rho_bot::is_saved_chat;
 
 /// The linked machines a caller asks when it asks every one.
 pub(super) struct LinkedMachines {
@@ -158,7 +156,7 @@ impl SessionControl {
                 workspace.as_ref().is_none_or(|only| {
                     workspaces_of(job)
                         .into_iter()
-                        .any(|place| crate::paths::same(place, only))
+                        .any(|place| rho_other_agents::paths::same(place, only))
                 })
             })
             .filter(|job| params.keeps(job))

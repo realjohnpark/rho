@@ -12,8 +12,8 @@ mod automation;
 mod automation_protocol;
 pub(crate) mod background_delivery;
 mod bootstrap;
-pub(crate) mod bot;
 mod bot_cli;
+pub(crate) mod bot_links;
 pub(crate) mod boundary_results;
 pub(crate) mod boundary_sources;
 mod cli_config;
@@ -68,7 +68,7 @@ mod plugins_cli;
 mod policy;
 pub(crate) mod prompt_content;
 pub(crate) mod provider_context_report;
-pub(crate) mod pull_requests;
+mod pull_request_news;
 mod push;
 pub(crate) mod question_choices;
 #[cfg(debug_assertions)]
@@ -88,13 +88,13 @@ pub(crate) mod runtime_child_host;
 pub(crate) mod self_questions;
 pub(crate) mod session_control;
 mod session_events;
-pub(crate) mod session_files;
 pub(crate) mod session_mcp;
 mod session_options;
 mod session_runtime;
 mod sessions_cli;
 mod shutdown_signal;
 pub(crate) mod starter_report;
+
 pub(crate) mod streamed_reply;
 pub(crate) mod subagent_host_input;
 pub(crate) mod subagent_manager;
@@ -106,7 +106,6 @@ pub(crate) mod triggers;
 mod triggers_cli;
 mod uninstall;
 pub(crate) mod workflow_cli;
-pub(crate) mod workflow_runtime;
 mod worktrees_cli;
 
 pub(crate) use agent_binding::relaunch_config;
@@ -121,3 +120,16 @@ pub(crate) use session_options::{
     SettingOrigins,
 };
 pub(crate) use session_runtime::SettingChangeError;
+
+pub(crate) fn unix_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+#[cfg(test)]
+mod bot_tests;

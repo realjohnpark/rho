@@ -1,67 +1,23 @@
+#[cfg(all(test, unix))]
+use rho_bot::paths::{bot_channel, BOT};
+#[cfg(test)]
+use rho_other_agents::paths::is_within;
+#[cfg(test)]
+use rho_other_agents::paths::may_be_plain_absolute;
+use rho_other_agents::paths::{
+    claude_adapter_dir, display, home_dir, is_plain_windows_name, rho_dir, MAX_PLAIN_PATH,
+};
 use std::{
     ffi::{OsStr, OsString},
-    fs, io,
-    path::{Component, Path, PathBuf, Prefix},
+    fs,
+    path::{Component, Path, PathBuf},
 };
-
-/// `path` resolved to the one name of its file, in the form people and other
-/// programs write a path.
-///
-/// On Windows [`fs::canonicalize`] answers with a verbatim path,
-/// `\\?\C:\dir`, which `cmd.exe` refuses as a working directory and
-/// which is not the name [`std::env::current_dir`] gives the same directory.
-/// This gives `C:\dir` wherever that names the same file.
-pub(crate) fn canonicalize(path: &Path) -> io::Result<PathBuf> {
-    fs::canonicalize(path).map(without_verbatim_prefix)
-}
-
-/// The last component of `path`, which names a workspace well enough.
-pub(crate) fn dir_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// The longest path Windows takes without the verbatim prefix (`MAX_PATH`),
-/// in UTF-16 units, counting the terminator.
-const MAX_PLAIN_PATH: usize = 260;
-
-/// `path` without the Windows verbatim prefix of a drive, when the path
-/// means the same without it: Windows parses a plain path, so a long one, a
-/// device name such as `NUL`, and a name ending in a dot or a space would
-/// then name something else. No path has that prefix on other platforms.
-pub(crate) fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return path;
-    };
-    let Prefix::VerbatimDisk(drive) = prefix.kind() else {
-        return path;
-    };
-    let rest = components.as_path();
-    let parses_as_written = rest.components().all(|component| match component {
-        Component::RootDir => true,
-        Component::Normal(name) => is_plain_windows_name(name),
-        Component::Prefix(_) | Component::CurDir | Component::ParentDir => false,
-    });
-    let mut plain = OsString::from(format!("{}:", char::from(drive)));
-    plain.push(rest);
-    // Windows counts UTF-16 units, which a lossy conversion keeps: it puts
-    // one unit where an unpaired surrogate was.
-    let units = plain.to_string_lossy().encode_utf16().count();
-    if parses_as_written && units < MAX_PLAIN_PATH {
-        PathBuf::from(plain)
-    } else {
-        path
-    }
-}
 
 /// `path` as a plain share path, `\\server\share\dir`, when it is the
 /// verbatim one, `\\?\UNC\server\share\dir`, and means the same without the
-/// prefix, by the rules of [`without_verbatim_prefix`]; else `path`.
+/// prefix, by the rules of [`rho_other_agents::paths::without_verbatim_prefix`]; else `path`.
 ///
-/// [`canonicalize`] keeps a share's path verbatim, as the sessions rho saved
+/// [`rho_other_agents::paths::canonicalize`] keeps a share's path verbatim, as the sessions rho saved
 /// under it are named, so this is only for paths that travel to a client
 /// that compares them with its own canonical paths, which have no prefix.
 pub(crate) fn without_verbatim_unc(path: PathBuf) -> PathBuf {
@@ -100,27 +56,6 @@ pub(crate) fn opens_another_entry(name: &OsStr) -> bool {
     cfg!(windows) && name.to_string_lossy().ends_with(['.', ' '])
 }
 
-/// Whether Windows takes `name` as written in a plain path: it is no DOS
-/// device name, with or without an extension, and ends in neither a dot nor
-/// a space.
-pub(crate) fn is_plain_windows_name(name: &OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        // Not Unicode, so none of the ASCII names below.
-        return true;
-    };
-    let stem = name.split('.').next().unwrap_or(name).trim_end();
-    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
-        .iter()
-        .any(|device| stem.eq_ignore_ascii_case(device))
-        || (stem.len() == 4
-            && stem.ends_with(|digit: char| digit.is_ascii_digit())
-            && ["COM", "LPT"].iter().any(|port| {
-                stem.get(..3)
-                    .is_some_and(|stem| stem.eq_ignore_ascii_case(port))
-            }));
-    !device && !name.ends_with(['.', ' '])
-}
-
 /// Whether `path` names another computer, as a Windows share does: it starts
 /// with two separators, `\\server\share`, or with `\??\`, Windows' own prefix
 /// that can lead to one, `/` and `\` counting alike. It goes by how `path` is
@@ -131,106 +66,6 @@ pub(crate) fn names_another_computer(path: &Path) -> bool {
         path.as_os_str().as_encoded_bytes(),
         [b'/' | b'\\', b'/' | b'\\', ..] | [b'/' | b'\\', b'?', b'?', b'/' | b'\\', ..]
     )
-}
-
-/// Whether `path`, one of this machine's, is absolute and names no `..`: one
-/// stepping up would read as under a folder it leaves. (A `.` is no step:
-/// [`Path::components`] drops it, or keeps it as [`Component::CurDir`]
-/// after a Windows verbatim `\\?\` prefix, under which `/` separates
-/// nothing either.) For another machine's, see [`may_be_plain_absolute`].
-pub(crate) fn is_plain_absolute(path: &Path) -> bool {
-    path.is_absolute()
-        && !path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-}
-
-/// Whether `path` can be absolute with no `..` on another machine, whose
-/// system this one need not share: it starts at `/`, at a Windows drive's
-/// root, or as a Windows share does. It goes by how `path` is written, the
-/// same on every platform; only that machine can say whether it is a folder
-/// there.
-pub(crate) fn may_be_plain_absolute(path: &Path) -> bool {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    (matches!(bytes, [b'/', ..] | [b'\\', b'\\', ..]) || starts_at_a_drive(path))
-        && bytes
-            .split(|byte| matches!(byte, b'/' | b'\\'))
-            .all(|name| name != b"..")
-}
-
-/// Whether `path` is written from a Windows drive's root, as `C:\dir` is.
-fn starts_at_a_drive(path: &Path) -> bool {
-    matches!(
-        path.as_os_str().as_encoded_bytes(),
-        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()
-    )
-}
-
-/// Whether `path` is `root` or a path beneath it, whichever way each is
-/// written. See [`same`].
-pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
-    comparable(path).starts_with(comparable(root))
-}
-
-/// Whether `left` and `right` are one path written two ways.
-///
-/// Windows writes `C:\dir` three ways in this crate: as a person does,
-/// `\\?\C:\dir` as [`fs::canonicalize`] answers, and `//?/C:/dir`, that
-/// answer through [`display`]. [`Path`] compares the three as different
-/// drives. Other platforms write a path one way, and compare a linked
-/// Windows machine's `C:\dir` as `C:/dir`.
-pub(crate) fn same(left: &Path, right: &Path) -> bool {
-    comparable(left) == comparable(right)
-}
-
-/// `path` on the plain drive its verbatim prefix names, for comparing and
-/// not for opening: unlike [`without_verbatim_prefix`] this drops the prefix
-/// from a path only the prefix makes valid. Where paths have no drives, a
-/// linked Windows machine's is written with `/`, its drive in upper case.
-fn comparable(path: &Path) -> PathBuf {
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        // Only Windows reads a prefix: elsewhere this is a linked machine's
-        // path, which would read as one name.
-        let written = path.to_string_lossy();
-        let plain = written.strip_prefix(r"\\?\").unwrap_or(&written);
-        if starts_at_a_drive(Path::new(plain)) {
-            let mut slashed = plain.replace('\\', "/");
-            slashed[..1].make_ascii_uppercase();
-            return PathBuf::from(slashed);
-        }
-        return path.to_path_buf();
-    };
-    let drive = match prefix.kind() {
-        Prefix::VerbatimDisk(drive) => drive,
-        // `//?/C:`: a slash does not spell the verbatim prefix, so this
-        // parses as the share `C:` of a server `?`, which names no server.
-        Prefix::UNC(server, share) if server == "?" => match share.as_encoded_bytes() {
-            [drive, b':'] => *drive,
-            _ => return path.to_path_buf(),
-        },
-        Prefix::Verbatim(_)
-        | Prefix::VerbatimUNC(..)
-        | Prefix::DeviceNS(_)
-        | Prefix::UNC(..)
-        | Prefix::Disk(_) => return path.to_path_buf(),
-    };
-    let mut plain = OsString::from(format!("{}:", char::from(drive)));
-    plain.push(components.as_path());
-    PathBuf::from(plain)
-}
-
-/// Renders paths consistently in user-facing text and structured output.
-pub(crate) fn display(path: &Path) -> String {
-    let rendered = path.to_string_lossy();
-    #[cfg(windows)]
-    {
-        rendered.replace('\\', "/")
-    }
-    #[cfg(not(windows))]
-    {
-        rendered.into_owned()
-    }
 }
 
 /// Encodes a path for injection into prompt assembly as path data.
@@ -267,40 +102,6 @@ pub(crate) fn prompt_attr(path: &Path) -> String {
     out
 }
 
-/// Returns the user's home directory using platform-appropriate environment variables.
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    home_dir_from_env(|name| std::env::var_os(name))
-}
-
-/// [`home_dir`] in the environment `var` reads, by name.
-pub(crate) fn home_dir_from_env(mut var: impl FnMut(&str) -> Option<OsString>) -> Option<PathBuf> {
-    if let Some(home) = var("HOME").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(home));
-    }
-
-    #[cfg(windows)]
-    {
-        if let Some(profile) = var("USERPROFILE").filter(|value| !value.is_empty()) {
-            return Some(PathBuf::from(profile));
-        }
-
-        if let (Some(drive), Some(path)) = (
-            var("HOMEDRIVE").filter(|value| !value.is_empty()),
-            var("HOMEPATH").filter(|value| !value.is_empty()),
-        ) {
-            let mut home = PathBuf::from(drive);
-            home.push(path);
-            return Some(home);
-        }
-    }
-
-    None
-}
-
-pub(crate) fn rho_dir() -> anyhow::Result<PathBuf> {
-    rho_dir_from_env(|name| std::env::var_os(name))
-}
-
 /// Global instructions loaded for every session: `~/.rho/AGENTS.md`.
 pub(crate) fn user_agents_md(home: &Path) -> PathBuf {
     home.join(".rho").join("AGENTS.md")
@@ -325,98 +126,6 @@ pub(crate) fn user_agent_dirs(home: &Path) -> [PathBuf; 2] {
         home.join(".agents").join("agents"),
         home.join(".rho").join("agents"),
     ]
-}
-
-/// The rho home's folder that holds a folder for each lead.
-pub(crate) const LEADS: &str = "leads";
-
-/// The rho home's folder where the machine's bot works in its private chat.
-/// It holds one for each of its channels, named by the channel's id.
-pub(crate) const BOT: &str = "bot";
-
-/// Where a session of the machine's bot talks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BotPlace {
-    /// Its private chat with the machine's person.
-    Chat,
-    /// The Discord channel of this id.
-    Channel(u64),
-}
-
-/// The original bot stays in place. A new bot's workspace is named by
-/// its permanent id, never by a display name or Discord account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum BotRoot {
-    Legacy,
-    Named(uuid::Uuid),
-}
-
-impl BotRoot {
-    pub(crate) fn folder(self, home: &Path) -> PathBuf {
-        match self {
-            Self::Legacy => home.join(BOT),
-            Self::Named(id) => home.join("bots").join(id.to_string()),
-        }
-    }
-}
-
-/// `cwd` is resolved. Only the home may have moved and left a link.
-pub(crate) fn bot_address(cwd: &Path, rho_home: &Path) -> Option<(BotRoot, BotPlace)> {
-    let (folder, place) = match cwd.file_name()?.to_str()?.parse::<u64>() {
-        Ok(channel) if cwd.file_name()? == channel.to_string().as_str() => {
-            (cwd.parent()?, BotPlace::Channel(channel))
-        }
-        _ => (cwd, BotPlace::Chat),
-    };
-    let parent = folder.parent()?;
-    let (home, root) = if folder.file_name()? == BOT {
-        (parent, BotRoot::Legacy)
-    } else {
-        if parent.file_name()? != "bots" {
-            return None;
-        }
-        let name = folder.file_name()?.to_str()?;
-        let id = uuid::Uuid::parse_str(name).ok()?;
-        if name != id.to_string() {
-            return None;
-        }
-        (parent.parent()?, BotRoot::Named(id))
-    };
-    same(&home_as_it_leads(home), &home_as_it_leads(rho_home)).then_some((root, place))
-}
-
-pub(crate) fn bot_place(cwd: &Path, rho_home: &Path) -> Option<BotPlace> {
-    bot_address(cwd, rho_home).map(|(_, place)| place)
-}
-
-fn home_as_it_leads(home: &Path) -> PathBuf {
-    canonicalize(home).unwrap_or_else(|_| home.to_path_buf())
-}
-
-/// Whether `cwd` is below the bot's folder in `rho_home`. `cwd` is resolved.
-pub(crate) fn is_in_bot(cwd: &Path, rho_home: &Path) -> bool {
-    let home = home_as_it_leads(rho_home);
-    let bot = home.join(BOT);
-    (is_within(cwd, &bot) && !same(cwd, &bot)) || is_within(cwd, &home.join("bots"))
-}
-
-/// The channel whose folder in `rho_home` `cwd` is (see [`bot_place`]).
-pub(crate) fn bot_channel(cwd: &Path, rho_home: &Path) -> Option<u64> {
-    match bot_place(cwd, rho_home)? {
-        BotPlace::Channel(channel) => Some(channel),
-        BotPlace::Chat => None,
-    }
-}
-
-/// Durable workflow plans and runs: `$RHO_HOME/workflows` or `~/.rho/workflows`.
-pub(crate) fn user_workflows_dir(rho_home: &Path) -> PathBuf {
-    rho_home.join("workflows")
-}
-
-/// Rho's own copy of Claude Code's adapter, an npm prefix:
-/// `$RHO_HOME/runtimes/claude-agent-acp` or `~/.rho/runtimes/claude-agent-acp`.
-pub(crate) fn claude_adapter_dir(rho_home: &Path) -> PathBuf {
-    rho_home.join("runtimes").join("claude-agent-acp")
 }
 
 /// Host config the workflow tool reads: `$RHO_HOME/config.toml` or `~/.rho/config.toml`.
@@ -557,7 +266,12 @@ impl HostOwnedSurfaces {
         let mut directories = Vec::new();
         if let Some(rho_home) = rho_home {
             files.push(snapshot_path(user_config_toml(rho_home), rho_home));
-            directories.push(snapshot_path(user_workflows_dir(rho_home), rho_home));
+            directories.push(snapshot_path(
+                rho_workflow::WorkflowLayout::new(rho_home)
+                    .root()
+                    .to_owned(),
+                rho_home,
+            ));
             directories.push(snapshot_path(claude_adapter_dir(rho_home), rho_home));
         }
         if let Some(path_var) = path_var {
@@ -596,15 +310,6 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn rho_dir_from_env(mut var: impl FnMut(&str) -> Option<OsString>) -> anyhow::Result<PathBuf> {
-    if let Some(root) = var("RHO_HOME").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(root));
-    }
-    home_dir_from_env(var)
-        .map(|home| home.join(".rho"))
-        .ok_or_else(|| anyhow::anyhow!("could not determine home directory"))
-}
-
 pub(crate) fn usage_database_path() -> anyhow::Result<PathBuf> {
     Ok(rho_dir()?.join("usage.sqlite3"))
 }
@@ -635,11 +340,6 @@ pub(crate) fn process_env_lock() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
 
-    fn env(vars: &[(&str, &str)], name: &str) -> Option<OsString> {
-        vars.iter()
-            .find_map(|(key, value)| (*key == name).then(|| OsString::from(value)))
-    }
-
     // Covers: a channel's session opened as any other, with the owner's hooks,
     // once the rho home moved and left a link where the session began
     // Owner: path rules
@@ -657,26 +357,6 @@ mod tests {
         ] {
             assert_eq!(bot_channel(&cwd, &new), channel, "{}", cwd.display());
         }
-    }
-
-    #[test]
-    fn rho_home_overrides_default_data_root() {
-        assert_eq!(
-            rho_dir_from_env(|name| env(
-                &[("RHO_HOME", "/var/lib/rho"), ("HOME", "/home/rho")],
-                name
-            ))
-            .unwrap(),
-            PathBuf::from("/var/lib/rho")
-        );
-    }
-
-    #[test]
-    fn uses_home_when_set() {
-        assert_eq!(
-            home_dir_from_env(|name| env(&[("HOME", "/home/rho")], name)),
-            Some(PathBuf::from("/home/rho"))
-        );
     }
 
     // Covers: prompt path data is always a JSON string and escapes controls so
@@ -731,7 +411,7 @@ mod tests {
         let inside = forms.map(|form| {
             forms.map(|other| {
                 (
-                    same(Path::new(form), Path::new(other)),
+                    rho_other_agents::paths::same(Path::new(form), Path::new(other)),
                     is_within(Path::new(form), Path::new(r"C:\ws")),
                     is_within(Path::new(form), Path::new(r"\\?\C:\ws")),
                 )
@@ -821,7 +501,7 @@ mod tests {
         ];
         let written: Vec<PathBuf> = cases
             .iter()
-            .map(|(path, _)| without_verbatim_prefix(PathBuf::from(path)))
+            .map(|(path, _)| rho_other_agents::paths::without_verbatim_prefix(PathBuf::from(path)))
             .collect();
         let expected: Vec<PathBuf> = cases.iter().map(|(_, plain)| plain.into()).collect();
         assert_eq!(written, expected);
@@ -858,33 +538,6 @@ mod tests {
             .collect();
         let expected: Vec<PathBuf> = cases.iter().map(|(_, plain)| plain.into()).collect();
         assert_eq!(written, expected);
-    }
-
-    // Covers: home resolution falls back to the Windows profile variables when
-    // HOME is unset
-    // Owner: path resolution
-    #[cfg(windows)]
-    #[test]
-    fn falls_back_to_windows_profile_variables() {
-        for vars in [
-            &[("USERPROFILE", r"C:\Users\rho")][..],
-            &[("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\rho")][..],
-        ] {
-            assert_eq!(
-                home_dir_from_env(|name| env(vars, name)),
-                Some(PathBuf::from(r"C:\Users\rho")),
-                "{vars:?}"
-            );
-        }
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn does_not_use_windows_fallbacks_on_unix() {
-        assert_eq!(
-            home_dir_from_env(|name| env(&[("USERPROFILE", r"C:\Users\rho")], name)),
-            None
-        );
     }
 
     // Covers: catalog membership is lexical (plus a home-anchored snapshot),
@@ -945,7 +598,7 @@ mod tests {
         let opt_bin = PathBuf::from("/opt/bin");
         let path_var = std::env::join_paths([&usr_bin, &opt_bin]).expect("path dirs are valid");
         let surfaces = HostOwnedSurfaces::from_env(Some(rho_home), Some(path_var));
-        assert!(surfaces.contains(&user_workflows_dir(rho_home).join("runs/1")));
+        assert!(surfaces.contains(&rho_home.join("workflows/runs/1")));
         assert!(surfaces.contains(&user_config_toml(rho_home)));
         assert!(surfaces.contains(&claude_adapter_dir(rho_home).join("lib/index.js")));
         assert!(surfaces.contains(&usr_bin.join("git")));

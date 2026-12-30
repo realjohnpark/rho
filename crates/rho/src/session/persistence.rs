@@ -389,7 +389,7 @@ pub(super) enum SessionEntry {
         /// definition changes; `None` in a file written before they were
         /// kept, or one an external runtime's agent runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_prompt: Option<crate::agent::PromptPolicy>,
+        agent_prompt: Option<rho_other_agents::prompt_policy::PromptPolicy>,
         #[serde(default, skip_serializing_if = "SessionAgentRole::is_root")]
         agent_role: SessionAgentRole,
         /// The root agent a `Delegated` session was rebound from, whose
@@ -685,7 +685,7 @@ fn find_indexed(root: &Path, id: &str) -> anyhow::Result<Option<ResolvedSession>
 }
 
 /// The session indexed under exactly `id`, in whichever workspace it is.
-fn indexed(root: &Path, id: &str) -> anyhow::Result<Option<ResolvedSession>> {
+pub(super) fn indexed(root: &Path, id: &str) -> anyhow::Result<Option<ResolvedSession>> {
     let exact: Vec<_> = index::matching_sessions_any_workspace(root, id)?
         .into_iter()
         .filter(|(path, _)| session_id_from_path(path).as_deref() == Some(id))

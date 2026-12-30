@@ -7,9 +7,6 @@ use std::{
 use std::{fs, io::Write};
 
 #[cfg(test)]
-use uuid::Uuid;
-
-#[cfg(test)]
 use rho_providers::model::ContentBlock;
 use rho_providers::model::Message;
 #[cfg(test)]
@@ -20,6 +17,7 @@ mod append_cursor;
 pub(crate) mod catalog;
 pub(crate) mod child_choice;
 pub(crate) mod clearing;
+pub(crate) mod command;
 mod delete;
 mod display_marks;
 mod display_rows;
@@ -27,6 +25,7 @@ mod engine;
 mod engine_change;
 mod file_record;
 mod folder_check;
+pub(crate) mod handles;
 mod id_match;
 mod index;
 mod instructions;
@@ -44,6 +43,7 @@ mod search_evidence;
 pub(crate) mod search_index;
 mod search_journal;
 pub(crate) mod search_page;
+pub(crate) mod search_refresh;
 mod search_scope;
 mod search_window;
 pub(crate) mod seen_files;
@@ -53,6 +53,8 @@ mod snapshot_store;
 #[cfg(test)]
 #[path = "session_summary_tests.rs"]
 mod summary_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
@@ -88,8 +90,9 @@ pub(crate) use engine_change::{HandedOff, TurnEngine};
 pub(crate) use id_match::SavedInManyWorkspaces;
 pub(crate) use lease::{is_held_alone, InUseBy, SessionInUse};
 use lease::{LeasePurpose, SessionLease};
-pub(crate) use mark::{MarkChange, NewMark, SessionMark};
+pub(crate) use mark::{NewMark, SessionMark};
 pub(crate) use persistence::{discord_line, discord_writer, NoSessionFound};
+pub(crate) use snapshot_delta::SnapshotReplay;
 pub(crate) use title::TitleRejected;
 pub(crate) use transcript::SnapshotError;
 pub(crate) use tree_reader::{read_saved_tree, KeptByAgent, TreeReader};
@@ -180,7 +183,7 @@ impl SessionSummary {
 
     /// The channel it answers in as the bot of `rho_home`, or did, by id.
     pub(crate) fn bot_channel(&self, rho_home: &Path) -> Option<u64> {
-        crate::paths::bot_channel(&self.cwd, rho_home)
+        rho_bot::paths::bot_channel(&self.cwd, rho_home)
     }
 }
 
@@ -410,6 +413,7 @@ impl Session {
             &resolved.id,
             LeasePurpose::Open,
         )?;
+        let stamp = append_cursor::CacheStamp::of(&resolved.path);
         let tree = tree::SessionTree::load(&resolved.path)?;
         let history = loaded_history::history_from_tree(&tree)?;
         let session = Self::from_parts_with_lease(
@@ -419,7 +423,7 @@ impl Session {
             resolved.path,
             active_lease,
         );
-        session.cache_loaded_tree(tree);
+        session.cache_loaded_tree(tree, stamp);
         Ok((session, history))
     }
 
@@ -591,7 +595,7 @@ impl Session {
     ) -> anyhow::Result<CleanupOutcome> {
         delete::cleanup_missing_targets_in_roots(
             &session_root()?,
-            &crate::paths::rho_dir()?.join("subagents"),
+            &rho_other_agents::paths::rho_dir()?.join("subagents"),
             targets,
             &options,
         )
@@ -644,7 +648,7 @@ impl Session {
     ) -> anyhow::Result<DeleteOutcome> {
         delete::delete_target_in_roots(
             &session_root()?,
-            &crate::paths::rho_dir()?.join("subagents"),
+            &rho_other_agents::paths::rho_dir()?.join("subagents"),
             target,
             &options,
         )
@@ -656,7 +660,7 @@ impl Session {
     ) -> anyhow::Result<BatchDeleteOutcome> {
         delete::delete_targets_in_roots(
             &session_root()?,
-            &crate::paths::rho_dir()?.join("subagents"),
+            &rho_other_agents::paths::rho_dir()?.join("subagents"),
             targets,
             &options,
         )
@@ -814,58 +818,6 @@ impl Session {
         Self::create_with_id_in_root(&session_root()?, cwd, id, Some(agent), provenance)
     }
 
-    #[cfg(test)]
-    pub(crate) fn create_in_root(session_root: &Path, cwd: &Path) -> anyhow::Result<Self> {
-        Self::create_in_root_from(session_root, cwd, SessionOrigin::Interactive)
-    }
-
-    /// [`Self::create_in_root`], for a session that came from `origin`.
-    #[cfg(test)]
-    pub(crate) fn create_in_root_from(
-        session_root: &Path,
-        cwd: &Path,
-        origin: SessionOrigin,
-    ) -> anyhow::Result<Self> {
-        Self::create_with_id_in_root(
-            session_root,
-            cwd,
-            &Uuid::new_v4().to_string(),
-            None,
-            origin.into(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn create_with_id_in_root_for_test(
-        session_root: &Path,
-        cwd: &Path,
-        id: &str,
-    ) -> anyhow::Result<Self> {
-        Self::create_with_id_in_root(
-            session_root,
-            cwd,
-            id,
-            None,
-            SessionOrigin::Interactive.into(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn create_in_root_with_agent(
-        session_root: &Path,
-        cwd: &Path,
-        agent_id: &str,
-        agent_fingerprint: &str,
-    ) -> anyhow::Result<Self> {
-        Self::create_with_id_in_root(
-            session_root,
-            cwd,
-            &Uuid::new_v4().to_string(),
-            Some(&SavedAgent::named(agent_id, agent_fingerprint)),
-            SessionOrigin::Interactive.into(),
-        )
-    }
-
     fn create_with_id_in_root(
         session_root: &Path,
         cwd: &Path,
@@ -924,13 +876,15 @@ impl Session {
         path: PathBuf,
         lease: SessionLease,
     ) -> Self {
+        let write_lock = Arc::new(Mutex::new(AppendCursor::default()));
+        tree_reader::opened(&path, &write_lock);
         Self {
             workspace_key: workspace_key(&cwd),
             id,
             path,
             session_root: session_root.to_path_buf(),
             cwd,
-            write_lock: Arc::new(Mutex::new(AppendCursor::default())),
+            write_lock,
             prepared_instructions: Default::default(),
             lease,
         }
@@ -955,6 +909,20 @@ impl Session {
     /// Delegated run artifact directory owned by this folder-layout session.
     pub(crate) fn subagents_dir(&self) -> Option<PathBuf> {
         persistence::SessionUnit::from_path(&self.path)?.subagents_dir()
+    }
+
+    pub(crate) fn web_dir(&self) -> Option<PathBuf> {
+        Some(persistence::SessionUnit::from_path(&self.path)?.web_dir())
+    }
+
+    pub(crate) fn fork_source_web_dir(&self) -> anyhow::Result<Option<PathBuf>> {
+        let Some(parent) = self.forked_from()? else {
+            return Ok(None);
+        };
+        Ok(SessionStore::new(&self.session_root, &parent.cwd)
+            .resolve_exact_local(&parent.id)?
+            .and_then(|source| persistence::SessionUnit::from_path(&source.path))
+            .map(|unit| unit.web_dir()))
     }
 
     /// Elided tool-result originals owned by this folder-layout session.

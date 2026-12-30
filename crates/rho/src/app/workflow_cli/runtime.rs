@@ -19,22 +19,34 @@ use crate::{
         session_runtime::UnattendedApprovals,
         subagent_host_input::SubagentHostInputBridge,
         subagent_pool::{StartedWorkflow, SubagentPool, WorkflowEnd},
-        workflow_runtime::{
-            CommandHostFactory, RecoveryDecision, RuntimeError, RuntimeSecurity,
-            WorkflowAgentExecutor, WorkflowCommandExecutor, WorkflowNodeExecutor, WorkflowRunner,
-        },
     },
     cli::WorkflowRunFormat,
     config::Config,
-    permission::{remember_allowed_workspace_writes, PermissionMode, SessionWriteLog},
     permission_classifier_handler::ClassifierApprovalHandler,
+    permission_policy::{remember_allowed_workspace_writes, tool_workspace, SessionWriteLog},
     session_environment::SessionEnvironment,
     tools::workflow_tracker::WorkflowRunTracker,
-    workflow::{ResolvedNode, RunId, StoredRun, WorkflowOutcome},
 };
+use rho_other_agents::permission::PermissionMode;
+use rho_workflow::driver::RecoveryDecision;
+use rho_workflow::driver::RuntimeError;
+use rho_workflow::driver::RuntimeSecurity;
+use rho_workflow::driver::WorkflowNodeExecutor;
+use rho_workflow::driver::WorkflowObservation;
+use rho_workflow::driver::WorkflowRunner;
+use rho_workflow::{ResolvedNode, RunId, StoredRun, WorkflowOutcome};
 
+#[path = "agent.rs"]
+mod agent;
+#[path = "command.rs"]
+mod command;
+
+use self::{
+    agent::WorkflowAgentExecutor,
+    command::{CommandHostFactory, WorkflowCommandExecutor},
+};
 use super::{
-    runtime_present::{drive_with_stream, RuntimePresentation},
+    runtime_present::{drive_with_stream, ForegroundEnd, RuntimePresentation},
     runtime_tui::RunnerTuiAdapter,
 };
 
@@ -205,7 +217,7 @@ fn workflow_approval_channel(
         PermissionMode::AllowEdits => remember_allowed_workspace_writes(
             handler,
             session_writes,
-            crate::permission::WriteAuthority::Human,
+            crate::permission_policy::WriteAuthority::Human,
         ),
         _ => handler,
     };
@@ -243,6 +255,8 @@ impl CommandHostFactory for WorkflowCommandHosts {
     }
 }
 
+/// Drives `run` in the foreground until it ends. A run that didn't succeed is
+/// an error, so the shell sees it; one cancelled from elsewhere is not.
 pub(crate) async fn execute_run(
     run: StoredRun,
     recovery: RecoveryDecision,
@@ -256,7 +270,7 @@ pub(crate) async fn execute_run(
         Some(WorkflowRunFormat::Jsonl) => RuntimePresentation::Jsonl,
         Some(WorkflowRunFormat::Text) | None => RuntimePresentation::Text,
     };
-    let rho_home = crate::paths::rho_dir()?;
+    let rho_home = rho_other_agents::paths::rho_dir()?;
     let approval_mode = WorkflowApprovalMode::interactive_terminal(
         interactive_input && interactive_display,
         crate::usage::default_recording().await,
@@ -284,14 +298,17 @@ pub(crate) async fn execute_run(
                 && interactive_display
                 && !matches!(
                     runtime.permission_mode,
-                    crate::permission::PermissionMode::AllowEdits
-                        | crate::permission::PermissionMode::Supervised
+                    rho_other_agents::permission::PermissionMode::AllowEdits
+                        | rho_other_agents::permission::PermissionMode::Supervised
                 );
             let runner = Arc::clone(&runtime.runner);
             let execution = if use_tui {
                 let adapter =
                     RunnerTuiAdapter::start(Arc::clone(&runner), rho_home, run.clone(), recovery)?;
-                adapter.show().await.map(|()| false)
+                adapter
+                    .show()
+                    .await
+                    .map(|run| ForegroundEnd::Ended(Box::new(run)))
             } else {
                 drive_with_stream(Arc::clone(&runner), &run, recovery, presentation).await
             };
@@ -299,14 +316,18 @@ pub(crate) async fn execute_run(
             runtime.shutdown().await;
             // What its agents missed since.
             crate::hooks::warn_on_stderr(&watch, said);
-            let interrupted = execution?;
-            if interrupted {
-                anyhow::bail!(
-                "workflow was cancelled by an interrupt; resume it with `rho workflow resume {}`",
-                run.manifest.run_id
-            );
+            let run_id = run.manifest.run_id;
+            match execution? {
+                ForegroundEnd::Interrupted => anyhow::bail!(
+                    "workflow was cancelled by an interrupt; resume it with `rho workflow resume {run_id}`"
+                ),
+                ForegroundEnd::Ended(run) => match run_end(&run) {
+                    WorkflowEnd::Completed | WorkflowEnd::Cancelled => Ok(()),
+                    WorkflowEnd::Failed(reason) => {
+                        anyhow::bail!("{reason}; inspect it with `rho workflow status {run_id}`")
+                    }
+                },
             }
-            Ok(())
         },
     )
     .await
@@ -379,6 +400,7 @@ pub(crate) async fn spawn_background_run(
         }
     };
     let runner = Arc::clone(&runtime.runner);
+    tracker.bind_driver(&run_id.to_string(), runner.cancellation_token());
     let custom_providers = runtime.custom_providers.clone();
     tokio::spawn(async move {
         rho_providers::provider::scope_custom_openai_compatible_providers(
@@ -429,10 +451,14 @@ fn log_drive_end(run_id: RunId, end: &WorkflowEnd) {
 
 /// How a drive that returned `result` ended, for the host following it.
 fn drive_end(result: &Result<StoredRun, RuntimeError>) -> WorkflowEnd {
-    let run = match result {
-        Ok(run) => run,
-        Err(error) => return WorkflowEnd::Failed(error.to_string()),
-    };
+    match result {
+        Ok(run) => run_end(run),
+        Err(error) => WorkflowEnd::Failed(error.to_string()),
+    }
+}
+
+/// How `run` ended, by the outcome it saved.
+fn run_end(run: &StoredRun) -> WorkflowEnd {
     let state = &run.state.state;
     match state.outcome() {
         Some(WorkflowOutcome::Success) => WorkflowEnd::Completed,
@@ -451,10 +477,9 @@ fn drive_end(result: &Result<StoredRun, RuntimeError>) -> WorkflowEnd {
 
 struct WorkflowRuntime {
     runner: Arc<WorkflowRunner>,
-    command_executor:
-        Arc<dyn WorkflowNodeExecutor<crate::app::workflow_runtime::CommandInvocation>>,
+    command_executor: Arc<dyn WorkflowNodeExecutor<rho_workflow::driver::CommandInvocation>>,
     hosts: Arc<WorkflowCommandHosts>,
-    permission_mode: crate::permission::PermissionMode,
+    permission_mode: rho_other_agents::permission::PermissionMode,
     custom_providers: std::sync::Arc<[String]>,
 }
 
@@ -499,14 +524,16 @@ impl WorkflowRuntime {
             matches!(
                 node,
                 ResolvedNode::Agent(agent)
-                    if agent.runtime == crate::workflow::AgentRuntime::Rho
+                    if agent.runtime == rho_workflow::AgentRuntime::Rho
             )
         });
         if needs_provider_credentials {
             crate::credential_store::initialize_from_config(&mut config, &config_path)?;
         }
-        let workspace =
-            permission_mode.tool_workspace(Workspace::new(&cwd)?.with_unrestricted_file_access());
+        let workspace = tool_workspace(
+            permission_mode,
+            Workspace::new(&cwd)?.with_unrestricted_file_access(),
+        );
         let hooks = crate::hooks::start_for_cwd(&cwd, environment.clone())?;
         let hook_engine = hooks.as_ref().map(|pipeline| Arc::clone(pipeline.engine()));
         let command_classifier = approvals
@@ -548,31 +575,31 @@ impl WorkflowRuntime {
             // Agent nodes run in the run's environment.
             .with_environment(environment.clone()),
         );
-        let agent_executor: Arc<
-            dyn WorkflowNodeExecutor<crate::app::workflow_runtime::AgentInvocation>,
-        > = Arc::new(WorkflowAgentExecutor::new(app_agent_executor, observer));
+        let agent_executor: Arc<dyn WorkflowNodeExecutor<rho_workflow::driver::AgentInvocation>> =
+            Arc::new(WorkflowAgentExecutor::new(
+                app_agent_executor,
+                observer,
+                custom_providers.clone(),
+            ));
         let command_executor: Arc<
-            dyn WorkflowNodeExecutor<crate::app::workflow_runtime::CommandInvocation>,
+            dyn WorkflowNodeExecutor<rho_workflow::driver::CommandInvocation>,
         > = Arc::new(WorkflowCommandExecutor::new(
             environment.process(),
             Arc::clone(&hosts) as Arc<dyn CommandHostFactory>,
+            custom_providers.clone(),
         ));
         let security = RuntimeSecurity {
             project_trusted: environment.project_trust().agents.is_trusted(),
             project_plugins_trusted: environment.project_trust().plugins.is_trusted(),
-            permission_mode,
         };
-        let mut runner = WorkflowRunner::new(
-            crate::paths::rho_dir()?,
+        let runner = WorkflowRunner::new(
+            rho_other_agents::paths::rho_dir()?,
             cwd,
             security,
             agent_executor,
             Arc::clone(&command_executor),
         );
-        if let Some(engine) = hook_engine {
-            runner = runner.with_hooks(engine);
-        }
-        runner = runner.with_custom_providers(custom_providers.clone());
+        let runner = attach_workflow_hooks(runner, hook_engine);
         Ok(Self {
             runner: Arc::new(runner),
             command_executor,
@@ -596,10 +623,53 @@ impl WorkflowRuntime {
     }
 }
 
+fn attach_workflow_hooks(
+    runner: WorkflowRunner,
+    engine: Option<Arc<crate::hooks::HookEngine>>,
+) -> WorkflowRunner {
+    let Some(engine) = engine else {
+        return runner;
+    };
+    runner.with_observer(move |run_id, digest, observation| {
+        let id = run_id.to_string();
+        let digest = &digest.0;
+        match observation {
+            WorkflowObservation::Started => engine.observe_workflow_started(&id, digest),
+            WorkflowObservation::NodeStarted { node, attempt } => {
+                engine.observe_workflow_node_started(&id, digest, &node.to_string(), attempt.get())
+            }
+            WorkflowObservation::NodeFinished {
+                node,
+                attempt,
+                outcome,
+                duration,
+                artifacts,
+            } => engine.observe_workflow_node_finished(crate::hooks::WorkflowNodeFinished {
+                workflow_run_id: &id,
+                plan_digest: digest,
+                node_id: &node.to_string(),
+                attempt: attempt.get(),
+                outcome: &outcome,
+                duration,
+                artifacts,
+            }),
+            WorkflowObservation::Completed { duration } => {
+                engine.observe_workflow_completed(&id, digest, duration, &[])
+            }
+            WorkflowObservation::Cancelled { duration } => {
+                engine.observe_workflow_cancelled(&id, digest, duration, &[])
+            }
+            WorkflowObservation::Failed { outcome, duration } => {
+                engine.observe_workflow_failed(&id, digest, &outcome, duration, &[])
+            }
+        }
+    })
+}
+
 fn effective_permission_mode(
     run: &StoredRun,
-    current: crate::permission::PermissionMode,
-) -> anyhow::Result<crate::permission::PermissionMode> {
+    current: rho_other_agents::permission::PermissionMode,
+) -> anyhow::Result<rho_other_agents::permission::PermissionMode> {
     effective_permission_mode_for(
         current,
         run.graph
@@ -613,9 +683,9 @@ fn effective_permission_mode(
 }
 
 pub(super) fn effective_permission_mode_for<'a>(
-    current: crate::permission::PermissionMode,
+    current: rho_other_agents::permission::PermissionMode,
     frozen_ceilings: impl IntoIterator<Item = &'a str>,
-) -> anyhow::Result<crate::permission::PermissionMode> {
+) -> anyhow::Result<rho_other_agents::permission::PermissionMode> {
     let mut effective = current;
     for frozen in frozen_ceilings {
         let frozen = frozen.parse().map_err(|error| {
@@ -629,3 +699,7 @@ pub(super) fn effective_permission_mode_for<'a>(
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hook_attachment_tests.rs"]
+mod hook_attachment_tests;

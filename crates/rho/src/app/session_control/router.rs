@@ -33,15 +33,14 @@ use rho_protocol::{
 use super::{
     Caller, ControlError, Daemon, DaemonError, Grant, Holder, MachineReach, SessionControl,
 };
-use crate::{
-    app::mesh::{
-        addressed::{self, Addressed},
-        children::Heard,
-        reach::MeshReach,
-        supervisor::{LinkUnavailable, PeerLink},
-    },
-    caller_context::Workspaces,
+use crate::app::mesh::{
+    addressed::Addressed,
+    children::Heard,
+    reach::MeshReach,
+    supervisor::{LinkUnavailable, PeerLink},
 };
+use crate::session::handles;
+use rho_other_agents::grant_limits::Workspaces;
 
 /// The longest session control waits for a linked machine to answer a
 /// request, past which the machine is taken for unreachable for this call:
@@ -109,7 +108,7 @@ impl Routed {
 
 /// Session `session` of the machine called `machine`, as results name it.
 pub(super) fn qualified(machine: &str, session: &SessionId) -> SessionId {
-    SessionId::new(addressed::qualified(machine, session.as_str()))
+    SessionId::new(handles::qualified(machine, session.as_str()))
 }
 
 impl Target {
@@ -152,6 +151,19 @@ pub(super) enum Sender {
 }
 
 impl Reached<'_> {
+    pub(super) fn peer(machine: &DaemonIdentity) -> Result<Self, ControlError> {
+        let reach = MeshReach::get().ok_or_else(|| MachineError::NoLinks {
+            named: machine.name.clone(),
+            machine: machine.name.clone(),
+        })?;
+        let link = reach.links.link(&machine.id).map_err(MachineError::from)?;
+        Ok(Reached::Peer {
+            machine: machine.clone(),
+            link,
+            reach,
+        })
+    }
+
     /// Sends `M`, waiting at most [`PEER_TIMEOUT`] for a linked machine.
     pub(super) async fn request<M: Method>(
         &self,
@@ -378,7 +390,7 @@ impl SessionControl {
         caller: &Caller,
         session: &SessionId,
     ) -> Result<Routed, ControlError> {
-        let Some((machine, id)) = addressed::split_qualified(session.as_str()) else {
+        let Some((machine, id)) = handles::split_qualified(session.as_str()) else {
             return Ok(Routed {
                 target: Target::Local,
                 session: session.clone(),
@@ -395,18 +407,7 @@ impl SessionControl {
     pub(super) fn reached(&self, target: &Target) -> Result<Reached<'_>, ControlError> {
         match target {
             Target::Local => Ok(Reached::Local(&self.daemon)),
-            Target::Peer(machine) => {
-                let reach = MeshReach::get().ok_or_else(|| MachineError::NoLinks {
-                    named: machine.name.clone(),
-                    machine: machine.name.clone(),
-                })?;
-                let link = reach.links.link(&machine.id).map_err(MachineError::from)?;
-                Ok(Reached::Peer {
-                    machine: machine.clone(),
-                    link,
-                    reach,
-                })
-            }
+            Target::Peer(machine) => Reached::peer(machine),
         }
     }
 
@@ -588,7 +589,7 @@ pub(super) fn permit_peer(
 /// `path`, a workspace on another machine, which resolves it and says
 /// whether it is one: refused here only when no system would take it.
 pub(super) fn elsewhere(path: &Path) -> Result<&Path, ControlError> {
-    if !crate::paths::may_be_plain_absolute(path) {
+    if !rho_other_agents::paths::may_be_plain_absolute(path) {
         return Err(ControlError::Invalid(format!(
             "workspace {} is not a plain absolute path; name the folder on that machine from its root, with no `..`",
             path.display()

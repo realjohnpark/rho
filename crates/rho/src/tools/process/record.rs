@@ -8,10 +8,9 @@ use std::{
 
 use tokio::sync::{mpsc, Notify};
 
-use super::{
-    handover::SilenceNotice, platform::ProcessTree, types::terminal, Chunk, ProcessRole, State,
-};
+use super::{handover::SilenceNotice, types::terminal, Chunk, ProcessRole, State};
 use crate::app::lost_work::Got;
+use rho_other_agents::cli_runtime::child_termination::ProcessTree;
 
 pub(super) type SharedRecord = Arc<Mutex<Record>>;
 
@@ -22,6 +21,7 @@ pub(super) struct RetainedChunk {
 
 pub(super) struct Record {
     pub(super) id: String,
+    pub(super) helper: bool,
     pub(super) command: String,
     pub(super) state: State,
     pub(super) started: Instant,
@@ -47,6 +47,8 @@ pub(super) struct Record {
     /// The saved conversation has the exit: a daemon that ends now owes the
     /// agent nothing of it.
     pub(super) told: bool,
+    /// Its helper has let go of the result, or is gone.
+    pub(super) released: bool,
     /// Agent stops waiting to answer with the exit, which holds it back from
     /// every other delivery.
     pub(super) exit_claims: usize,
@@ -66,6 +68,7 @@ impl Record {
     pub(super) fn new(id: String, command: String, role: ProcessRole) -> Self {
         Self {
             id,
+            helper: false,
             command,
             state: State::Starting,
             started: Instant::now(),
@@ -85,6 +88,7 @@ impl Record {
             observed: false,
             got: Got::NotYet,
             told: false,
+            released: false,
             exit_claims: 0,
             read_to: 0,
             role,
@@ -92,6 +96,17 @@ impl Record {
             silence: SilenceNotice::Off,
             note: None,
         }
+    }
+
+    /// An unsaved helper exit must outlive its output. Keeping `next`
+    /// lets polls report the gap even after all chunks have expired.
+    pub(super) fn evict(&mut self) -> bool {
+        if self.helper && !self.told {
+            self.chunks = VecDeque::new();
+            self.bytes = 0;
+            return false;
+        }
+        true
     }
 
     /// Finished, with a result not yet delivered to the parent (as a

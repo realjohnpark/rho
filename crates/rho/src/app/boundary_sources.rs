@@ -18,7 +18,6 @@ use crate::{
     app::{
         lost_work::{LostBatch, LostInbox},
         peer_sessions::{PeerBatch, PeerInbox},
-        pull_requests::{NewsBatch, PullRequestInbox},
         self_questions::{AnswerBatch, AnswerInbox},
         subagent_manager::{SubagentManager, SubagentNotification},
         triggers::{RunBatch, TriggerInbox},
@@ -29,6 +28,7 @@ use crate::{
         workflow_tracker::{WorkflowNotification, WorkflowRunTracker},
     },
 };
+use rho_pull_requests::{NewsBatch, PullRequestInbox};
 
 /// A future that resolves once a source's result may have arrived.
 pub(crate) type Arrival = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -81,8 +81,9 @@ impl BoundarySource {
     }
 
     /// Takes every result the source holds for a boundary to offer. Call
-    /// under the delivery lock (`notification_delivery::lock`).
-    pub(crate) fn reserve(&self) -> Reserved {
+    /// under the delivery lock (`notification_delivery::lock`), which nothing
+    /// may wait for the disk with: `runs` are the triggers', taken before.
+    pub(crate) fn reserve(&self, runs: &mut RunBatch) -> Reserved {
         match self {
             Self::Subagents { manager, session } => {
                 Reserved::Subagents(manager.clone(), manager.take_notifications(session))
@@ -98,7 +99,7 @@ impl BoundarySource {
                 Reserved::Surfaces(surfaces.clone(), surfaces.take_actions())
             }
             Self::PullRequests(inbox) => Reserved::PullRequests(inbox.clone(), inbox.take_news()),
-            Self::Triggers(inbox) => Reserved::Triggers(inbox.clone(), inbox.take()),
+            Self::Triggers(inbox) => Reserved::Triggers(inbox.clone(), std::mem::take(runs)),
             Self::Peers(inbox) => Reserved::Peers(inbox.clone(), inbox.take()),
             Self::Answers(inbox) => Reserved::Answers(inbox.clone(), inbox.take()),
         }
@@ -149,28 +150,28 @@ impl Reserved {
     /// The input that offers the results goes to a run that acts on them
     /// as soon as it accepts them, before its host learns so and commits
     /// them ([`Self::commit`]). A started session's notice counts from now
-    /// as heard by the turn (see [`PeerInbox::offered`]); every other result
-    /// waits for the commit.
+    /// as heard by the turn (see [`PeerInbox::offered`]), and triggers' runs
+    /// are in what is saved of the session from now; every other result waits
+    /// for the commit.
     pub(crate) fn offered(&self) {
         match self {
             Self::Peers(inbox, notices) => inbox.offered(notices),
+            Self::Triggers(inbox, runs) => inbox.offered(runs),
             Self::Subagents(..)
             | Self::Workflows(..)
             | Self::Processes(..)
             | Self::LostWork(..)
             | Self::Surfaces(..)
             | Self::PullRequests(..)
-            | Self::Triggers(..)
             | Self::Answers(..) => {}
         }
     }
 
     /// The run applied the input that offered the results: they are
-    /// delivered. Pull request news and triggers' runs are also
-    /// removed from disk now, and only now, so a crash before this delivers
-    /// them again rather than never; subagents' results and
-    /// processes' ends once the conversation is saved with them (see
-    /// `app::lost_work`).
+    /// delivered. Pull request news is also removed from disk now, and only
+    /// now, so a crash before this delivers it again rather than never;
+    /// triggers' runs, subagents' results and processes' ends once the
+    /// conversation is saved with them (see `app::lost_work`).
     pub(crate) fn commit(&mut self) {
         match self {
             Self::Subagents(manager, results) => {

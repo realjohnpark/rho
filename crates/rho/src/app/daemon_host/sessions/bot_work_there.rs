@@ -27,24 +27,22 @@ use super::{
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::session::command::params::WaitResult;
 use crate::{
     app::{
-        bot::{
-            link_for_work, link_to, refused, said_there, Bots, NoAnswer, NoStart, Refused, There,
-            Told, Work, WorkStop,
-        },
         daemon_host::{jobs::SessionJob, wire::session_to_wire},
         daemon_http::device_pair::machine_name,
         mesh::{
             children::{ChildStarter, Heard, RemoteChild},
             reach::MeshReach,
         },
-        pull_requests::unix_ms,
-        session_control::{look, Look, WaitResult},
+        session_control::{look, Look},
+        unix_ms,
     },
-    caller_context::{CallerContext, ModeCap, Scope},
-    permission::PermissionMode,
+    caller_context::{CallerContext, Scope},
 };
+use rho_bot::{refused, said_there, Bots, NoAnswer, NoStart, Refused, There, Told, Work, WorkStop};
+use rho_other_agents::{grant_limits::ModeCap, permission::PermissionMode};
 
 /// The wait between two looks: one small call each, and an end is news to
 /// people who waited for minutes.
@@ -431,3 +429,5 @@ pub(super) fn at_most(mode: PermissionMode) -> CallerContext {
 #[cfg(test)]
 #[path = "bot_work_there_tests.rs"]
 mod tests;
+
+use crate::app::bot_links::{link_for_work, link_to};

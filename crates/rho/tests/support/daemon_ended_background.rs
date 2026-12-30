@@ -1,8 +1,7 @@
 //! A session's ended background work through a real daemon: a client that
 //! connects only once the work ended, and the daemon unloaded the session,
 //! lists how each piece ended, and still does after the daemon restarts;
-//! past the cap the oldest is dropped, and the answer says so. A process the
-//! daemon's restart took from a session wakes its agent in the next daemon.
+//! past the cap the oldest is dropped, and the answer says so.
 
 use pretty_assertions::assert_eq;
 use rho_protocol::{
@@ -16,7 +15,7 @@ use super::sessions::{
 };
 
 /// The fixture that makes the tool calls a prompt spells out as JSON.
-const MODE: &str = "tool-call";
+pub(super) const MODE: &str = "tool-call";
 
 /// The daemon's flags: it unloads a session idle this long.
 const DAEMON_ARGS: &[&str] = &UNLOAD_SOON;
@@ -67,7 +66,7 @@ fn ended(listed: &SessionBackgroundEndedResponse) -> Vec<Ended> {
     ended
 }
 
-async fn list(client: &Client, session: &SessionId) -> SessionBackgroundEndedResponse {
+pub(super) async fn list(client: &Client, session: &SessionId) -> SessionBackgroundEndedResponse {
     client
         .request::<SessionBackgroundEnded>(&SessionBackgroundEndedParams::new(session.clone()))
         .await
@@ -84,7 +83,7 @@ fn process(id: &str, command: &str) -> Value {
 }
 
 /// Restarts the sandbox's daemon, and connects to the new one.
-async fn restart(sandbox: &Sandbox) -> Client {
+pub(super) async fn restart(sandbox: &Sandbox) -> Client {
     let status = sandbox
         .rho(MODE)
         .args(["daemon", "restart"])
@@ -94,7 +93,7 @@ async fn restart(sandbox: &Sandbox) -> Client {
     sandbox.connect().await
 }
 
-fn stop(sandbox: &Sandbox) {
+pub(super) fn stop(sandbox: &Sandbox) {
     let stop = sandbox.rho(MODE).args(["daemon", "stop"]).status().unwrap();
     assert!(stop.success(), "log:\n{}", sandbox.isolated.daemon_log());
 }
@@ -155,7 +154,7 @@ async fn ended_background_work_is_listed_to_a_client_that_came_later() {
         (ended(&listed), listed.dropped, listed.limit),
         (
             vec![
-                done("process", Some("exit 3"), Some(3), false),
+                done("process", Some("background process"), Some(3), false),
                 done("subagent", None, None, true),
                 done("workflow", Some("daemon-run"), None, false),
             ],
@@ -210,126 +209,11 @@ async fn ended_background_work_is_listed_to_a_client_that_came_later() {
             &BackgroundItem::Process {
                 id: "older-1".to_owned()
             },
-            Some("exit 0"),
+            Some("background process"),
         ),
         "log:\n{}",
         sandbox.isolated.daemon_log()
     );
-}
-
-// Covers: a daemon that restarts ends the task and the service of sessions no
-// client opens again. The next daemon gives the session with the task a
-// turn of its own that names it, once: a third daemon gives it none. The
-// session with only a service is not woken. Before this the agent waited
-// for its task for good.
-// Owner: daemon wake for lost background tasks.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_a_restart_ended_wakes_its_session_once() {
-    let sandbox = Sandbox::new();
-    sandbox.set_permission_mode("bypass");
-    let client = sandbox.start_daemon_with(MODE, DAEMON_ARGS).await;
-    let setup = || SessionSetup {
-        idle_wake: IdleWake::Turn,
-        ..SessionSetup::default()
-    };
-    let mut sessions = Vec::new();
-    for kind in ["service", "task"] {
-        let session = sandbox.new_session_with_setup(&client, setup()).await;
-        let start = json!({
-            "id": "start",
-            "name": "process",
-            "arguments": {"action": "start", "command": "exec sleep 600", "kind": kind},
-        });
-        sandbox.prompt_tool_call(&client, &session, &start).await;
-        settled_job(&sandbox, &client, &session).await;
-        sessions.push(session);
-    }
-    let [service, task] = <[_; 2]>::try_from(sessions).unwrap();
-    // The cards a session's file holds of notices its agent got that the
-    // daemon ended its process. Not the notice's text: the two may be saved
-    // in one record or in two.
-    let notices = |session: &SessionId| {
-        let records = sandbox.session_records(session);
-        let notices = records.iter().filter(|record| {
-            // The card is saved as JSON in a string, its quotes escaped.
-            let record = record.to_string().replace('\\', "");
-            record.contains("exec sleep 600") && record.contains(r#""outcome":"interrupted""#)
-        });
-        notices.count()
-    };
-    drop(client);
-
-    let client = restart(&sandbox).await;
-    sandbox
-        .poll_until("the agent to hear of its lost task", async || {
-            (notices(&task) > 0).then_some(())
-        })
-        .await;
-    let woken = settled_job(&sandbox, &client, &task).await.state;
-    // Unloaded, so what it lost was all it waited for.
-    sandbox.wait_unloaded(&task, /*times*/ 1).await;
-    let first = (notices(&task), notices(&service));
-    drop(client);
-
-    // A prompt to the other session shows it hears of its service with its
-    // next turn.
-    let client = restart(&sandbox).await;
-    sandbox.prompt(&client, &service).await.unwrap();
-    settled_job(&sandbox, &client, &service).await;
-    let then = (notices(&task), notices(&service));
-
-    assert_eq!(
-        (woken, first, then),
-        (JobState::Completed, (1, 0), (1, 1)),
-        "log:\n{}",
-        sandbox.isolated.daemon_log()
-    );
-}
-
-// Covers: a session only another session prompts hears of the task a crash
-// took from it with that prompt. Before this it waited for a person's prompt,
-// which a lead's worker may never get.
-// Owner: daemon ended background work.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_sessions_prompt_tells_of_a_task_a_crash_took() {
-    let sandbox = Sandbox::new();
-    let (mut daemon, client) = sandbox.spawn_daemon(sandbox.rho(MODE), &[]).await;
-    let setup = || SessionSetup {
-        idle_wake: IdleWake::Turn,
-        ..SessionSetup::default()
-    };
-    let worker = sandbox.new_session_with_setup(&client, setup()).await;
-    // It outlives the killed daemon, and ends with the sandbox's workspace.
-    std::fs::write(sandbox.workspace.join("alive"), "").unwrap();
-    let command = "while [ -e alive ]; do sleep 0.05; done";
-    sandbox
-        .prompt_tool_call(&client, &worker, &process("start", command))
-        .await;
-    settled_job(&sandbox, &client, &worker).await;
-    drop(client);
-    daemon.kill().unwrap();
-    daemon.wait().unwrap();
-
-    let client = sandbox.start_daemon(MODE).await;
-    let lead = sandbox.new_session_with_setup(&client, setup()).await;
-    let prompt = json!({
-        "id": "prompt",
-        "name": "sessions",
-        "arguments": {"action": "prompt", "session": worker, "prompt": "hello"},
-    });
-    sandbox.prompt_tool_call(&client, &lead, &prompt).await;
-
-    sandbox
-        .poll_until("the worker to hear of its lost task", async || {
-            let records = sandbox.session_records(&worker);
-            let told = records.iter().any(|record| {
-                // The card is saved as JSON in a string, its quotes escaped.
-                let record = record.to_string().replace('\\', "");
-                record.contains(command) && record.contains(r#""outcome":"interrupted""#)
-            });
-            told.then_some(())
-        })
-        .await;
 }
 
 // Covers: a restart that cuts off a turn, inside a script whose poll already
@@ -370,7 +254,8 @@ call_tool("bash", {"command": "touch polled && exec sleep 600"})
             let records = sandbox.session_records(&session);
             let told = records.iter().any(|record| {
                 let record = record.to_string();
-                record.contains("[process notification]") && record.contains("exit 3")
+                // The display card ("Failed (exit 3)") can land in a separate save.
+                record.contains("[process notification]") && record.contains(r#"\nexit_code: 3\n"#)
             });
             told.then_some(())
         })
@@ -399,7 +284,10 @@ async fn a_result_nobody_heard_outlives_an_idle_unload() {
     // it answered before it ended.
     let notices = || {
         let records = sandbox.session_records(&session);
-        let told = |record: &&Value| record.to_string().contains("exited with code 3");
+        let told = |record: &&Value| {
+            let text = record.to_string();
+            text.contains("Failed (exit 3)")
+        };
         records.iter().filter(told).count()
     };
     let mut heard = Vec::new();
@@ -488,4 +376,129 @@ async fn a_subagent_a_restart_ended_wakes_its_parent_once() {
         "log:\n{}",
         sandbox.isolated.daemon_log()
     );
+}
+
+// Covers: a daemon exit used to strand a workflow and its waiting parent.
+// Owner: daemon workflow shutdown and delivery.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_workflow_notifies_its_parent_once_and_resumes_safely() {
+    use super::tools::{running, Sleepers};
+    for end in ["restart", "stop", "kill"] {
+        let sandbox = Sandbox::new();
+        sandbox.set_permission_mode("bypass");
+        let wf = sandbox.workspace.join("wf");
+        std::fs::create_dir_all(wf.join("agents")).unwrap();
+        let work = json!({"id":"work","name":"bash","arguments":{"command":"test -f working || { echo $$ > working; exec sleep 7103; }"}});
+        std::fs::write(
+            wf.join("main.star"),
+            WORKFLOW.replace(
+                "\"inspect the workspace\"",
+                &json!(work.to_string()).to_string(),
+            ),
+        )
+        .unwrap();
+        std::fs::write(wf.join("agents/fixture.md"), WORKFLOW_AGENT).unwrap();
+        let (mut daemon, client) = sandbox.spawn_daemon(sandbox.rho(MODE), DAEMON_ARGS).await;
+        let parent = sandbox
+            .new_session_with_setup(
+                &client,
+                SessionSetup {
+                    idle_wake: IdleWake::Turn,
+                    ..Default::default()
+                },
+            )
+            .await;
+        sandbox
+            .prompt_tool_call(
+                &client,
+                &parent,
+                &through_codemode(
+                    "flow",
+                    "workflow",
+                    json!({"action":"start","file":"wf/main.star"}),
+                ),
+            )
+            .await;
+        settled_job(&sandbox, &client, &parent).await;
+        let pid = sandbox
+            .poll_until("workflow command", async || {
+                std::fs::read_to_string(sandbox.workspace.join("working"))
+                    .ok()?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+            })
+            .await;
+        let guard = Sleepers(vec![pid]);
+        drop(client);
+        let client = match end {
+            "restart" => restart(&sandbox).await,
+            _ => {
+                if end == "kill" {
+                    daemon.kill().unwrap();
+                } else {
+                    stop(&sandbox);
+                }
+                daemon.wait().unwrap();
+                sandbox.start_daemon(MODE).await
+            }
+        };
+        let out = sandbox
+            .rho(MODE)
+            .args(["workflow", "list", "--runs", "--json"])
+            .stdout(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let run = &listed["runs"][0];
+        let crash = end == "kill";
+        let lifecycle = if crash { "needs_recovery" } else { "completed" };
+        assert_eq!(run["lifecycle"].as_str(), Some(lifecycle), "{end}");
+        if !crash {
+            assert!(!running(pid), "step survived {end}");
+        }
+        drop(guard);
+        let id = run["id"].as_str().unwrap();
+        let notices = |outcome: &str| {
+            sandbox
+                .session_records(&parent)
+                .iter()
+                .filter(|record| {
+                    let text = record.to_string().replace('\\', "");
+                    text.contains(id) && text.contains(&format!(r#""outcome":"{outcome}""#))
+                })
+                .count()
+        };
+        let expected = if crash { "interrupted" } else { "cancelled" };
+        if end != "restart" {
+            settled_job(&sandbox, &client, &parent).await;
+            assert_eq!(notices(expected), 0, "{end}");
+            sandbox.prompt(&client, &parent).await.unwrap();
+        }
+        sandbox
+            .poll_until("the workflow interruption", async || {
+                (notices(expected) > 0).then_some(())
+            })
+            .await;
+        settled_job(&sandbox, &client, &parent).await;
+        drop(client);
+        let client = restart(&sandbox).await;
+        let recovery = if crash {
+            r#", "recover_uncertain": True"#
+        } else {
+            ""
+        };
+        let script = format!(
+            r#"result = call_tool("workflow", {{"action": "resume", "run_id": "{id}"{recovery}}})"#
+        );
+        let resume = json!({"id":"resume","name":"codemode","arguments":{"script":script}});
+        sandbox.prompt_tool_call(&client, &parent, &resume).await;
+        sandbox
+            .poll_until("the resumed workflow result", async || {
+                (notices("completed") > 0).then_some(())
+            })
+            .await;
+        assert_eq!(notices(expected), 1, "{end}");
+    }
 }

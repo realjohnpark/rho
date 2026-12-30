@@ -18,7 +18,7 @@ use crate::app::daemon_host::{
     },
     wire::session_to_wire,
 };
-use crate::app::pull_requests::ScriptedForge;
+use rho_pull_requests::ScriptedForge;
 
 /// Bounds each wait on an explicit signal; never the way a test syncs.
 const TEST_BUDGET: Duration = Duration::from_secs(5);
@@ -375,7 +375,10 @@ async fn an_added_directory_joins_the_sessions_scope() {
             Err(invalid),
             Err(invalid),
             Ok(vec![dir.clone()]),
-            vec![format!("added directory {}", crate::paths::display(&dir))],
+            vec![format!(
+                "added directory {}",
+                rho_other_agents::paths::display(&dir)
+            )],
             1,
         )
     );

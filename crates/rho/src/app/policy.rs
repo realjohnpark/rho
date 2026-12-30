@@ -3,9 +3,10 @@ use rho_sdk::{
 };
 use rho_tools::FileLimit as _;
 
-use crate::app::bot::ChannelSession;
-use crate::permission::{ModePolicy, PermissionMode, SessionWriteLog};
+use crate::permission_policy::{ModePolicy, SessionWriteLog};
 use crate::tools::channel_shell;
+use rho_bot::ChannelSession;
+use rho_other_agents::permission::PermissionMode;
 
 #[derive(Clone)]
 pub(crate) enum AppPolicy {
@@ -13,14 +14,14 @@ pub(crate) enum AppPolicy {
     Mode(ModePolicy),
     /// A bot channel's session, in whatever mode: it reads what its channel
     /// may, its own conversation and its bot's Rho chat, writes the bot's
-    /// `MEMORY.md`, uses the web and runs commands in their sandbox if its
+    /// `MEMORY.md` and `log.md`, uses the web and runs commands in their sandbox if its
     /// owner lets it, and asks nobody for more.
     Channel(ChannelSession),
 }
 
 impl AppPolicy {
     /// The policy of `mode` for a session whose commands find executables
-    /// on `search_path` (see [`PermissionMode::workspace_policy`]), or of a
+    /// on `search_path` (see [`ModePolicy::for_mode`]), or of a
     /// bot channel's, if it is one.
     pub(crate) fn for_mode(
         mode: PermissionMode,
@@ -31,7 +32,7 @@ impl AppPolicy {
         if let Some(channel) = channel {
             return Self::Channel(channel.clone());
         }
-        match mode.workspace_policy(writes, search_path) {
+        match ModePolicy::for_mode(mode, writes, search_path) {
             Some(policy) => Self::Mode(policy),
             None => Self::Allow,
         }
@@ -66,7 +67,7 @@ impl WorkspacePolicy for AppPolicy {
                 match allowed {
                     true => PolicyDecision::Allow,
                     false => PolicyDecision::Deny {
-                        reason: "This session can only read what its channel may, write the bot's MEMORY.md, and use the web or run commands where its owner allows that.".to_owned(),
+                        reason: "This session can only read what its channel may, write the bot's MEMORY.md and log.md, and use the web or run commands where its owner allows that.".to_owned(),
                     },
                 }
             }

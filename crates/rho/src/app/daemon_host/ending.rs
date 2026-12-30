@@ -3,8 +3,9 @@
 //! closes.
 
 use rho_protocol::methods::DetachReason;
+use tokio::time::Instant;
 
-use super::DaemonHost;
+use super::{sessions::drain_timeout, DaemonHost};
 use crate::daemon::Ending;
 
 impl DaemonHost {
@@ -34,6 +35,10 @@ impl DaemonHost {
 
     fn begin(&self, ending: Ending) {
         self.shutdown.request(ending, |ending| {
+            // First: the stop waits for the requests under way, and one of
+            // them may wait for a disk that hangs.
+            let (_, timeout) = drain_timeout(ending);
+            self.sessions.limit_waits(Instant::now() + timeout);
             // Before any turn stops, so the registry records each turn the
             // stop interrupts as this ending leaves it.
             self.jobs.stopping_for(ending);
@@ -42,5 +47,46 @@ impl DaemonHost {
                 Ending::Restart => DetachReason::Restarting,
             });
         });
+    }
+
+    /// Stops the turns under way, waits for them to save, and records them
+    /// interrupted; that wait's budget runs from `stop_requested`, or from
+    /// this call for a restart. Waits too for the runtime install the stop
+    /// cut short to kill its npm, a guest pack's to end, and the sign-ins of
+    /// runtimes' agents to end theirs, and kept shells to hang up. Call once the transport stopped
+    /// serving, before releasing the daemon lock.
+    /// Returns whether all of it finished in time: a turn stuck past the
+    /// budget still holds processes only exiting ends.
+    pub(in crate::app) async fn stop_sessions(&self, stop_requested: Instant) -> bool {
+        #[cfg(unix)]
+        let unbound = if self
+            .sessions
+            .stop_helpers
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.sessions.unbound_processes()
+        } else {
+            self.sessions.detach_processes();
+            Vec::new()
+        };
+        let (drained, (), (), (), (), stopped) = tokio::join!(
+            self.sessions.stop(self.shutdown.ending(), stop_requested),
+            self.work.installs.stopped(),
+            self.work.guest_installs.stopped(),
+            self.logins.agents_stopped(),
+            self.machine.shells().kept.stop(),
+            async {
+                #[cfg(unix)]
+                if !unbound.is_empty() {
+                    let (_, limit) = drain_timeout(Ending::Stop);
+                    let stop = self.sessions.stop_unbound_processes(unbound);
+                    return tokio::time::timeout_at(stop_requested + limit, stop)
+                        .await
+                        .unwrap_or(false);
+                }
+                true
+            }
+        );
+        drained && stopped
     }
 }

@@ -8,11 +8,10 @@ use super::{
     },
     AppToolSet,
 };
-use crate::{
-    agent::AgentCapabilities,
-    app::{bot::ChannelSession, pull_requests::PullRequestInbox},
-    config::Config,
-};
+use crate::agent::AgentCapabilities;
+use crate::config::Config;
+use rho_bot::ChannelSession;
+use rho_pull_requests::PullRequestInbox;
 
 impl AppToolSet {
     /// Adds the tools of a session that answers in `channel`, to a set with
@@ -32,9 +31,12 @@ impl AppToolSet {
             self.seen_files.clone(),
         ));
         if let Some(inbox) = pull_requests {
-            let inbox = inbox.clone().in_channel(channel.clone());
-            self.add_bundle(pull_request::watch_bundle(&inbox));
-            self.add_bundle(read_pull_request::bundle(inbox, max_output_bytes));
+            self.add_bundle(pull_request::watch_bundle(inbox, Some(channel)));
+            self.add_bundle(read_pull_request::bundle(
+                inbox.clone(),
+                Some(channel.clone()),
+                max_output_bytes,
+            ));
         }
         self.add_bundle(sessions::own_bundle(
             channel.clone(),

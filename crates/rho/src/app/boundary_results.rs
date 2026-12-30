@@ -15,16 +15,27 @@ use crate::{
         subagent_messaging::{NoticeDelivery, SubagentNotice},
     },
     display_transcript::{DisplayRow, DisplayTranscript, NotificationRow},
-    subagent::RunState,
+    notification_info::notification_item,
     tools::agent::{SubagentManager, SubagentNotification},
 };
+use rho_other_agents::subagent::RunState;
 use rho_protocol::{
     display::{
         NotificationCard, NotificationDelivery, NotificationOutcome, NotificationPreview,
         NotificationSubject, NotificationTone, NotificationVisibility,
     },
-    SessionId,
+    BackgroundStatus, SessionId,
 };
+use rho_pull_requests::News;
+
+fn pull_request_row(news: &News) -> NotificationRow {
+    let (card, subject, events) = news.notification();
+    let items = events
+        .into_iter()
+        .map(|(outcome, tone, text)| notification_item(outcome, tone, subject.clone(), text))
+        .collect();
+    NotificationRow::typed(card, subject, items)
+}
 
 /// Finished background work drained for one boundary.
 pub(crate) struct BoundaryResults<'a> {
@@ -97,10 +108,12 @@ impl BoundaryResults<'_> {
                     }
                 }
                 Reserved::Workflows(_, notifications) => {
-                    let (input, display) =
-                        crate::tools::workflow_tracker::notification_prompts(notifications);
-                    model.push(input);
-                    rows.push(DisplayRow::Notice(display));
+                    model.push(crate::tools::workflow_tracker::notification_prompt(
+                        notifications,
+                    ));
+                    rows.extend(notifications.iter().map(|notification| {
+                        DisplayRow::Notification(Box::new(notification.row()))
+                    }));
                 }
                 Reserved::Processes(_, notifications) => {
                     model.push(crate::tools::process::notification_prompt(notifications));
@@ -130,11 +143,15 @@ impl BoundaryResults<'_> {
                     )));
                 }
                 Reserved::PullRequests(inbox, news) => {
-                    model.push(news.prompt(inbox));
+                    model.push(crate::app::pull_request_news::prompt(
+                        &news.news,
+                        news.dropped,
+                        inbox.may_watch(),
+                    ));
                     rows.extend(
                         news.news
                             .iter()
-                            .map(|news| DisplayRow::Notification(Box::new(news.row()))),
+                            .map(|news| DisplayRow::Notification(Box::new(pull_request_row(news)))),
                     );
                 }
                 Reserved::Triggers(_, runs) => {
@@ -155,12 +172,11 @@ impl BoundaryResults<'_> {
                 }
                 Reserved::Answers(_, answers) => {
                     model.push(answers.prompt());
-                    rows.extend(answers.answers().map(|answer| {
-                        DisplayRow::Notice(format!(
-                            "answer to \"{}\"\n{}",
-                            answer.title, answer.content
-                        ))
-                    }));
+                    rows.extend(
+                        answers
+                            .answers()
+                            .map(|answer| DisplayRow::Notification(Box::new(answer.row()))),
+                    );
                 }
             }
         }
@@ -199,7 +215,55 @@ fn lost_work(lost: &LostBatch, model: &mut Vec<String>) -> Vec<NotificationRow> 
         }
     });
     let processes = processes.into_iter().map(LostProcess::row);
-    processes.chain(subagents).collect()
+    let workflows = lost.workflows().map(|(run, status)| {
+        let (row, text) = workflow_row(run, status);
+        model.push(text);
+        row
+    });
+    processes.chain(subagents).chain(workflows).collect()
+}
+
+fn workflow_row(run: &str, status: BackgroundStatus) -> (NotificationRow, String) {
+    let (outcome, tone, body) = match status {
+        BackgroundStatus::Cancelled => (
+            NotificationOutcome::Cancelled,
+            NotificationTone::Neutral,
+            "The workflow was cancelled. Use workflow resume to continue.",
+        ),
+        BackgroundStatus::Completed => (
+            NotificationOutcome::Completed,
+            NotificationTone::Success,
+            "The workflow completed. Use workflow status for results.",
+        ),
+        BackgroundStatus::Failed => (
+            NotificationOutcome::Failed,
+            NotificationTone::Error,
+            "The workflow failed. Check workflow status before resuming.",
+        ),
+        _ => (
+            NotificationOutcome::Interrupted,
+            NotificationTone::Warning,
+            "The daemon ended during the workflow. Check status and make sure no step \
+             process is still running before using workflow resume with recover_uncertain: true.",
+        ),
+    };
+    let text = format!("[workflow notification]\nrun_id: {run}\n{body}");
+    let card = NotificationCard {
+        title: format!("Workflow {run}"),
+        sender: "workflow".into(),
+        recipient: "parent".into(),
+        delivery: NotificationDelivery::Received,
+        tone,
+        preview: NotificationPreview::Truncated,
+        visibility: NotificationVisibility::Conversation,
+        reference: Some(run.into()),
+        subtitle: None,
+        body: body.into(),
+        output: None,
+        details: Vec::new(),
+    };
+    let subject = NotificationSubject::Workflow { run: run.into() };
+    (NotificationRow::single(card, subject, outcome), text)
 }
 
 fn subagent_result_row(run: CardRun<'_>, notification: &SubagentNotification) -> NotificationRow {

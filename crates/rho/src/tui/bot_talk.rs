@@ -3,6 +3,7 @@
 //! sent with `message_channel`, and its surfaces; its work shows only with the
 //! details.
 
+use rho_gateways::discord::post::inline_parts;
 use std::{collections::HashMap, path::Path};
 
 use rho_protocol::{
@@ -19,10 +20,10 @@ use super::{
     daemon_events::DaemonView, sent_message::OLDER_LEFT_OUT, App, Entry, RuntimeModelView,
 };
 use crate::{
-    app::bot::{saved_talk, SavedTalk},
     session::discord_writer,
-    tools::message_channel::{inline_parts, REACT, TOOL_NAME},
+    tools::message_channel::{REACT, TOOL_NAME},
 };
+use rho_bot::{saved_talk, SavedTalk};
 
 /// Something said in a talk by another than the person here.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +37,7 @@ pub(super) struct Said {
 pub(super) enum Speaker {
     /// The bot sent it, in Markdown.
     Bot,
-    /// The model wrote it in a turn that gave no answer.
+    /// The model wrote it in a turn that owed an answer and gave none.
     Unsent,
     /// The bot put this emoji on the message above it.
     Reaction,
@@ -54,40 +55,40 @@ impl Said {
     }
 }
 
-/// What the screen says of a talk around its messages.
-impl SavedTalk {
-    #[cfg(test)]
-    pub(super) fn chat_with(bot: &str) -> Self {
-        Self {
-            bot: bot.to_owned(),
-            channel: None,
-        }
-    }
-
-    /// What stands above the talk: the bot, and the channel it is in.
-    pub(super) fn title(&self) -> String {
-        match &self.channel {
-            Some(channel) => format!("{} / #{channel}", self.bot),
-            None => self.bot.clone(),
-        }
-    }
-
-    /// What the empty input line says. Only the bot reads what is typed
-    /// there, also in a channel's talk.
-    fn input_hint(&self) -> String {
-        format!("Message {}", self.bot)
-    }
-
-    /// Where the others read what the bot answers, in a channel's talk.
-    fn answers_in(&self) -> Option<String> {
-        let channel = self.channel.as_ref()?;
-        Some(format!("Answers in #{channel}"))
+#[cfg(test)]
+pub(super) fn chat_with(bot: &str) -> SavedTalk {
+    SavedTalk {
+        bot: bot.to_owned(),
+        channel: None,
     }
 }
 
+/// What stands above the talk: the bot, and the channel it is in.
+pub(super) fn title(talk: &SavedTalk) -> String {
+    match &talk.channel {
+        Some(channel) => format!("{} / #{channel}", talk.bot),
+        None => talk.bot.clone(),
+    }
+}
+
+/// What the empty input line says. Only the bot reads what is typed
+/// there, also in a channel's talk.
+fn input_hint(talk: &SavedTalk) -> String {
+    format!("Message {}", talk.bot)
+}
+
+/// Where the others read what the bot answers, in a channel's talk.
+fn answers_in(talk: &SavedTalk) -> Option<String> {
+    let channel = talk.channel.as_ref()?;
+    Some(format!("Answers in #{channel}"))
+}
 struct Pending {
     said: Said,
     linked: bool,
+}
+
+pub(super) fn from_person(origin: Option<&MessageOrigin>) -> bool {
+    origin.is_none()
 }
 
 /// Reads a talk's events for what its person sees of them.
@@ -95,6 +96,10 @@ pub(super) struct BotTalk {
     shown: SavedTalk,
     /// The `message_channel` and `react` calls under way, with what each says.
     calls: HashMap<ToolCallId, Pending>,
+    /// Whether the person here wrote in the turn under way or acted on a
+    /// surface that it heard of, and the bot was not reminded of it since: it
+    /// then sends nothing because nothing is needed.
+    joined: bool,
     /// Whether the turn under way sent a message or a reaction here, or showed
     /// a surface.
     sent: bool,
@@ -115,6 +120,7 @@ impl BotTalk {
         Self {
             shown,
             calls: HashMap::new(),
+            joined: false,
             sent: false,
             posted: false,
             wrote: None,
@@ -128,6 +134,22 @@ impl BotTalk {
     /// The same talk, from its start.
     pub(super) fn again(&self) -> Self {
         Self::with(self.shown.clone())
+    }
+
+    /// Reads whose `event` is: `origin` is who wrote a message the person here
+    /// did not, and `about` what a card is about.
+    pub(super) fn heard(
+        &mut self,
+        event: &SessionEvent,
+        origin: Option<&MessageOrigin>,
+        about: Option<&NotificationSubject>,
+    ) {
+        match (event, about) {
+            (SessionEvent::UserMessage { .. }, _) => self.joined |= from_person(origin),
+            (SessionEvent::Card { .. }, Some(NotificationSubject::Answer)) => self.joined = true,
+            (SessionEvent::Card { .. }, Some(NotificationSubject::Reminder)) => self.joined = false,
+            _ => {}
+        }
     }
 
     /// What `update` shows, if it is of a call that sends a message or a
@@ -192,7 +214,9 @@ impl BotTalk {
 
     /// What says so if `event` ends a turn that answered and sent nothing here:
     /// in the chat with the model's last text, which in a channel only the
-    /// details show. A post in a channel says enough of a turn without text.
+    /// details show, as they do in the chat of a turn the person had no part
+    /// in, of which nothing is said. A post in a channel says enough of a turn
+    /// without text.
     pub(super) fn unsent(&mut self, event: &SessionEvent) -> Option<DaemonView> {
         let mut whole = None;
         let answered = match event {
@@ -220,10 +244,11 @@ impl BotTalk {
             _ => return None,
         };
         let turn = std::mem::replace(self, self.again());
+        let is_chat = turn.shown.channel.is_none();
         let wrote = whole.or(turn.wrote.map(|(_, text)| text));
-        let wrote = wrote.filter(|_| turn.shown.channel.is_none());
-        let wrote = wrote.unwrap_or_default();
-        let silent = answered && !turn.sent && !(turn.posted && wrote.is_empty());
+        let wrote = wrote.filter(|_| is_chat).unwrap_or_default();
+        let owed = turn.joined || !is_chat;
+        let silent = answered && owed && !turn.sent && !(turn.posted && wrote.is_empty());
         silent.then(|| DaemonView::Said(self.said(wrote, Speaker::Unsent)))
     }
 
@@ -254,8 +279,8 @@ pub(super) fn from_discord(origin: Option<&MessageOrigin>) -> Option<Vec<DaemonV
     Some(left_out.into_iter().chain(said).collect())
 }
 
-/// The card of what Rho told the bot's model without one, such as a reminder
-/// to answer: work, where a notice of its own would stand among the messages.
+/// The card of what Rho told the bot's model without one: work, where a notice
+/// of its own would stand among the messages.
 pub(super) fn told(title: String, plain: String) -> NotificationCard {
     NotificationCard {
         title,
@@ -302,7 +327,7 @@ impl RuntimeModelView {
     /// What the empty input line says.
     pub(super) fn input_hint(&self) -> String {
         let talk = self.bot.as_ref();
-        talk.map_or_else(|| "Type a message".to_owned(), SavedTalk::input_hint)
+        talk.map_or_else(|| "Type a message".to_owned(), input_hint)
     }
 
     /// What stands below the input line of a bot's talk: where its answers
@@ -312,7 +337,7 @@ impl RuntimeModelView {
         let does = if self.bot_details { "hide" } else { "show" };
         let key = self.keybindings.toggle_tool_output.hint();
         let details = format!("{key} {does} details");
-        Some(match talk.answers_in() {
+        Some(match answers_in(talk) {
             Some(place) => format!("{place} · {details}"),
             None => details,
         })
@@ -350,11 +375,16 @@ impl App {
     /// Turns the details of a bot's talk on or off. `false` in any other
     /// session.
     pub(super) fn toggle_bot_details(&mut self) -> bool {
-        let runtime = &mut self.info.runtime;
-        if runtime.bot.is_none() {
+        let Some(talk) = &self.info.runtime.bot else {
             return false;
+        };
+        let private = talk.channel.is_none();
+        let selected = self.pending_selection();
+        self.info.runtime.bot_details = !self.info.runtime.bot_details;
+        if private {
+            self.restore_pending_selection(selected);
+            self.pending_input_changed();
         }
-        runtime.bot_details = !runtime.bot_details;
         true
     }
 }

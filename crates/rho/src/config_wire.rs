@@ -169,9 +169,9 @@ pub(crate) fn apply_agent_changes(
     // fail. Checked only when these changes make it so, so a change
     // elsewhere still saves on a file already in that state.
     let auto_without_classifier = |config: &Config| {
-        config.permission_mode == crate::permission::PermissionMode::Auto
+        config.permission_mode == rho_other_agents::permission::PermissionMode::Auto
             && config
-                .internal_agent_model(crate::agent::PERMISSION_CLASSIFIER_AGENT_ID)
+                .internal_agent_model(crate::config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID)
                 .is_none()
     };
     if auto_without_classifier(&after) && !auto_without_classifier(&before) {
@@ -240,7 +240,7 @@ pub(crate) fn set_internal_agent_override(
         selection.map(|selection| ModelSetting::from_selection(selection, current.as_ref()));
     set_internal_agent_model(config, id, model);
     if let Some(entry) = config.internal_agents.get_mut(id) {
-        entry.reasoning = crate::agent::fit_internal_agent_reasoning(entry, reasoning);
+        entry.reasoning = entry.fit_reasoning(reasoning);
     }
 }
 

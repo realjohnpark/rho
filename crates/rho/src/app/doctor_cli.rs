@@ -61,8 +61,8 @@ pub(super) async fn run(json: bool, cli: &Cli) -> anyhow::Result<()> {
     };
 
     let cwd = std::env::current_dir()?;
-    let home = crate::paths::home_dir();
-    let rho_home = crate::paths::rho_dir()?;
+    let home = rho_other_agents::paths::home_dir();
+    let rho_home = rho_other_agents::paths::rho_dir()?;
     // One discovery feeds both the MCP inventory and the plugin row so the
     // report matches what a session would load.
     let discovery = plugins::discover_with_trust(
@@ -93,10 +93,10 @@ pub(super) async fn run(json: bool, cli: &Cli) -> anyhow::Result<()> {
         mcp: DoctorMcp::Summary(mcp_report.summary()),
         plugins_report: &discovery.report,
         permission_classifier: config
-            .internal_agent_model(crate::agent::PERMISSION_CLASSIFIER_AGENT_ID)
+            .internal_agent_model(crate::config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID)
             .and_then(crate::config::InternalAgentModelConfig::rho),
         permission_screen: config
-            .internal_agent_model(crate::permission_classifier::DECISION_SCREEN_ID),
+            .internal_agent_model(crate::config::agent_keys::DECISION_SCREEN_ID),
         rtk_enabled: config.rtk,
         probes: &probes,
     });
@@ -139,7 +139,7 @@ fn apply_doctor_overrides(
 ) -> anyhow::Result<Option<super::cli_config::ProviderWithoutModel>> {
     let without_model =
         super::cli_config::apply_overrides_allowing_empty_cache(config, cli, store)?;
-    super::cli_config::normalize_reasoning(
+    super::agent_binding::settlement::normalize_reasoning(
         config,
         if cli.reasoning.is_some() {
             rho_providers::model::ReasoningRequestSource::Explicit

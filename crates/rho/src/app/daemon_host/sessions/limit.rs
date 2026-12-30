@@ -13,8 +13,12 @@ use super::{
     LoadedSession, Sessions, TurnSlot,
 };
 use crate::{
-    app::{bot::Modes, mesh::addressed::Addressed},
-    caller_context::{Access, CallerContext, ModeCap, Scope, Workspaces},
+    app::mesh::addressed::Addressed,
+    caller_context::{Access, CallerContext, Scope},
+};
+use rho_bot::Modes;
+use rho_other_agents::{
+    grant_limits::{ModeCap, Workspaces},
     permission::PermissionMode,
 };
 
@@ -77,7 +81,7 @@ impl SessionLimit {
                 folder.display()
             ))
         };
-        let canonical = crate::paths::canonicalize(folder).map_err(|_| outside())?;
+        let canonical = rho_other_agents::paths::canonicalize(folder).map_err(|_| outside())?;
         if self.workspaces.allows(&canonical) {
             Ok(())
         } else {

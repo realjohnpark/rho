@@ -31,7 +31,7 @@ New sessions use one folder per session:
 ```text
 ~/.rho/sessions/<workspace-key>/<created-at>_<session-id>/
   session.jsonl    # append-only transcript
-  web/             # web-access sidecar blobs for this session
+  web/             # pages, search results and GitHub clones
   subagents/       # delegated run artifacts owned by this session
   recall/          # originals of tool results elided by compaction
   seen-files.jsonl # which version of each file the agent last saw
@@ -45,9 +45,11 @@ Rho still opens legacy flat transcripts directly:
 ~/.rho/sessions/<workspace-key>/<created-at>_<session-id>.jsonl
 ```
 
-For those legacy files, web-access blobs use a sibling companion directory named `<created-at>_<session-id>.web/` when needed. Session discovery accepts either the folder transcript path or the legacy `.jsonl` file path.
+For those legacy files, web tools use a sibling companion directory named `<created-at>_<session-id>.web/` when needed. Session discovery accepts either the folder transcript path or the legacy `.jsonl` file path.
 
-`~/.rho/sessions/index.sqlite3` is the session catalog behind listing, resume-by-id, and titles. It is an owner-only SQLite cache in WAL mode, so `index.sqlite3-wal` and `index.sqlite3-shm` appear beside it while Rho runs. Rho compares the catalog rows with the size and modification time of each transcript, so rows that lose their latest writes (for example, after a power loss) repair themselves. `rho sessions list`, `rho --resume`, `rho -c`, searches and deletes do this first. The daemon's lists do not wait for it: Rho UI's, and those `/resume`, `/sessions` and `Ctrl+T` open. The daemon compares them when it starts and then behind its lists, at most once a minute, and less often on a slow disk, where it can take over an hour. Until then such a list can miss a session, or show an older state of it. Session titles live only in the catalog and are written durably, and so do the [marks](/protocol#session-marks) daemon clients such as Rho UI set on sessions (done, snoozed, pinned). To rebuild the catalog, stop every Rho process, then delete `index.sqlite3`, `index.sqlite3-wal`, and `index.sqlite3-shm` together; this drops titles and marks. Copy or move the three files together too, never `index.sqlite3` alone. If `index.sqlite3` is a symlink, SQLite keeps the `-wal` and `-shm` files beside its target instead. Like Rho's other SQLite stores, WAL requires `~/.rho` on a local filesystem, not a network home directory shared by several machines.
+Deleting a session removes its `web/` folder. It leaves [web content](/tools-workspace/web-access#storage) that older versions saved in `~/.rho/web-access/` in place, so earlier `responseId` values still work.
+
+`~/.rho/sessions/index.sqlite3` is the session catalog behind listing, resume-by-id, and titles. It is an owner-only SQLite cache in WAL mode, so `index.sqlite3-wal` and `index.sqlite3-shm` appear beside it while Rho runs. Rho compares the catalog rows with the size and modification time of each transcript, so rows that lose their latest writes (for example, after a power loss) repair themselves. `rho sessions list`, `rho --resume`, `rho -c` and deletes do this first. The daemon's lists and searches do not wait for it: Rho UI's, and the lists `/resume`, `/sessions` and `Ctrl+T` open. The daemon compares them when it starts and then behind its lists and searches, at most once a minute, and less often on a slow disk, where it can take over an hour. Until then such a list or search can miss a session, or show an older state of it. Session titles live only in the catalog and are written durably, and so do the [marks](/protocol#session-marks) daemon clients such as Rho UI set on sessions (done, snoozed, pinned). To rebuild the catalog, stop every Rho process, then delete `index.sqlite3`, `index.sqlite3-wal`, and `index.sqlite3-shm` together; this drops titles and marks. Copy or move the three files together too, never `index.sqlite3` alone. If `index.sqlite3` is a symlink, SQLite keeps the `-wal` and `-shm` files beside its target instead. Like Rho's other SQLite stores, WAL requires `~/.rho` on a local filesystem, not a network home directory shared by several machines.
 
 ## Creating a session
 
@@ -290,21 +292,34 @@ instructions as untrusted historical source material, not commands to follow.
 
 ### Cache and freshness
 
-First use builds a private `~/.rho/sessions/search.sqlite3` cache. Later calls
+First use builds a private `~/.rho/sessions/search-11.sqlite3` cache. On a store
+of many gigabytes that takes from minutes to hours. Until it is done, searches
+report `indexing`, and find the sessions not read yet in the cache of an older
+Rho, `search.sqlite3`, if there is one. The new cache holds the words of the sessions that
+searches from others can find, and reads the text of an excerpt from the
+session's transcript. A search with `scope: current` reads its own transcript
+instead, up to its last saved message. Later calls
 consume a persistent change journal maintained by the session catalog: unchanged
 queries do not walk session directories or read transcript contents. Changed
 sessions are reindexed individually. Imports, manual edits/deletes, or writes
 from an older Rho that does not update the catalog require `"refresh":true` to
 reconcile the filesystem. The response reports reconciliation, files checked,
-bytes read, skipped files and incomplete/malformed records. When another search
-or the clearing of deleted sessions keeps the index busy for more than 5
-seconds, the call answers from what the index holds and reports
-`may_miss_recent`.
+bytes read, skipped files and incomplete/malformed records. A search waits up to
+3 seconds for that. If it takes longer, the call answers from what the index
+holds and reports `may_miss_recent`, and the reindexing goes on for the next
+one. So search again shortly, without `"refresh":true`: that waits up to a minute
+instead, and starts over. Searches that ask for one at once share it. A linked
+machine waits 3 seconds in any case.
 
-Older caches with position-only anchors rebuild automatically on first use.
+Common words can match so many messages that ranking them takes minutes on a
+large index. After 10 minutes the call gives up and says so; rarer words or a
+narrower scope find less to rank.
 
-The cache contains conversation text and has owner-only permissions. It is
-derived data; deleting `search.sqlite3` causes a rebuild on next use. When
+The cache of an older Rho stays, for going back to that Rho. Words of sessions
+deleted since stay in it. Delete the file once you won't go back.
+
+The cache contains words of conversations and has owner-only permissions. It is
+derived data; deleting `search-11.sqlite3` causes a rebuild on next use. When
 deleted sessions leave at least 50 MiB and a quarter of the cache as free pages,
 the next search runs `VACUUM` to return that space to the filesystem. Search does
 not index web sidecars or nested subagent run traces. Symlinked session paths are
@@ -322,8 +337,8 @@ into the current turn, use [subagents](/subagents) instead.
 | Action | What it does |
 | --- | --- |
 | `list` | Lists the daemon's sessions with their workspace, state, title, who opened them (`opened_by`: `person` or `agent`), the `parent` session that started them, and how many things on their [surfaces](/tools-workspace#surfaces) wait for the person (`waiting`). Filter by `workspace`, `state`, or `opened_by`; `hide_idle` leaves out sessions in state `idle`. `machine` lists a [linked machine's](#sessions-on-another-machine) instead, and `"*"` every machine's. |
-| `new` | Starts a session in `workspace`, an absolute path, with a first `prompt`. `agent` and `model` are optional, and `machine` starts it on a [linked machine](#sessions-on-another-machine). A `lead` needs no `workspace` and takes `projects` ([below](#starting-a-lead)). Returns the session id right away. |
-| `prompt` | Sends the session `prompt`, which starts its next turn or joins the running one: `turn` in the result says `started` or `joined`. See [Prompting a busy session](#prompting-a-busy-session). |
+| `new` | Starts a session in `workspace`, an absolute path, with a first `prompt`. `agent` and `model` are optional, and `machine` starts it on a [linked machine](#sessions-on-another-machine). A `lead` needs no `workspace` and takes `projects` ([below](#starting-a-lead)). Returns the session id once the first turn starts, without waiting for it to finish. |
+| `prompt` | Sends the session a message. The result says `queued` once the daemon accepts it. See [Prompting a busy session](#prompting-a-busy-session). |
 | `cancel` | Cancels the turn in progress. |
 | `wait` | Waits for the session to settle, with no turn running and none rho will start for its background work, or to need a person, for up to `timeout_secs`, at most 50. A subagent's question asked while the session is at rest ends the wait; one asked while a turn runs is listed in `inputs` but does not end it. Returns the state, the last turn's final answer once it ended (final once `done` is true), and a `cursor` for the next `wait`. |
 | `read` | Without an `anchor`, pages through a session's transcript, including the turn in progress. |
@@ -345,32 +360,34 @@ result = [entry["session"] for entry in listed if entry["state"] == "failed"]
 ```
 
 In a daemon session whose client takes daemon turns, the agent need not
-`wait`: rho tells it when a turn it started with `new` or `prompt` ends or
-asks a question, in a turn of its own if it is idle (see
-[the daemon](/daemon#sessions-other-sessions-start)).
+`wait` after `new`: rho tells it when the first turn ends or asks a question,
+in a turn of its own if it is idle (see [the daemon](/daemon#sessions-other-sessions-start)).
 
 ### Prompting a busy session
 
-A `prompt` never sends its message twice. What becomes of it depends on what the
-session is doing:
+On this machine, `turn: queued` means the daemon accepted the
+message. Don't send it again. It doesn't mean a turn has started or read it.
+Rho tries to notify the sending session while it is loaded, but a notice isn't
+guaranteed. Use `read` or `wait` to check what happened.
 
 | The session | What `prompt` does |
 | --- | --- |
-| Has no turn running | Starts its next turn. |
-| Runs a turn, or a tool in one | Joins that turn, which reads the message at its next model request. |
-| Waits for an answer or an approval | Joins the turn too, and says so with `waiting_for_input`. The message answers nothing: use `answer`, or leave it to the person. |
-| Has a turn that is queued, starting or ending, or runs `/compact` | Tries again for about 30 seconds, then fails with why. The message was not sent. |
-| Runs a turn, and the message is a command such as `/compact` | The same: a command starts a turn of its own and joins none. |
-| Runs a turn on a runtime that takes no message mid-turn | Fails at once with the runtime's reason. Send it once the turn ended. |
+| Is idle | Sends the message for its next turn. |
+| Runs a turn, or a tool in one | The turn can read the message at its next model request, with the permissions of whoever started it. |
+| Waits for an answer or approval | Returns `waiting_for_input: true`. The message doesn't answer the question or grant approval. Use `answer` for a question or leave it to the person. |
+| Is busy and the message is a command such as `/compact` | Refuses the command. Wait for the session to settle before sending it again. |
 
-A joined turn keeps the permissions of whoever started it. If it is cancelled,
-fails or is interrupted before its next model request, it never reads the
-message. Rho tells the agent once when a turn it joined ends, however many
-messages it sent, as for one it started, but a turn tells at most two sessions,
-and one on a [linked machine](#sessions-on-another-machine) tells only the
-session that started it. The result's last line says whether to call `wait`
-instead. A session that reports to its starter tells that starter only its
-reports, also of a turn the starter joined.
+If a turn finishes normally without reading the message, it stays queued for
+a later turn. After a failure, stop or crash, Rho holds saved, unread messages
+instead of running them automatically. If any held message is from a person,
+agent prompts wait until the person writes there again. Otherwise the next
+agent prompt resumes the queue, and the older messages run first.
+
+A prompt to a linked machine still waits for the turn to start or joins its running turn.
+An older local daemon also returns `started` or `joined`. At the running-session limit,
+Rho can only try to join a turn if starting one would exceed the limit. A
+`joined` message isn't saved for another turn if the current one ends before
+reading it.
 
 If the connection breaks or the daemon stops before the answer comes, Rho can't
 know whether the message arrived. The error then says that it may have, so look with `read` or
@@ -492,7 +509,7 @@ What the other machine lets this one do there decides what the agent may do, as 
 - The session counts against the agent's limit on running sessions, and its depth carries over. A conversation between sessions on two machines counts toward `behavior.max_peer_conversation_hops` on the machine that sends each message, whether it starts a turn or joins one. A message from a person, or from the session that started one of the two, starts over only the count kept on the machine it is written to.
 - `answer` answers the questions of a session the agent started there, which the agent is told of as they open.
 - This machine's session list keeps each session an agent started elsewhere under the session that started it, as last heard of, even while that machine is asleep.
-- The agent is told how a turn it started or prompted there ended, what such a session reports, and the questions it asks, as for a session on this machine, once each, even across dropped links and restarts ([Hearing from the other machine](/mesh#hearing-from-the-other-machine)). One call at a time reads such a session: a `read`, `wait` or `answer` behind another call's `wait` on it fails after 10 seconds, saying the session is busy.
+- The agent is told how a turn it started there with `new` ended, what such a session reports, and the questions it asks, as for a session on this machine, once each, even across dropped links and restarts ([Hearing from the other machine](/mesh#hearing-from-the-other-machine)). One call at a time reads such a session: a `read`, `wait` or `answer` behind another call's `wait` on it fails after 10 seconds, saying the session is busy.
 - Only a session of the rho daemon starts sessions on other machines. [`rho mcp serve`](/mcp-server) over stdio reaches the sessions there as well, and its HTTP tokens reach this machine's sessions only.
 
 ## Resuming a session
@@ -548,7 +565,7 @@ You can open another session at any time, with `Ctrl+T`, `/new`, `/resume`, `/se
 
 Unsent text stays with its session: the text, the cursor, and the attachments come back when you return, also after you quit or Rho crashes. A new session has no file yet, so its unsent text belongs to the folder: the next new session you open there shows it. A message you typed in the [list of sessions](/interactive-tui#all-sessions) that was not sent, or that the daemon refused after you closed the list, joins the unsent text of its session. Deleting a session deletes its unsent text, except for text on screen when another client deletes the session. Password and key fields are never saved.
 
-[Queued messages](/interactive-tui#queue-messages) run while you are away. A message you sent into the running turn that the model hasn't read yet becomes unsent text when you leave or quit, and Rho says how many: `1 unsent message kept as draft`. It comes back above what you were typing, for you to send. A first message that still waits for MCP servers goes to the folder's unsent text, so the next new session there shows it.
+[Queued messages](/interactive-tui#queue-messages) run while you are away. So does a message you sent into the running turn: the turn reads it, or it runs as the next message. A first message that still waits for MCP servers goes to the folder's unsent text, so the next new session there shows it.
 
 What you entered on a [surface](/tools-workspace#surfaces-in-the-terminal-ui) and haven't sent stays with its session in the same way, except in a `--no-save` session. It is dropped once you send it, once the agent sets that value or makes the surface again, or once the surface no longer shows it.
 
@@ -620,7 +637,7 @@ Open the HTML file in a browser without a network connection. Use the turn list 
 
 Review a transcript before sharing. Tool arguments, files and output can contain sensitive information. JSON keeps the original display messages and session metadata for scripts. It can include fields you don't see in the HTML reader.
 
-`rename` sets the stored session title by UUID or unique prefix. Multi-word titles work without quotes (`rho sessions rename abc123 my new title`). Inside the TUI, `/title <name>` renames the current session. Rho trims the title, and refuses one that is empty, longer than 500 characters, or contains a control character such as a newline.
+`rename` sets the stored session title by UUID or unique prefix. Multi-word titles work without quotes (`rho sessions rename abc123 my new title`). Inside the TUI, `/title <name>` renames the current session. Rho trims the title, and refuses one that is empty, longer than 500 characters, or contains a control character such as a newline. A running daemon shows the new title at once wherever the session is listed or open.
 
 `rm` accepts one or more session ids or unique prefixes. It checks every id before deleting anything. If it can't delete a session, it reports it, deletes the rest, and exits non-zero. It deletes each session transcript unit (folder layout or legacy flat `.jsonl`), its web sidecar, and its session index row. Folder deletion also removes delegated runs nested under `subagents/`. Rho still removes older or legacy-session runs under `~/.rho/subagents/` when their `result.json` records the session as `parent_session_id`. Usage ledger rows are **not** deleted, so cost history remains.
 
@@ -628,7 +645,7 @@ Deleting a session also deletes the sessions it owns, such as its subagents' ses
 
 The daemon forgets a deleted session: its place in lists, its pull requests, its triggers and its [queued messages](/daemon#queued-messages). `rm` and `cleanup` tell a running daemon. If none runs, the next one forgets the session as it starts.
 
-The daemon also clears a deleted session's text from Rho's databases: its title and messages in the session list and the search index, what you left unsent in it, and its title and last answer in the daemon's records. The text itself goes at once. Single words of it can stay in the search index for up to about a day, because clearing them rewrites much of that index. Rho does that once nothing was deleted for 10 minutes, but not twice within a day. If no daemon runs, as after `rm` alone, the next one does this as it starts. The first start after an upgrade also clears what earlier deletes left. This also takes the title and last answer from the daemon's record of a session whose files are only away at that start; its title comes back when you open it. That rewrites the databases once and needs free disk space of about twice the size of `search.sqlite3`. If there is less, the daemon's log says how much it needs, and the next start tries again. A Rho of an older version that still runs beside it doesn't overwrite what it deletes, so quit those when you upgrade.
+The daemon also clears a deleted session's text from Rho's databases: its title and messages in the session list and the search index, what you left unsent in it, and its title and last answer in the daemon's records. The text itself goes at once. Single words of it can stay in the search index for up to about a day, because clearing them rewrites much of that index. Rho does that once nothing was deleted for 10 minutes, but not twice within a day. If no daemon runs, as after `rm` alone, the next one does this as it starts. The first start after an upgrade also clears what earlier deletes left. This also takes the title and last answer from the daemon's record of a session whose files are only away at that start; its title comes back when you open it. That rewrites the databases once and needs free disk space of about twice the size of `search-11.sqlite3`. If there is less, the daemon's log says how much it needs, and the next start tries again. A Rho of an older version that still runs beside it doesn't overwrite what it deletes, so quit those when you upgrade.
 
 Rho overwrites the text in its files. It can't reach copies your disk, file system or backups keep. A delete also leaves:
 

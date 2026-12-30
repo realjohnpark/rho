@@ -39,11 +39,11 @@ use rho_providers::model::models_dev;
 use crate::{
     added_dirs::AddedDirs,
     app::{agent_binding::BoundAgent, session_assembly::BuiltSession},
+    config::mcp::McpConfig,
     config::{Config, ConversationModel},
     display_transcript::NotificationRow,
-    permission::PermissionMode,
-    tools::mcp::config::McpConfig,
 };
+use rho_other_agents::permission::PermissionMode;
 
 mod added_dirs;
 mod advisor;
@@ -123,7 +123,7 @@ pub(crate) use left_out::LeftOut;
 pub(crate) use mode::{config_in_mode, ModeMove, SameMode, SessionPermission};
 pub(crate) use open::{subagent_session, NodeSession, SavedHistory, SessionOpening};
 pub(crate) use origin_stamp::stamp_origin;
-pub(crate) use persist::SessionStorage;
+pub(crate) use persist::{KeptSteer, SessionStorage};
 pub(crate) use prompt::{PromptScope, REASONING_DEADLINE_REACHED};
 pub(crate) use prompt_gate::CancelCause;
 pub(crate) use prompt_turn::{PlanReport, TurnView, IMPLEMENT_PLAN};
@@ -547,7 +547,7 @@ impl SessionRuntime {
     }
 
     /// The session as one of the machine's bot, if it is one.
-    pub(crate) fn bot(&self) -> Option<&crate::app::bot::BotSession> {
+    pub(crate) fn bot(&self) -> Option<&rho_bot::BotSession> {
         self.build.host.bot.as_ref()
     }
 

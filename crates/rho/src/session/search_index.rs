@@ -6,11 +6,11 @@
 //! refresh never a half-read file.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cmp::Reverse,
+    collections::BTreeSet,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -20,18 +20,18 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    paths::{BotPlace, BotRoot},
-    sqlite_support::{is_lock_contention, OwnerOnlySqlite, ParentDirectoryPrivacy, BUSY_TIMEOUT},
-};
+use crate::sqlite_support::{is_lock_contention, OwnerOnlySqlite, ParentDirectoryPrivacy};
+use rho_bot::paths::{BotPlace, BotRoot};
 
 use super::{
     folder_check::{self, Presence},
     index::RootSpelling,
     layout::{self, SessionUnit},
     loaded_history::active_display_from_tree,
-    search_evidence::{self, Evidence},
-    tree::{ProjectedMessage, SessionTree},
+    search_evidence::{self, Evidence, MESSAGE_BITS},
+    search_refresh::{take_turn, turn_patience, turns_of},
+    tree::ProjectedMessage,
+    tree_reader::with_tree_at,
     workspace_scope::Workspace,
     SessionOrigin,
 };
@@ -41,6 +41,9 @@ use super::{
 /// keeps with each row's evidence. Callers pass it in, so the session store
 /// does not reach into the app's replay.
 pub(crate) type Locate = fn(&[ProjectedMessage]) -> Vec<Option<SearchLocation>>;
+
+#[path = "search_older.rs"]
+pub(super) mod older;
 
 #[cfg(test)]
 #[path = "search_index_tests.rs"]
@@ -63,8 +66,10 @@ pub(crate) struct Refresh {
     pub indexing: bool,
 }
 
+/// Named by its layout, so that a rho with another keeps its own, and one
+/// that opens this never waits for the old one to be dropped.
 pub(super) fn database_path(root: &Path) -> PathBuf {
-    root.join("search.sqlite3")
+    root.join("search-11.sqlite3")
 }
 
 /// Session root `root`'s search index, or `None` before the first search.
@@ -100,8 +105,7 @@ pub(super) const MERGE_PAGES: i64 = 500;
 /// Merges the full-text index into one segment, which holds no word of a
 /// deleted row, a step of `pages` at a time. Calls `between_steps` after
 /// each, which others can write in, and ends when it fails; the next call
-/// then goes on. An index of no more pages than a step is written anew
-/// instead, which leaves no such word either.
+/// then goes on.
 pub(super) fn merge_words(
     connection: &Connection,
     pages: i64,
@@ -114,30 +118,6 @@ pub(super) fn merge_words(
     configure(&start, "usermerge", 2)?;
     // Or others would go on with the merge as they write, many steps at once.
     configure(&start, "automerge", 0)?;
-    // FTS5 marks a deleted word by writing it again. It drops the marks only
-    // in a merge into the topmost level of segments. A merge of all goes to a
-    // new topmost level if segments are on two levels; from one it goes to
-    // the next, which may be below that. So move some up, and write new ones
-    // below them.
-    write_nothing(&start)?;
-    merge_step(&start, /*pages*/ 1)?;
-    // A small index can't be brought there, as FTS5 moves small segments back
-    // to one level. Only now: that step may have made it small. FTS5 keeps
-    // each page of the index as a row of this table of its own.
-    let is_small = start.query_row(
-        "select not exists(select 1 from evidence_fts_data limit 1 offset ?1)",
-        [pages],
-        |row| row.get(0),
-    )?;
-    if is_small {
-        start.execute(
-            "insert into evidence_fts(evidence_fts) values('rebuild')",
-            [],
-        )?;
-        configure(&start, "automerge", AUTOMERGE)?;
-        return Ok(start.commit()?);
-    }
-    write_nothing(&start)?;
     // Negative takes every segment into the merge.
     merge_step(&start, -pages)?;
     start.commit()?;
@@ -160,18 +140,10 @@ const AUTOMERGE: i64 = 4;
 /// it the command of that name.
 fn configure(connection: &Connection, option: &str, value: i64) -> rusqlite::Result<()> {
     connection.execute(
-        "insert into evidence_fts(evidence_fts,rank) values(?1,?2)",
+        "insert into evidence(evidence,rank) values(?1,?2)",
         params![option, value],
     )?;
     Ok(())
-}
-
-/// Writes new segments to the full-text index that add nothing to it.
-fn write_nothing(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
-    transaction.execute_batch(
-        "insert into evidence_fts(rowid,text) values(0,'x');
-         insert into evidence_fts(evidence_fts,rowid,text) values('delete',0,'x');",
-    )
 }
 
 /// Has the full-text index merge up to `pages`; whether it found any to.
@@ -182,23 +154,28 @@ fn merge_step(connection: &Connection, pages: i64) -> rusqlite::Result<bool> {
     Ok(connection.total_changes() - before >= 2)
 }
 
-/// Opens session root `root`'s search index, creating, upgrading or
-/// rebuilding it when it has no tables of this build's schema.
+/// Opens session root `root`'s search index, creating it when there is none.
 pub(crate) fn open(root: &Path) -> anyhow::Result<Connection> {
     let path = database_path(root);
-    for database in [&path, &super::index::database_path(root)] {
+    for database in [
+        &path,
+        &older::path(root),
+        &super::index::database_path(root),
+    ] {
         anyhow::ensure!(
             !fs::symlink_metadata(database).is_ok_and(|meta| meta.file_type().is_symlink()),
             "refusing a symlinked sessions index"
         );
     }
-    let database = OwnerOnlySqlite::open(path, ParentDirectoryPrivacy::EnforcePrivate, migrate)?;
-    // `migrate` enabled the connection-local foreign_keys pragma on this
-    // same connection.
-    Ok(database.into_connection())
+    let database = OwnerOnlySqlite::open(path, ParentDirectoryPrivacy::EnforcePrivate, create)?;
+    let connection = database.into_connection();
+    connection.pragma_update(None, "journal_size_limit", LOG_LIMIT)?;
+    Ok(connection)
 }
 
-const SCHEMA_VERSION: u32 = 9;
+/// The most bytes the write-ahead log keeps once it is in the index. SQLite
+/// writes over a longer one in place, first reading what memory no longer holds.
+const LOG_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 enum OpenError {
@@ -206,95 +183,41 @@ enum OpenError {
     Io(#[from] std::io::Error),
     #[error("sessions search SQLite operation failed: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("unsupported sessions search schema {0}; this build supports schema {SCHEMA_VERSION}")]
-    UnsupportedSchema(u32),
 }
 
-fn migrate(connection: &mut Connection) -> Result<(), OpenError> {
-    connection.pragma_update(None, "foreign_keys", true)?;
-    // Versions only rise, so a current one needs no lock: an opener must not
-    // wait on a refresh's write.
-    let version: u32 = connection.query_row("pragma user_version", [], |row| row.get(0))?;
-    if version == SCHEMA_VERSION {
+fn create(connection: &mut Connection) -> Result<(), OpenError> {
+    let is_made = |connection: &Connection| {
+        connection.query_row("select exists(select 1 from sqlite_schema)", [], |row| {
+            row.get::<_, bool>(0)
+        })
+    };
+    // One that is needs no lock: an opener must not wait on a refresh's write.
+    if is_made(connection)? {
         return Ok(());
     }
-    // Serialize the version decision with invalidation. Another opener may have
-    // already migrated and rebuilt the cache while this connection was waiting.
-    let transaction =
-        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let version: u32 = transaction.query_row("pragma user_version", [], |row| row.get(0))?;
-    if version > SCHEMA_VERSION {
-        return Err(OpenError::UnsupportedSchema(version));
-    }
-    if version == SCHEMA_VERSION {
+    let transaction = begin(connection)?;
+    if is_made(&transaction)? {
         return Ok(());
     }
-    if matches!(version, 7 | 8) && SCHEMA_VERSION == 9 {
-        // Version 7 knew no bots; version 8 knew only the legacy folder.
-        // Hide possible bot rows until refresh reclassifies them. Version 8
-        // readers must not interpret a named channel as the legacy bot's.
-        if version == 7 {
-            transaction.execute_batch(
-                r"alter table files add column bot text;
-                  update files set person_facing=0, stamp='' where cwd||'/' glob '*[/\]bot[/\]*';",
-            )?;
-        }
-        transaction.execute_batch(
-            r"update files set person_facing=0, stamp='' where cwd||'/' glob '*[/\]bots[/\]*';
-              insert or replace into pending(path,attempts)
-                  select path,0 from files where stamp='';",
-        )?;
-        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        transaction.commit()?;
-        return Ok(());
-    }
-    if version > 0 {
-        // The index is derived, so an older layout is dropped and rebuilt
-        // with current extraction rather than migrated. Version 1 anchors
-        // identified positions without binding their contents; version 2
-        // indexed the sessions tool's own calls and results; version 3 did
-        // not mark the sessions person-facing scopes leave out; version 4
-        // held evidence from format 1-3 sessions, which no longer open;
-        // version 5 held every branch's evidence, without where replay
-        // shows it or when it was saved; version 6 kept no count of a
-        // pending transcript's failed reads.
-        transaction.execute_batch(
-            "drop trigger if exists evidence_insert;
-             drop trigger if exists evidence_delete;
-             drop table if exists evidence_fts;
-             drop table if exists evidence;
-             drop table if exists pending;
-             drop table if exists cursor;
-             drop table if exists files;",
-        )?;
-    }
-    transaction.execute_batch(
+    transaction.execute_batch(&format!(
         "create table files (
-             key text primary key, path text not null, id text not null,
+             number integer primary key,
+             key text not null unique, path text not null unique, id text not null,
              cwd text not null, worktree text not null, repo text not null,
              size integer not null, stamp text not null, omitted integer not null,
              person_facing integer not null, bot text);
-         create index files_repo on files(repo);
-         create unique index files_path on files(path);
-         create index files_worktree on files(worktree);
+         create index files_omitted on files(omitted) where omitted>0;
          create table cursor (identity text not null, seq integer not null);
          create table pending (path text primary key, attempts integer not null);
-         create table evidence (
-             rowid integer primary key, session text not null references files(key) on delete cascade,
-             anchor text not null, role text not null, text text not null,
-             omitted integer not null, at_kind text, at_id text, saved_at integer,
-             unique(session, anchor));
-         create index evidence_session_order on evidence(session,rowid);
-         create virtual table evidence_fts using fts5(
-             text, content='evidence', content_rowid='rowid', tokenize='porter unicode61');
-         create trigger evidence_insert after insert on evidence begin
-             insert into evidence_fts(rowid,text) values(new.rowid,new.text);
-         end;
-         create trigger evidence_delete after delete on evidence begin
-             insert into evidence_fts(evidence_fts,rowid,text) values('delete',old.rowid,old.text);
-         end;",
-    )?;
-    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+         create virtual table evidence using fts5(
+             text, anchor unindexed, at_kind unindexed, at_id unindexed,
+             saved_at unindexed, line unindexed, tokenize='porter unicode61',
+             content='', contentless_delete=1, contentless_unindexed=1);
+         create trigger files_delete after delete on files begin
+             delete from evidence where rowid between old.number<<{MESSAGE_BITS}
+                 and (old.number+1<<{MESSAGE_BITS})-1;
+         end;"
+    ))?;
     transaction.commit()?;
     Ok(())
 }
@@ -395,6 +318,7 @@ const OMITTED_SQL: &str = "select coalesce(sum(omitted),0) from files where omit
 /// has, so an interrupted refresh resumes where it stopped: files it
 /// indexed keep their stamps and are not read again. After the last
 /// commit, a best-effort `VACUUM` reclaims space left by deletes.
+/// `cancellation` ends only its wait for the refresh under way.
 ///
 /// Paths are indexed as the catalog's rows spell them, whichever name of the
 /// root this process was given. Any indexed under another is a reason to
@@ -409,8 +333,18 @@ pub(crate) fn refresh(
     let spelling = RootSpelling::of(root);
     // Before the cursor is read, so one that waited finds what the refresh
     // before it did.
+    let asked = Instant::now();
     let turns = turns_of(spelling.stored_root());
-    let _turn = take_turn(&turns, BUSY_TIMEOUT, cancellation)?;
+    let patience = turn_patience(connection, reconcile)?;
+    let mut last_began = take_turn(&turns, patience, cancellation)?;
+    let began = Instant::now();
+    if last_began.covers(asked, reconcile) {
+        return Ok(Refresh {
+            reconciled: reconcile,
+            omitted_records: connection.query_row(OMITTED_SQL, [], |row| row.get(0))?,
+            ..Refresh::default()
+        });
+    }
     let cursor = connection
         .query_row("select identity,seq from cursor", [], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -446,7 +380,14 @@ pub(crate) fn refresh(
     }
     // Those outside go last: an interrupted refresh leaves them, so the next
     // one reconciles again.
-    let (outside, inside): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_outside);
+    let (outside, mut inside): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_outside);
+    if cursor.is_none() {
+        // The newest first, which searches look for most while it is built.
+        let saved = |path: &PathBuf| fs::metadata(path).and_then(|file| file.modified()).ok();
+        inside.sort_by_cached_key(|path| Reverse(saved(path)));
+        // 64 MiB, in which more changes to a page meet before it is written.
+        connection.pragma_update(None, "cache_size", -64 * 1024)?;
+    }
     let mut report = Refresh {
         reconciled: reconcile,
         ..Refresh::default()
@@ -454,8 +395,14 @@ pub(crate) fn refresh(
     for path in inside.into_iter().chain(outside) {
         #[cfg(test)]
         tests::before_file();
-        anyhow::ensure!(!cancellation.is_cancelled(), "sessions indexing cancelled");
-        refresh_file(connection, root, &path, locate, cancellation, &mut report)?;
+        if cursor.is_none() {
+            check_room(root)?;
+        }
+        let started = Instant::now();
+        refresh_file(connection, root, &path, locate, &mut report)?;
+        if cursor.is_none() {
+            rest(started.elapsed());
+        }
     }
     let transaction = begin(connection)?;
     // Another process's refresh may run beside this one, so one that read the
@@ -474,19 +421,45 @@ pub(crate) fn refresh(
             params![changes.identity, changes.through],
         )?;
     }
-    // Added to an index an earlier Rho built too, without a new schema
-    // version, which would rebuild it.
-    transaction.execute_batch(
-        "create index if not exists files_id on files(id,key);
-         create index if not exists files_omitted on files(omitted) where omitted>0;",
-    )?;
     transaction.commit()?;
+    last_began.ended(began, reconcile);
     report.omitted_records = connection.query_row(OMITTED_SQL, [], |row| row.get(0))?;
     if let Err(error) = vacuum_if_bloated(connection, VACUUM_MIN_FREE_BYTES) {
         // Compaction is an optimization; the committed index is still valid.
         tracing::warn!(%error, "could not vacuum the sessions search index");
     }
     Ok(report)
+}
+
+/// How much of the disk of `root` is free, and how large it is.
+#[cfg(not(test))]
+fn disk(root: &Path) -> std::io::Result<(u64, u64)> {
+    let disk = fs2::statvfs(root)?;
+    Ok((disk.available_space(), disk.total_space()))
+}
+#[cfg(test)]
+use tests::disk;
+
+/// Ends a first build that would leave less than 150 GiB of the disk free, or
+/// a twentieth of a smaller one. The next search goes on with it once there is
+/// room.
+fn check_room(root: &Path) -> anyhow::Result<()> {
+    let (free, size) = disk(root)?;
+    let least = (size / 20).min(150 << 30);
+    anyhow::ensure!(
+        free >= least,
+        "the search index is not built with less than {} GiB free",
+        least >> 30
+    );
+    Ok(())
+}
+
+/// Leaves the disk to others after a step of the first build that `took` so
+/// long. That writes for minutes to hours, and the slower the disk gets with
+/// it, the longer it rests.
+fn rest(took: Duration) {
+    const RESTS: u32 = 3;
+    std::thread::sleep(took * RESTS);
 }
 
 /// How many refreshes in a row may fail to read a transcript before the
@@ -497,17 +470,9 @@ pub(crate) fn refresh(
 /// may miss matches. Such a transcript is still tried on every refresh.
 pub(crate) const MAX_COUNTED_ATTEMPTS: u32 = 3;
 
-/// Whether a refresh has read every transcript once: false before the first
-/// finishes, as after a schema change. Until then searches leave reading
-/// to the background build.
-pub(crate) fn bootstrapped(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row("select exists(select 1 from cursor)", [], |row| row.get(0))
-}
-
-/// Whether the index holds every transcript it can: [`bootstrapped`], with
-/// no transcript waiting to be read again (`pending`) that has failed fewer
-/// than [`MAX_COUNTED_ATTEMPTS`] times. Until then a search may miss
-/// sessions.
+/// Whether the index holds every transcript it can: a refresh has read them
+/// all once, with none waiting to be read again (`pending`) that has failed
+/// fewer than [`MAX_COUNTED_ATTEMPTS`] times.
 pub(crate) fn complete(connection: &Connection) -> rusqlite::Result<bool> {
     connection.query_row(
         "select exists(select 1 from cursor)
@@ -517,45 +482,9 @@ pub(crate) fn complete(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-/// The lock this process's refresh of the index of `root`, a
-/// [`RootSpelling::stored_root`], holds to its end. Searches at once refresh
-/// the same files: in turn, the first reads them and the rest find them
-/// indexed. Were it let go between files, each newcomer could take it from
-/// the refresh under way, which might then never move the cursor.
-fn turns_of(root: &Path) -> Arc<Mutex<()>> {
-    static TURNS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
-    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(turns.entry(root.to_path_buf()).or_default())
-}
-
-/// Waits up to `patience` for one of the [`turns_of`] an index, then fails as
-/// SQLite does on a lock it cannot get ([`is_lock_contention`]).
-///
-/// [`is_lock_contention`]: crate::sqlite_support::is_lock_contention
-fn take_turn<'t>(
-    turns: &'t Mutex<()>,
-    patience: Duration,
-    cancellation: &CancellationToken,
-) -> anyhow::Result<MutexGuard<'t, ()>> {
-    const POLL: Duration = Duration::from_millis(10);
-    let waiting = Instant::now();
-    loop {
-        anyhow::ensure!(!cancellation.is_cancelled(), "sessions indexing cancelled");
-        match turns.try_lock() {
-            Ok(turn) => return Ok(turn),
-            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
-            Err(TryLockError::WouldBlock) => {}
-        }
-        let left = patience.saturating_sub(waiting.elapsed());
-        if left.is_zero() {
-            return Err(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                Some("another search is still refreshing the index".into()),
-            )
-            .into());
-        }
-        std::thread::sleep(POLL.min(left));
-    }
+/// Whether the first build got to its end.
+pub(super) fn is_built(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row("select exists(select 1 from cursor)", [], |row| row.get(0))
 }
 
 /// Starts a write, waiting for another refresh's.
@@ -564,10 +493,9 @@ fn begin(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
 }
 
 /// Brings one transcript's evidence up to date, or drops it when the file is
-/// gone or outside `root`. One whose read failed is left out, and one that
-/// changed while it was read keeps the evidence it had; both are read again
-/// next refresh (`pending`). A path that is no session transcript is left
-/// out for good.
+/// gone or outside `root`. One whose read failed is left out; it and one that
+/// changed while it was read are read again next refresh (`pending`). A path
+/// that is no session transcript is left out for good.
 ///
 /// Another process may index the file, or it may change, until the write
 /// lock is held, so what was read before is checked against the disk under it.
@@ -576,7 +504,6 @@ fn refresh_file(
     root: &Path,
     path: &Path,
     locate: Locate,
-    cancellation: &CancellationToken,
     report: &mut Refresh,
 ) -> anyhow::Result<()> {
     let path_string = path.to_string_lossy();
@@ -586,6 +513,7 @@ fn refresh_file(
     let listed = path.starts_with(root);
     let mut scope = None;
     let mut read = Err(ChangedWhileRead.into());
+    let mut replaces = None;
     if listed && path.try_exists()? {
         let indexed = IndexedFile::find(connection, &path_string)?;
         let stamp = Stamp::read(path);
@@ -598,17 +526,14 @@ fn refresh_file(
             _ => {
                 read = stamp
                     .and_then(|stamp| Reading::of(root, path, stamp, indexed.as_ref(), locate));
+                replaces = indexed.map(|indexed| indexed.stamp);
             }
         }
     }
-    // A cancel during a long read writes nothing of that file; the files
-    // committed before it stay.
-    anyhow::ensure!(!cancellation.is_cancelled(), "sessions indexing cancelled");
-
     let transaction = begin(connection)?;
     let clear_pending = || transaction.execute("delete from pending where path=?1", [&path_string]);
     // Not counted as missing: its messages are read.
-    let await_scope = || {
+    let read_again = || {
         transaction.execute(
             "insert or replace into pending(path,attempts) values(?1,?2)",
             params![path_string, MAX_COUNTED_ATTEMPTS],
@@ -623,11 +548,16 @@ fn refresh_file(
     let on_disk = Stamp::read(path).ok();
     let stored = IndexedFile::find(&transaction, &path_string)?.map(|indexed| indexed.stamp);
     match read {
-        Ok(read) if Some(&read.stamp) == on_disk.as_ref() => {
+        // One that a session saves to all the time changes under every read.
+        // What was read of it holds, unless another process has read more.
+        Ok(read)
+            if Some(&read.stamp) == on_disk.as_ref()
+                || (read.omitted == 0 && stored == replaces) =>
+        {
             clear_pending()?;
             read.write(&transaction, &path_string)?;
-            if !read.scope.answered {
-                await_scope()?;
+            if !read.scope.answered || Some(&read.stamp) != on_disk.as_ref() {
+                read_again()?;
             }
             report.files_updated += 1;
             report.bytes_read += read.stamp.size;
@@ -649,7 +579,7 @@ fn refresh_file(
                     ],
                 )?;
                 if !answered {
-                    await_scope()?;
+                    read_again()?;
                 }
             }
             // Another process read it, and may have left its scope to resolve.
@@ -821,7 +751,8 @@ impl Reading {
             resolve_scope(&transcript.cwd, indexed)
         };
         let locations = locate(&transcript.rows);
-        let evidence = search_evidence::extract(&transcript.rows, locations);
+        let mut evidence = search_evidence::extract(&transcript.rows, locations);
+        search_evidence::find_lines(path, &mut evidence)?;
         Ok(Self {
             id,
             stamp,
@@ -836,19 +767,25 @@ impl Reading {
 
     /// Makes this what the index holds of the transcript at `path`.
     fn write(&self, transaction: &Transaction<'_>, path: &str) -> rusqlite::Result<()> {
-        let key = hex::encode(Sha256::digest(path.as_bytes()));
-        // Not `insert or replace`, whose delete cascades to the evidence.
-        transaction.execute(
+        // Not `insert or replace`, whose delete takes the evidence too.
+        let number = transaction.query_row(
             "insert into files(key,path,id,cwd,worktree,repo,size,stamp,omitted,person_facing,bot) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              on conflict(key) do update set
                  id=excluded.id, cwd=excluded.cwd, worktree=excluded.worktree,
                  repo=excluded.repo, size=excluded.size, stamp=excluded.stamp,
                  omitted=excluded.omitted, person_facing=excluded.person_facing,
-                 bot=excluded.bot",
-            params![key, path, self.id, self.cwd.to_string_lossy(), self.scope.workspace.worktree.to_string_lossy(), self.scope.workspace.repo.to_string_lossy(), self.stamp.size, self.stamp.modified, self.omitted, self.person_facing, self.bot.map(in_index)],
+                 bot=excluded.bot
+             returning number",
+            params![handle(path), path, self.id, self.cwd.to_string_lossy(), self.scope.workspace.worktree.to_string_lossy(), self.scope.workspace.repo.to_string_lossy(), self.stamp.size, self.stamp.modified, self.omitted, self.person_facing, self.bot.map(in_index)],
+            |row| row.get(0),
         )?;
-        search_evidence::write(transaction, &key, &self.evidence)
+        search_evidence::write(transaction, number, &self.evidence)
     }
+}
+
+/// What searches and reads name the session at `path` by.
+pub(super) fn handle(path: &str) -> String {
+    hex::encode(Sha256::digest(path.as_bytes()))
 }
 
 /// A transcript as the index reads it.
@@ -859,7 +796,8 @@ struct Transcript {
     /// The place of the machine's bot whose folder it works in, whether the
     /// bot is on or off: a search asks that.
     bot: Option<(BotRoot, BotPlace)>,
-    /// Its display rows along the active branch.
+    /// Its display rows along the active branch. None for one that no search
+    /// but its own finds, which reads the transcript itself.
     rows: Vec<ProjectedMessage>,
     /// Records left out: a last one still being written, or the whole
     /// transcript when it does not load.
@@ -906,11 +844,20 @@ impl Transcript {
         // person-facing scopes, like an unreadable one's.
         let bot = root
             .parent()
-            .and_then(|rho_home| crate::paths::bot_address(&cwd, rho_home));
+            .and_then(|rho_home| rho_bot::paths::bot_address(&cwd, rho_home));
         let person_facing = serde_json::from_value::<SessionOrigin>(header["origin"].clone())
             .ok()
             .is_none_or(SessionOrigin::is_person_facing);
-        let rows = active_display_from_tree(&SessionTree::load(path)?)?;
+        if !person_facing {
+            return Ok(Self {
+                cwd,
+                person_facing,
+                bot,
+                rows: Vec::new(),
+                omitted: 0,
+            });
+        }
+        let rows = with_tree_at(path, active_display_from_tree)?;
         // A load skips a last record still being written, which the index
         // reports as omitted until it ends.
         let torn = torn_tail(&mut reader.into_inner(), stamp.size)?;

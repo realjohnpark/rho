@@ -18,17 +18,17 @@ use crate::{
         daemon_host::jobs::{JobRegistry, JobStore, TurnEnd},
         lost_processes::{LostEnd, LostKind, LostProcess},
         lost_work::{LostInbox, LostWork},
-        pull_requests::ScriptedForge,
         session_runtime::BackgroundWait,
         subagent_manager::SubagentManager,
         subagent_pool::SubagentPool,
     },
-    subagent::{RunState, RunStatus},
     tools::{
         process::{KeepWarm, ProcessLimits, ProcessManager, ProcessRole},
         workflow_tracker::WorkflowRunTracker,
     },
 };
+use rho_other_agents::subagent::{RunState, RunStatus};
+use rho_pull_requests::ScriptedForge;
 
 /// A command that outlives every wait here, in the shell of either platform.
 const LONG_RUNNING_COMMAND: &str = "sleep 300";

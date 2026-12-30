@@ -13,7 +13,10 @@ use crate::{
     drafts::{DraftMessage, DraftOwner, DraftStore},
     paths::drafts_database_path,
     session::{
-        delete::delete_target_in_roots, index, persistence::ResolvedSession, search_index,
+        delete::delete_target_in_roots,
+        index,
+        persistence::ResolvedSession,
+        search_index::{self, older},
         session_root_in, DeleteOptions, Session, SessionOrigin, SessionTarget,
     },
 };
@@ -28,7 +31,7 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let home = crate::paths::canonicalize(dir.path()).unwrap();
+        let home = rho_other_agents::paths::canonicalize(dir.path()).unwrap();
         fs::create_dir(home.join("work")).unwrap();
         Self {
             sessions: session_root_in(&home),
@@ -180,12 +183,36 @@ fn a_cleared_delete_leaves_no_text() {
     let kept: usize = search_index::open(&home.sessions)
         .unwrap()
         .query_row(
-            "select count(*) from evidence_fts where evidence_fts match 'keptzq7'",
+            "select count(*) from evidence where evidence match 'keptzq7'",
             [],
             |row| row.get(0),
         )
         .unwrap();
     assert_eq!(kept, 1);
+}
+
+// Covers: a deleted session's text left in the index of an older rho, which
+// stays. Owner: clearing deleted sessions.
+#[test]
+fn a_cleared_delete_leaves_no_text_in_an_older_index() {
+    let home = Home::new();
+    for name in ["gone", "kept"] {
+        home.save(name);
+    }
+    older::tests::index_as_an_older_rho(&home.sessions);
+    let new = search_index::open(&home.sessions).unwrap();
+    new.execute("delete from cursor", []).unwrap();
+    let older = rusqlite::Connection::open(older::path(&home.sessions)).unwrap();
+
+    home.delete("gone");
+    assert_eq!(home.clear_texts(), [Some("gone".into())]);
+    clear_leftovers(&home.sessions, &CancellationToken::new()).unwrap();
+    let left: String = older
+        .query_row("select group_concat(text) from evidence", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(left, needle("kept"), "it stays");
 }
 
 /// `count` different words.

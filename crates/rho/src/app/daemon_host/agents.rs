@@ -10,6 +10,9 @@
 //! environment its trust; the daemon user's home stands in for an absent
 //! workspace.
 
+use crate::config::agent_keys::{
+    internal_agent_accepts_claude_runtime, internal_agent_requires_model,
+};
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
@@ -26,14 +29,14 @@ use super::{configured::Place, settings::ConfigStore};
 use crate::{
     agent::{
         configured_model::{self, OverrideChange, OverrideRefusal, OverrideState},
-        internal_agent_accepts_claude_runtime, internal_agent_requires_model, session_runtimes,
-        AgentAccess, AgentCatalog, AgentCatalogEntry, AgentOrigin, AgentRuntimeSpec, ModelPolicy,
-        PromptPolicy,
+        session_runtimes, AgentAccess, AgentCatalog, AgentCatalogEntry, AgentOrigin,
+        AgentRuntimeSpec, ModelPolicy,
     },
     app::session_options::{reasoning_from_wire, reasoning_to_wire},
     config::Config,
     workspace::ProjectTrust,
 };
+use rho_other_agents::prompt_policy::PromptPolicy;
 
 /// Answers `rho/agents/list`.
 pub(super) async fn list(
@@ -56,7 +59,7 @@ pub(super) async fn list(
         .iter()
         .map(|error| {
             SkippedAgentFile::new(
-                crate::paths::without_verbatim_prefix(error.path.clone()),
+                rho_other_agents::paths::without_verbatim_prefix(error.path.clone()),
                 error.field.clone(),
                 error.message.clone(),
             )
@@ -146,7 +149,7 @@ pub(super) fn place(
 pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
 ) -> Result<T, RpcError> {
-    super::machine::blocking(work).await?
+    crate::blocking::host_work(work).await?
 }
 
 /// What an agent request finds where it acts.
@@ -237,7 +240,8 @@ impl Found {
         AgentInfo::new(
             id.to_owned(),
             wire_origin(entry.metadata.origin),
-            path.clone().map(crate::paths::without_verbatim_prefix),
+            path.clone()
+                .map(rho_other_agents::paths::without_verbatim_prefix),
             path.and_then(|path| self.shipped_by.get(&path).cloned()),
             wire_access(AgentAccess::of(entry)),
             definition.runtime.runtime().into(),

@@ -41,6 +41,8 @@ const LIVE_TICK: Duration = Duration::from_millis(500);
 pub(super) fn list(registry: &JobRegistry, sessions: &Sessions) -> JobListResponse {
     // A drive marks its run finished before its job ends, so a job read
     // first that has ended is already in the tracker read second.
+    // Snapshot before the registry: the job takes over before the queue lets go.
+    let starts = sessions.queued_starts();
     let records = registry.listed();
     let parents = wire::ListedParent::of(&records);
     let undelivered = sessions.undelivered_workflow_runs();
@@ -50,7 +52,12 @@ pub(super) fn list(registry: &JobRegistry, sessions: &Sessions) -> JobListRespon
         jobs: records
             .into_iter()
             .zip(parents)
-            .map(|(record, parent)| {
+            .map(|(mut record, parent)| {
+                if let JobSubject::Session { session } = &record.subject {
+                    if !record.state.in_progress() && starts.contains(session) {
+                        record.state = JobState::Queued;
+                    }
+                }
                 // Only a job clients see queued is in line: a requeued
                 // turn whose background tool asked shows waiting for input.
                 let queue = match record.state {
@@ -154,6 +161,7 @@ impl JobFeed {
     /// under the watch's lock, so of two publishes the later one read
     /// wins.
     fn publish(&self) {
+        rho_protocol::request_count::count("followed job list built".into());
         self.sender.send_if_modified(|current| {
             let next = list(&self.registry, &self.sessions);
             let at = SystemTime::now();

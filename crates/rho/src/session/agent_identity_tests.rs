@@ -5,13 +5,15 @@ use rho_providers::model::{Message, ModelIdentity};
 
 use super::{
     super::{
+        append_cursor::CacheStamp,
         persistence::{MIN_SESSION_VERSION, SESSION_VERSION},
         tree::SessionTree,
         Session,
     },
     SavedAgent, SavedRoot,
 };
-use crate::agent::{AgentDefinition, PromptPolicy};
+use crate::agent::AgentDefinition;
+use rho_other_agents::prompt_policy::PromptPolicy;
 
 // Covers: a settings baseline survives rebinding without an override, but
 // even an incomplete first turn after that baseline prevents replacement.
@@ -71,7 +73,8 @@ fn fresh_agent_identity_rewrite_preserves_append_and_resume() {
         )
         .unwrap();
         // Prime the tree cache before replacing the header.
-        session.cache_loaded_tree(SessionTree::load(&session.path).unwrap());
+        let stamp = CacheStamp::of(&session.path);
+        session.cache_loaded_tree(SessionTree::load(&session.path).unwrap(), stamp);
         assert_eq!(session.delegated_agent_id().unwrap(), None);
         let snapshot = session
             .snapshot_for_resume(

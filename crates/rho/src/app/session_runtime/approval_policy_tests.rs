@@ -18,7 +18,6 @@ use tokio::sync::mpsc;
 
 use super::{ensure_auto_classifier_model, ApprovalPolicy, UnattendedApprovals};
 use crate::{
-    agent::PERMISSION_CLASSIFIER_AGENT_ID,
     app::{
         policy::AppPolicy,
         session_assembly::ApprovalInputs,
@@ -28,16 +27,18 @@ use crate::{
             SessionEvent, SessionRuntime, SessionStorage, Turn, TurnControl, TurnIo, TurnOutcome,
         },
     },
+    config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID,
     config::{Config, InternalAgentModelConfig},
-    permission::{Away, PermissionMode, SessionWriteLog},
     permission_classifier::ClassifierVerdict,
     permission_classifier_handler::{ClassifierApprovalHandler, CONSECUTIVE_DENY_ESCALATION},
+    permission_policy::{Away, SessionWriteLog},
     session::Session as StoredSession,
     tools::{
         plan_exit,
         sdk_registry::{AppToolSet, StaticToolBundle},
     },
 };
+use rho_other_agents::permission::PermissionMode;
 
 const PROBE: &str = "write_probe";
 

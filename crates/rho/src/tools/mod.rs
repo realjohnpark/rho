@@ -9,10 +9,6 @@ pub(crate) mod code_mode;
 mod coding;
 pub(crate) mod mcp;
 pub(crate) mod message_channel;
-pub(crate) mod notification_format;
-#[cfg(test)]
-#[path = "notification_format_tests.rs"]
-mod notification_format_tests;
 pub(crate) mod openapi;
 #[cfg(test)]
 #[path = "output_contract_tests.rs"]
@@ -101,32 +97,6 @@ pub(crate) fn is_browser_tool(name: &str) -> bool {
     {
         let _ = name;
         false
-    }
-}
-
-/// Returns whether a canonical built-in tool can mutate workspace or run state.
-pub(crate) fn canonical_tool_is_mutating(name: &str) -> Option<bool> {
-    match name {
-        "agent" | "agents" | "bash" | "codemode" | "powershell" | "process" | "trigger"
-        | "workflow" | "workflow_command" | "write" => Some(true),
-        name if rho_tools::EditFormat::is_edit_tool_name(name) => Some(true),
-        "advisor"
-        | "exit_plan_mode"
-        | "fetch_content"
-        | "get_search_content"
-        | "glob"
-        | "grep"
-        | "list_dir"
-        | "message_parent"
-        | "questionnaire"
-        | "read_file"
-        | "request_parent_action"
-        | "rho"
-        | "sessions"
-        | "skill"
-        | "todo"
-        | "web_search" => Some(false),
-        _ => None,
     }
 }
 

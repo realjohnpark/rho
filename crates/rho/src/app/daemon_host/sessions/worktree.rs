@@ -12,8 +12,10 @@
 //! branch, made again at that commit when someone deleted it since. Reading the session does the same, or,
 //! when the branch is checked out elsewhere, checks the commit out alone
 //! for the read and removes it again after, so a read never fails on the
-//! branch and turns never run off it. A worktree a person removed without the
-//! daemon has no commit recorded, and the daemon never adds it back.
+//! branch and turns never run off it. So does opening or reading another
+//! session that worked there, unless the folder is there again
+//! ([`Sessions::worktree_of_another`]). A worktree a person removed without
+//! the daemon has no commit recorded, and the daemon never adds it back.
 //!
 //! The daemon's own pass runs a minute after its start and once a day, and skips
 //! worktrees whose session changed within [`QUIET_BEFORE_DAILY`], so a
@@ -57,7 +59,9 @@ use rho_protocol::{
 };
 
 use super::{
+    errors::stopping,
     keyed_locks::KeyedLocks,
+    reopen::ReopenGuard,
     worktree_delete::{Checked, NotTaken},
     worktree_folder::{kept_by_changes, verdicts},
     worktree_used::{in_the_way, quiet_since, used_at},
@@ -213,6 +217,47 @@ pub(super) enum Restored {
 }
 
 impl Sessions {
+    /// The job to add the worktree back by ([`Self::restore_worktree`]) for a
+    /// session about to be opened in `workspace`, whose last job is `last`: the
+    /// one the worktree was added for, when that is another session's and the
+    /// daemon removed it. It comes with that session's reopen lock, to be held
+    /// until the worktree is no longer needed, and says what the session
+    /// about to open may start there.
+    pub(super) fn worktree_of_another(
+        &self,
+        workspace: &Path,
+        last: Option<&JobRecord>,
+    ) -> Result<Option<(ReopenGuard<'_>, JobRecord)>, RpcError> {
+        // A folder that is there may be a person's, with their work in it.
+        if last.is_some_and(|last| last.worktree.is_some()) || workspace.is_dir() {
+            return Ok(None);
+        }
+        let Some((owner, session)) = self.jobs.removed_worktree_at(workspace) else {
+            return Ok(None);
+        };
+        // Not waited for: a delete of that session holds it while it waits for
+        // those of the sessions it owns, as this one may be.
+        let busy = || {
+            RpcError::new(
+                ErrorCode::SessionBusy,
+                format!("session {session}, which the worktree here was added for, is being opened or changed; try again"),
+            )
+        };
+        let reopening = self.reopening.try_lock(&session).ok_or_else(busy)?;
+        // Read under the lock: it may be back by now.
+        let owner = self.jobs.get(&owner);
+        Ok(owner.map(|owner| {
+            let owner = JobRecord {
+                workspace: workspace.to_path_buf(),
+                opening: last.and_then(|last| last.opening.clone()),
+                parent_address: last.and_then(|last| last.parent_address.clone()),
+                started_by_machine: last.and_then(|last| last.started_by_machine.clone()),
+                ..owner
+            };
+            (reopening, owner)
+        }))
+    }
+
     /// Adds back the worktree of `record`, the job of a session about to be
     /// opened for `purpose`, if the daemon's cleanup removed it, at the
     /// commit it removed, so the session works where it did. `trust` is the
@@ -237,7 +282,9 @@ impl Sessions {
         let allowed = match opening {
             // Bypass lets no other machine start a repository's programs.
             Some(opening) if !record.is_from_another_machine() => opening.allowed(trust),
-            Some(_) | None => Allowed::to_session(trust, /*mode*/ None),
+            Some(_) | None => {
+                crate::permission_policy::worktree_programs(trust, /*mode*/ None)
+            }
         };
         let removed = match removed {
             Removed::Worktree(removed) => removed,
@@ -400,8 +447,9 @@ impl Sessions {
         &self,
         pass: Pass,
     ) -> Result<Vec<WorktreeReport>, RpcError> {
-        let surveyed = join_all(self.worktree_targets().await.into_iter().map(
-            |target| async move {
+        let survey = async {
+            let targets = self.worktree_targets().await;
+            join_all(targets.into_iter().map(|target| async move {
                 let checking = self.worktrees.checks.acquire().await;
                 let mut report = self.check_target(&target, pass.prune, Act::Report).await?;
                 // Walked once the session may load again, and with no check or
@@ -413,11 +461,12 @@ impl Sessions {
                 };
                 report.bytes = pass.measure(&report.worktree).await;
                 Some((target, report))
-            },
-        ))
-        .await;
-        // It may lack some.
-        self.refuse_when_stopping()?;
+            }))
+            .await
+        };
+        let Some(surveyed) = self.unless_stopping(survey).await else {
+            return Err(stopping());
+        };
         let mut reports = Vec::with_capacity(surveyed.len());
         let mut removed: Vec<PathBuf> = Vec::new();
         for (target, surveyed) in surveyed.into_iter().flatten() {

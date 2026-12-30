@@ -1,7 +1,7 @@
 //! The tools of rho's that a daemon session serves the agent that runs it
 //! on another runtime, over the ACP connection or, for agy and
 //! Kiro, which take no such server there, a stdio bridge
-//! ([`crate::acp_runtime::agent_tools`]). Each call runs in the session as
+//! ([`rho_other_agents::acp_runtime::agent_tools`]). Each call runs in the session as
 //! the session's own tool call would: under its permission mode and its
 //! hooks, with what needs approval and what a tool asks put to the person
 //! as the session's input requests (see `acp_asks.rs`).
@@ -70,7 +70,6 @@ use super::{
     run_services::RunServices,
 };
 use crate::{
-    acp_runtime::agent_tools::{AgentTools, McpToolNaming},
     added_dirs::AddedDirs,
     agent::{
         antigravity_reach, claude_reach, served_within, AgentCapabilities, ClaudeNames, Reach,
@@ -82,7 +81,6 @@ use crate::{
         lost_work::LostInbox,
         peer_sessions::PeerInbox,
         policy::AppPolicy,
-        pull_requests::PullRequestInbox,
         session_assembly::{ApprovalInputs, SessionApproval},
         session_events::{runtime_model, LinkSources},
         session_runtime::{ApprovalPolicy, ModeMove, QuestionSupport, SameMode, SessionPermission},
@@ -91,13 +89,11 @@ use crate::{
         subagent_pool::SubagentPool,
         workflow_cli::workflow_tool_service,
     },
-    cli_runtime::PromptKind,
     config::Config,
     diagnostics::RuntimeDiagnostics,
     hooks::{BlockingHookMissing, HookPipeline},
-    permission::{Away, PermissionMode},
+    permission_policy::{tool_workspace, Away},
     prompt::agent_session::{QuestionWait, ServedToolGuide},
-    run_artifacts::AttachmentEvent,
     sdk_config::WorkspaceOptions,
     session::{tree::ShownSurface, Session as StoredSession, SessionPersistence},
     session_environment::SessionEnvironment,
@@ -108,6 +104,13 @@ use crate::{
         workflow_tracker::WorkflowRunTracker,
     },
 };
+use rho_other_agents::{
+    acp_runtime::agent_tools::{AgentTools, McpToolNaming},
+    cli_runtime::PromptKind,
+    permission::PermissionMode,
+    run_artifacts::AttachmentEvent,
+};
+use rho_pull_requests::PullRequestInbox;
 
 mod calls;
 mod cards;
@@ -272,6 +275,7 @@ impl ToolsSetup<'_> {
             // holds a turn open on a person.
             set.bind_self_questions(report.questions().clone());
         }
+        set.bind_storage(Some(file));
         set.bind_session_search(id.as_str());
         // Only a session the daemon wakes hears of the turns it starts in
         // other sessions, as a Rho session (see `peer_wake`).
@@ -412,9 +416,9 @@ impl McpClient {
     /// How the agent names the served tools.
     fn naming(self) -> McpToolNaming {
         match self {
-            Self::ClaudeCode => crate::claude_runtime::MCP_TOOL_NAMING,
-            Self::Antigravity => crate::antigravity_runtime::policy::MCP_TOOL_NAMING,
-            Self::Kiro => crate::kiro_runtime::policy::MCP_TOOL_NAMING,
+            Self::ClaudeCode => rho_other_agents::claude_runtime::MCP_TOOL_NAMING,
+            Self::Antigravity => rho_other_agents::antigravity_runtime::policy::MCP_TOOL_NAMING,
+            Self::Kiro => rho_other_agents::kiro_runtime::policy::MCP_TOOL_NAMING,
         }
     }
 
@@ -550,7 +554,11 @@ impl ServedTools {
         let cwd = self.cwd.clone();
         let trust = self.environment.project_trust();
         tokio::task::spawn_blocking(move || {
-            crate::skills::discover_with_home(&cwd, crate::paths::home_dir().as_deref(), trust)
+            crate::skills::discover_with_home(
+                &cwd,
+                rho_other_agents::paths::home_dir().as_deref(),
+                trust,
+            )
         })
         .await
         .unwrap_or_else(|error| {
@@ -659,7 +667,7 @@ impl ServedTools {
         };
         let permission = &wired.permission;
         let mut builder = ToolHost::builder()
-            .workspace(permission.mode.tool_workspace(workspace))
+            .workspace(tool_workspace(permission.mode, workspace))
             .workspace_policy(AppPolicy::for_mode(
                 permission.mode,
                 permission.writes.clone(),

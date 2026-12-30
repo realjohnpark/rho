@@ -11,6 +11,7 @@ on:
     branches:
       - main
       - daemon-v3
+      - 'try/**'
   pull_request:
     # Nothing under docs/, no top-level Markdown file and neither npm manifest
     # (the docs site's) is compiled into a crate. The docs workflow and the

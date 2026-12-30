@@ -6,12 +6,10 @@ use rho_protocol::{
     ConfigSchemaAnswer, ModelSelection, SettingChange, SettingKey, SettingSpec, SettingValue,
 };
 
-use crate::{
-    config::{setting_value_text, unset_value},
-    control_chars::{escape_controls, LineBreaks},
-    permission::PermissionMode,
-    permission_classifier::DECISION_SCREEN_ID,
-};
+use crate::config::agent_keys::DECISION_SCREEN_ID;
+use crate::config::{setting_value_text, unset_value};
+use rho_other_agents::control_chars::{escape_controls, LineBreaks};
+use rho_other_agents::permission::PermissionMode;
 
 /// The setting that says what agents may do without asking.
 pub(super) const MODE: &str = "behavior.permission_mode";

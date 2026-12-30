@@ -16,17 +16,17 @@ use rho_protocol::{
 };
 
 use crate::{
-    agent::PERMISSION_CLASSIFIER_AGENT_ID,
     app::daemon_host::{auth, settings::ConfigStore},
+    config::agent_keys::DECISION_SCREEN_ID,
+    config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID,
     config::{
         agent_schema, agent_values, apply_agent_changes,
         entries::{to_item, to_json},
         parse_search_endpoint_url, resolve_document, unchosen_auth, AuthOrigin, Config,
         ConfigDocument, InternalAgentModelConfig, InternalAgentTarget, ModelKind, MODEL_LEAVES,
     },
-    permission::PermissionMode,
-    permission_classifier::DECISION_SCREEN_ID,
 };
+use rho_other_agents::permission::PermissionMode;
 
 const PERMISSION: &str = "behavior.permission_mode";
 const AUTO_WITHOUT_CLASSIFIER: &str = "Auto permission mode needs a model that decides what is allowed. Choose a \"Permission classifier model\" first (internal_agents.permission-classifier in config.toml).";

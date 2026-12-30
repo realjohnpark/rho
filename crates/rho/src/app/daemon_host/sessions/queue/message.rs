@@ -13,11 +13,11 @@ use super::super::{
     grant::OpenWith, limit::SessionLimit, marks::Sender, prompt_keys::KeyDigest, LoadedSession,
 };
 use crate::{
-    app::{bot, daemon_host::wire::session_to_wire, mesh::addressed::Addressed},
+    app::{daemon_host::wire::session_to_wire, mesh::addressed::Addressed},
     caller_context::CallerContext,
-    session_environment::Ambient,
     workspace::HooksSaid,
 };
+use rho_other_agents::ambient::Ambient;
 
 /// How much of a message's text a list of the queue shows. A tripwire, not
 /// measured: a list shows one line, and every client gets the whole list on
@@ -82,6 +82,13 @@ pub(in crate::app::daemon_host) struct Message {
     /// Whether its client asked to keep it while the session is busy
     /// ([`rho_protocol::SessionPromptQuery::queue`]).
     pub(in crate::app::daemon_host::sessions) kept: bool,
+    /// Whether the turn under way is to read it, if one is and it can
+    /// ([`super::joins`]). The daemon's jobs keep it, not the queue's file: an
+    /// earlier Rho sets a file aside for a field it does not know.
+    ///
+    /// NEXT_MAJOR(rho): keep Message::steers in the queue's file and remove TurnRecord::queued_steers.
+    #[serde(skip)]
+    pub(in crate::app::daemon_host::sessions) steers: bool,
     /// Whether the session that sent it registered for the notice of its
     /// turn's end, which the turn owes it after a restart too.
     pub(in crate::app::daemon_host::sessions) owed: bool,
@@ -150,20 +157,20 @@ impl Message {
         self.unattended || self.brought.is_none()
     }
 
-    /// Only a direct prompt from the person can confirm a private chat action.
+    /// A direct prompt from the owner gets channel news in the private chat.
     pub(in crate::app::daemon_host::sessions) fn asker(
         &self,
         session: &LoadedSession,
         limit: Option<&SessionLimit>,
-    ) -> bot::Asker {
+    ) -> rho_bot::Asker {
         let direct = self.answers
             && !self.has_nobody_there()
             && limit.is_none()
             && self.written_by.is_none();
         if self.prompted_by() == PromptedBy::Person && (direct || session.channel().is_some()) {
-            bot::Asker::Owner
+            rho_bot::Asker::Owner
         } else {
-            bot::Asker::Other
+            rho_bot::Asker::Other
         }
     }
 
@@ -214,12 +221,18 @@ impl Message {
             text.truncate(end);
             text.push('…');
         }
-        QueuedMessage::new(
+        let listed = QueuedMessage::new(
             self.turn.clone(),
             text,
             attachments,
-            self.written_by.clone(),
-        )
+            self.written_by
+                .clone()
+                .or_else(|| (self.owner != Owner::Person).then_some(MessageOrigin::Unknown)),
+        );
+        match self.steers {
+            true => listed.steering(),
+            false => listed,
+        }
     }
 }
 

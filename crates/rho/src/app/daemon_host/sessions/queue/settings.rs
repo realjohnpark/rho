@@ -12,17 +12,13 @@ use rho_protocol::{ErrorCode, RpcError, SessionChange};
 use rho_sdk::SessionId;
 
 use super::Queue;
-use crate::{
-    app::{
-        daemon_host::sessions::{
-            acp_turns::AcpTurns, configure::Counted, options::available_auths, LoadedSession,
-            Sessions,
-        },
-        session_runtime::SessionRuntime,
+use crate::app::{
+    daemon_host::sessions::{
+        acp_turns::AcpTurns, configure::Counted, options::available_auths, LoadedSession, Sessions,
     },
-    caller_context::ModeCap,
-    permission::PermissionMode,
+    session_runtime::SessionRuntime,
 };
+use rho_other_agents::{grant_limits::ModeCap, permission::PermissionMode};
 
 /// `change`, if it is a setting a later daemon can apply: not one that ends
 /// with the loaded session or depends on its last turn, nor an edit to the
@@ -143,6 +139,7 @@ impl Queue {
 
     /// The settings the last daemon left, once.
     fn take_left(&self) -> Vec<Arc<SessionChange>> {
+        let _saving = self.saving();
         let mut state = self.lock();
         let left = std::mem::take(&mut state.settings_left);
         state.settings[..left].to_vec()

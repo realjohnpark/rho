@@ -66,7 +66,7 @@ pub struct ToolSetOptions {
     environment: crate::session_environment::SessionEnvironment,
     surfaces: Option<super::ui::SurfaceHost>,
     pub(crate) session_secret_asks: super::request_secret::SessionSecretAsks,
-    pull_requests: Option<crate::app::pull_requests::PullRequestInbox>,
+    pull_requests: Option<rho_pull_requests::PullRequestInbox>,
     triggers: Option<crate::app::triggers::TriggerInbox>,
     browser: Option<crate::browser::SessionBrowser>,
     caller: ToolCaller,
@@ -126,7 +126,7 @@ impl ToolSetOptions {
     /// registers no tool: only a daemon root session offers them.
     pub(crate) fn pull_requests(
         mut self,
-        pull_requests: Option<crate::app::pull_requests::PullRequestInbox>,
+        pull_requests: Option<rho_pull_requests::PullRequestInbox>,
     ) -> Self {
         self.pull_requests = pull_requests;
         self
@@ -280,7 +280,7 @@ pub struct AppToolSet {
     surfaces: Option<super::ui::SurfaceHost>,
     /// The session's side of the daemon's pull request service, when the
     /// pull request tools are installed.
-    pull_requests: Option<crate::app::pull_requests::PullRequestInbox>,
+    pull_requests: Option<rho_pull_requests::PullRequestInbox>,
     /// The session's side of the triggers, when the daemon wakes it.
     triggers: Option<crate::app::triggers::TriggerInbox>,
     /// The credentials of the session the tools belong to.
@@ -677,7 +677,7 @@ impl AppToolSet {
     }
 
     /// Binds what the tools keep beside the session's transcript: the tool
-    /// results compaction elides, when recall is available, and what the
+    /// results compaction elides, when recall is available, web content and what the
     /// agent saw of each file.
     pub(crate) fn bind_storage(&self, storage: Option<&crate::session::Session>) {
         self.storage_binding()(storage);
@@ -687,7 +687,9 @@ impl AppToolSet {
         &self,
     ) -> impl Fn(Option<&crate::session::Session>) + Send + Sync + 'static {
         let (recall, seen) = (self.recall.clone(), self.seen_files.clone());
+        let web = self.web_access.clone();
         move |storage| {
+            web.bind(storage);
             if let Some(recall) = &recall {
                 recall.bind(storage.and_then(crate::session::Session::recall_dir));
             }
@@ -720,7 +722,7 @@ impl AppToolSet {
 
     /// The session's side of the daemon's pull request service, when it
     /// offers the pull request tools.
-    pub(crate) fn pull_requests(&self) -> Option<&crate::app::pull_requests::PullRequestInbox> {
+    pub(crate) fn pull_requests(&self) -> Option<&rho_pull_requests::PullRequestInbox> {
         self.pull_requests.as_ref()
     }
 
@@ -869,7 +871,7 @@ impl AppToolSet {
                 permission_requests: sender,
                 classifier_configured: config
                     .internal_agents
-                    .contains_key(crate::agent::PERMISSION_CLASSIFIER_AGENT_ID),
+                    .contains_key(crate::config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID),
             })),
             slot,
             permission_requests: Some(receiver),
@@ -897,15 +899,16 @@ impl AppToolSet {
 
     pub(crate) fn set_plan_exit_registered(
         &mut self,
-        mode: crate::permission::PermissionMode,
+        mode: rho_other_agents::permission::PermissionMode,
     ) -> bool {
         let Some(plan_exit) = self.plan_exit.as_mut() else {
             return false;
         };
         self.inventory.mutate(|tools| {
-            plan_exit
-                .registration
-                .set_registered(tools, mode == crate::permission::PermissionMode::Plan)
+            plan_exit.registration.set_registered(
+                tools,
+                mode == rho_other_agents::permission::PermissionMode::Plan,
+            )
         })
     }
 
@@ -932,12 +935,22 @@ impl AppToolSet {
     /// Gives a tool set built without a config a process manager and a session's
     /// pull request inbox, as a daemon session whose turns the daemon starts has.
     #[cfg(test)]
-    pub(crate) fn set_awaited_for_tests(
-        &mut self,
-        inbox: crate::app::pull_requests::PullRequestInbox,
-    ) {
+    pub(crate) fn set_awaited_for_tests(&mut self, inbox: rho_pull_requests::PullRequestInbox) {
         self.processes = Some(super::process::ProcessManager::new(Default::default()));
         self.pull_requests = Some(inbox);
+    }
+
+    /// Gives a tool set built without a config a session's side of the
+    /// triggers.
+    #[cfg(test)]
+    pub(crate) fn set_triggers_for_tests(&mut self, inbox: crate::app::triggers::TriggerInbox) {
+        self.triggers = Some(inbox);
+    }
+
+    /// Gives a tool set built without a config a session's surfaces.
+    #[cfg(test)]
+    pub(crate) fn set_surfaces_for_tests(&mut self, surfaces: super::ui::SurfaceHost) {
+        self.surfaces = Some(surfaces);
     }
 
     pub fn processes(&self) -> Option<&super::process::ProcessManager> {
