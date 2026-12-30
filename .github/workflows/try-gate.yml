@@ -1,0 +1,52 @@
+name: Try gate
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [restarts-swap-idle, restarts-swap-near]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          set -euo pipefail
+          mkdir b
+          case v3.40.0 in
+            v*) u=https://github.com/matthewyjiang/rho/releases/download/rho-coding-agent-v3.40.0/rho-x86_64-unknown-linux-gnu.tar.gz; curl -fsSL -o t $u; curl -fsSL -o s $u.sha256; echo "$(grep -oE '^[0-9a-f]{64}' s)  t" | sha256sum -c -; mkdir u; tar xzf t -C u; mv "$(find u -type f -name rho | head -1)" b/new;;
+            *) gh run download v3.40.0 -R realjohnpark/rho -n rho -D d; mv d/rho b/new;;
+          esac
+          gh run download 52466812188 -R realjohnpark/rho -n rho -D c; mv c/rho b/old
+          chmod 755 b/new b/old; sha256sum b/new b/old; b/new --version; b/old --version
+      - run: |
+          set +e; sudo loginctl enable-linger "$USER"; sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0; ulimit -Sn 65536; ulimit -c 0; T=/dev/shm/g; mkdir -p $T; export TOKIO_WORKER_THREADS=16; N=$PWD/b/new; O=$PWD/b/old; cd gate; w=${{ matrix.what }}; echo "GATE START $w"
+          case $w in
+            kinds-stop) timeout -k 5 1500 python3 kinds2.py $T/a $O $N stop;;
+            kinds-inplace*) timeout -k 5 1500 python3 kinds2.py $T/a $O $N inplace;;
+            self-*) timeout -k 5 1500 python3 kinds2.py $T/a $N $N ${w#self-};;
+            oldself-*) timeout -k 5 1500 python3 kinds2.py $T/a $O $O ${w#oldself-};;
+            waykill*) TITLE='task checklist restated after compaction' timeout -k 5 1500 python3 waykill.py $T/a $O $N;;
+            places*) sudo mkdir -p /mnt/p; sudo chown $USER /mnt/p; TOP=${w#places} timeout -k 5 3000 python3 places.py /mnt/p/a $O $N;;
+            bytes*) sudo mkdir -p /mnt/p; sudo chown $USER /mnt/p; timeout -k 5 3300 python3 bytes.py /mnt/p/a $O $N;;
+            rows*) sudo mkdir -p /mnt/p; sudo chown $USER /mnt/p; timeout -k 5 3300 python3 rows.py /mnt/p/a $O $N;;
+            config*) case $w in *rev*) export REV=1;; esac; timeout -k 5 3300 python3 config.py $T/a $O $N $(case $w in *long*) echo rounds=40;; esac);;
+            restarts-*) k=${w#restarts-}; timeout -k 5 2400 python3 restarts.py $T/a $O $N ${k%%-*} $(case $k in *near*) echo n=20000 near=1 reps=50;; *late*) echo n=6000 near=2 reps=60;; *idle*) echo n=300 idle=1 reps=260 hogs=6;; esac);;
+            script*) export XDG_RUNTIME_DIR=/run/user/$(id -u); timeout -k 5 1500 python3 script.py $T/a $O $N install-try.sh;;
+            attach*) timeout -k 5 900 python3 attach.py $T/a $O $N;;
+            hook) timeout -k 5 900 python3 hook.py $T/a $O $N;;
+            back340) timeout -k 5 1500 python3 back340.py $T/a $O $N;;
+            back340-nocure) CURE=0 timeout -k 5 1500 python3 back340.py $T/a $O $N;;
+            wayback) TITLE='task checklist restated after compaction' timeout -k 5 900 python3 wayback.py $T/a $O $N;;
+            wake) cp $N $T/new; timeout -k 5 600 python3 wakecheck.py $T/a $T/new n=3 after=1;;
+            lostsleep-*) cp $O $T/new; timeout -k 5 900 python3 lostdone.py $T/a $T/new n=3 wf=sleep how=${w#lostsleep-};;
+            lost-*) cp $N $T/new; timeout -k 5 900 python3 lostdone.py $T/a $T/new n=3 how=${w#lost-};;
+            turn) timeout -k 5 400 python3 mockturn.py $T/a $N;;
+          esac > $T/log 2>&1; r=$?; cut -c1-400 $T/log | tail -n 150; grep -hi workflow $T/a/home/logs/daemon.log 2>/dev/null | tail -n 4 | cut -c1-300; case $w in lost*) z=$(readlink -f /usr/bin/sleep); echo "SLEEP is $z, python $(python3 -c "import os,sys;print(os.path.realpath(sys.executable))")"; timeout 5 "$z" 1 2>&1 | head -3; echo "SLEEP by its real path rc ${PIPESTATUS[0]}"; find $T/a -path "*attempt*" -name stderr -size +0 | head -2 | while read f; do echo "NODE STDERR ${f#$T/a}"; head -c 400 "$f"; echo; done;; esac; echo "GATE END $w rc $r PASS $(grep -c ^PASS $T/log) FAIL $(grep -c ^FAIL $T/log)"; [ $r = 0 ] && ! grep -q ^FAIL $T/log
