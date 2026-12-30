@@ -428,11 +428,6 @@ pub(crate) fn refresh(
         // Compaction is an optimization; the committed index is still valid.
         tracing::warn!(%error, "could not vacuum the sessions search index");
     }
-    if cursor.is_none() {
-        if let Err(error) = older::remove(root, connection) {
-            tracing::warn!(%error, "could not remove the search index of an older rho");
-        }
-    }
     Ok(report)
 }
 

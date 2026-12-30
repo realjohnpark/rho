@@ -80,7 +80,7 @@ pub(in crate::session) fn index_as_an_older_rho(root: &Path) {
 
 // Covers: searches during the first build, hours on a large store, that miss
 // what the older index holds, find a session twice or as it was, or show text
-// that is no longer in its transcript; and an older index that stays after it.
+// that is no longer in its transcript; and an older index that goes after it.
 // Owner: the index of an older rho.
 #[test]
 fn searches_find_what_the_older_index_holds_until_the_new_one_is_built() {
@@ -175,6 +175,5 @@ fn searches_find_what_the_older_index_holds_until_the_new_one_is_built() {
     drop((connection, building));
 
     assert_eq!(texts(&ask(search)), all);
-    let left = ["search.sqlite3", "search.sqlite3-wal", "search.sqlite3-shm"];
-    assert_eq!(left.map(|name| root.join(name).exists()), [false; 3]);
+    assert!(path(&root).exists(), "for going back to the older rho");
 }

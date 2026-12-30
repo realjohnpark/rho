@@ -1,19 +1,14 @@
 //! The search index `search.sqlite3` of rho before `search-11.sqlite3`, which
 //! kept the text too. While the first build of the new one runs, searches find
-//! in it the sessions that the new one lacks. Then it goes.
+//! in it the sessions that the new one lacks. Our own builds keep
+//! it, for going back to that rho.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 use super::OpenError;
-use crate::{
-    git::is_missing,
-    sqlite_support::{OwnerOnlySqlite, ParentDirectoryPrivacy},
-};
+use crate::sqlite_support::{OwnerOnlySqlite, ParentDirectoryPrivacy};
 
 /// The layouts whose sessions and anchors are those of today.
 const LAYOUTS: std::ops::RangeInclusive<u32> = 9..=10;
@@ -73,22 +68,6 @@ pub(in crate::session) fn or_matches(
 pub(in crate::session) fn forget(root: &Path, path: &str) -> anyhow::Result<()> {
     if let Some(mut older) = open(root)? {
         super::forget(&mut older, path, || true)?;
-    }
-    Ok(())
-}
-
-/// Removes the older index, text and all, once `index` is built. An older rho
-/// that still runs has to build it again, which takes long.
-pub(in crate::session) fn remove(root: &Path, index: &Connection) -> anyhow::Result<()> {
-    if !super::is_built(index)? {
-        return Ok(());
-    }
-    // The database first: one without its log may not read.
-    for name in ["search.sqlite3", "search.sqlite3-wal", "search.sqlite3-shm"] {
-        match fs::remove_file(root.join(name)) {
-            Err(error) if !is_missing(&error) => return Err(error.into()),
-            Ok(()) | Err(_) => {}
-        }
     }
     Ok(())
 }

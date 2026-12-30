@@ -267,7 +267,6 @@ pub(crate) fn clear_words(root: &Path, stopping: &CancellationToken) -> anyhow::
             std::thread::sleep(MERGE_PAUSE);
             Ok(())
         })?;
-        older::remove(root, &search)?;
     }
     sync_logs(root)?;
     with_index(root, |connection| {

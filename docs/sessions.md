@@ -315,8 +315,8 @@ Common words can match so many messages that ranking them takes minutes on a
 large index. After 10 minutes the call gives up and says so; rarer words or a
 narrower scope find less to rank.
 
-Rho deletes the cache of an older Rho once the new one is built. An older Rho
-that still runs beside it then builds its own again.
+The cache of an older Rho stays, for going back to that Rho. Words of sessions
+deleted since stay in it. Delete the file once you won't go back.
 
 The cache contains words of conversations and has owner-only permissions. It is
 derived data; deleting `search-11.sqlite3` causes a rebuild on next use. When
