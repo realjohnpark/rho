@@ -17,9 +17,10 @@ use super::{
     document::decode_table,
     entries::{self, ChangeError},
     provider_config::{PartialBedrockConfig, PartialEndpointConfig},
-    Config, ConfigDocument, ConfigError, ConfigWarning, ForgeConfig, ForgeHost,
+    Config, ConfigDocument, ConfigError, ConfigWarning,
 };
 use crate::model_aliases::ModelAliases;
+use rho_pull_requests::{ForgeConfig, ForgeHost};
 
 /// A table `rho/config/table/*` edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +180,7 @@ fn apply(
         }
         (EditableTable::Providers, TableChange::Put { key, value }) if key == AWS_BEDROCK => {
             let item = entries::to_item(value)?;
-            decode_table::<PartialBedrockConfig>(&item)?;
+            decode_table::<PartialBedrockConfig>(&item)?.resolve_form()?;
             doc.set_item_at(&table.entry_path(key), Some(item));
             Ok(())
         }

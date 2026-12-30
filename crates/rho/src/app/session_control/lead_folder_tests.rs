@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use super::*;
 use crate::{
     app::session_control::{Grant, Holder, Limits, MachineReach},
-    caller_context::{Access, CallerContext, Scope, Workspaces},
+    caller_context::{Access, CallerContext, Scope},
 };
+use rho_other_agents::grant_limits::Workspaces;
 
 // Covers: a started lead's folder is named by the rule rho-ui names the
 // leads a person opens by.

@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rho_host_process::child_env::real_home;
 use rho_protocol::DaemonEndpoint;
 
 use super::platform::{self, DaemonPathError};
@@ -59,11 +60,6 @@ pub(crate) enum SocketFound {
     Private,
 }
 
-/// `<rho home>/daemon`, the daemon's [`DaemonPaths::state_dir`].
-pub(crate) fn state_dir(rho_home: &Path) -> PathBuf {
-    rho_home.join("daemon")
-}
-
 impl DaemonPaths {
     /// A nested rho uses the serving daemon's runtime root without changing
     /// XDG_RUNTIME_DIR for the rest of the command. Empty selects the home
@@ -83,7 +79,7 @@ impl DaemonPaths {
     ) -> Result<Self, DaemonPathError> {
         let xdg_runtime_dir = Self::runtime_root(env).map(PathBuf::from);
         let endpoint = DaemonEndpoint::locate(rho_home, xdg_runtime_dir.as_deref())?;
-        let state_dir = state_dir(rho_home);
+        let state_dir = rho_other_agents::paths::daemon_state_dir(rho_home);
         Ok(Self {
             lock: state_dir.join("daemon.lock"),
             info_file: state_dir.join("daemon.json"),
@@ -101,7 +97,7 @@ impl DaemonPaths {
     pub(crate) fn of_this_process() -> anyhow::Result<Self> {
         use anyhow::Context;
 
-        let rho_home = crate::paths::rho_dir()?;
+        let rho_home = rho_other_agents::paths::rho_dir()?;
         let rho_home = real_home(&rho_home)
             .with_context(|| format!("could not resolve rho home {}", rho_home.display()))?;
         Ok(Self::resolve(&rho_home, |name| std::env::var_os(name))?)
@@ -147,21 +143,8 @@ impl DaemonPaths {
     /// private to this user.
     pub(crate) fn open_log_file(&self) -> io::Result<fs::File> {
         if let Some(dir) = self.log_file.parent() {
-            platform::create_private_dir(dir)?;
+            rho_atomic_file::create_private_dir(dir)?;
         }
         platform::open_log_file(&self.log_file)
     }
-}
-
-/// Creates `rho_home`, private to this user, if it is missing, then returns
-/// its canonical path, which is what [`DaemonPaths::resolve`] takes.
-///
-/// Every spelling of one home (relative, a trailing slash, `//`, `.`, `..`, a
-/// symlink) shares the home's one lock, so it must also name the same socket.
-/// Canonicalizing only after the home exists keeps that true for a daemon
-/// that creates its home, and keeps two relative homes in different
-/// directories apart.
-pub(crate) fn real_home(rho_home: &Path) -> io::Result<PathBuf> {
-    platform::create_private_dir(rho_home)?;
-    fs::canonicalize(rho_home)
 }

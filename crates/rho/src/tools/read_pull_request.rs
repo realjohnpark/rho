@@ -14,20 +14,26 @@ use rho_sdk::{
 use serde_json::json;
 
 use super::sdk_registry::StaticToolBundle;
-use crate::app::{
-    prompt_content::fence_context,
-    pull_requests::{unix_ms, PullRequestInbox},
-};
+use crate::app::unix_ms;
+use rho_bot::ChannelSession;
+use rho_other_agents::context_fence::fence_context;
+use rho_pull_requests::PullRequestInbox;
 
 struct ReadPullRequest {
     inbox: PullRequestInbox,
+    channel: Option<ChannelSession>,
     max_output_bytes: usize,
 }
 
 /// Reached through `codemode`.
-pub(super) fn bundle(inbox: PullRequestInbox, max_output_bytes: usize) -> StaticToolBundle {
+pub(super) fn bundle(
+    inbox: PullRequestInbox,
+    channel: Option<ChannelSession>,
+    max_output_bytes: usize,
+) -> StaticToolBundle {
     let tool = ReadPullRequest {
         inbox,
+        channel,
         max_output_bytes,
     };
     StaticToolBundle::script_only(
@@ -62,7 +68,9 @@ impl Tool for ReadPullRequest {
     fn call<'a>(&'a self, invocation: ToolInvocation, _context: ToolContext) -> ToolFuture<'a> {
         Box::pin(async move {
             let target = super::pull_request::target(invocation.arguments())?;
-            let read = self.inbox.read(target, unix_ms()).await;
+            let now = unix_ms();
+            let inbox = super::pull_request::for_call(&self.inbox, self.channel.as_ref()).await;
+            let read = inbox.read(target, now).await;
             let text = read.map_err(super::pull_request::refused)?;
             let fenced = fence_context(
                 "pull-request",

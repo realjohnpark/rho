@@ -24,11 +24,11 @@ use super::{
 };
 use crate::{
     app::{model_refresh, session_options::model_choices},
-    claude_runtime::models::{
-        offered_models, CLAUDE_CODE_SOURCE_LABEL, CLAUDE_DEFAULT_MODEL_BADGE,
-    },
     config::{provider_auths_with_credentials, Config},
     credential_store::AppCredentialStore,
+};
+use rho_other_agents::claude_runtime::models::{
+    offered_models, CLAUDE_CODE_SOURCE_LABEL, CLAUDE_DEFAULT_MODEL_BADGE,
 };
 
 /// Answers `rho/model/list` with the models `params`' client may pick now,
@@ -177,7 +177,7 @@ pub(super) async fn refresh_after_sign_in(
     // The OS store's cache would still miss the credential just saved.
     AppCredentialStore::reread_external_logins();
     let store = Arc::clone(&credentials);
-    let available = crate::credential_store::read_off_workers(move || {
+    let available = rho_other_agents::read_worker::read_off_workers(move || {
         provider_auths_with_credentials(descriptor.name, store.as_ref())
     })
     .await

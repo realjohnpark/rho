@@ -24,7 +24,9 @@ use super::acp;
 #[cfg(feature = "browser")]
 use super::browser_cli;
 use super::{
-    agent_binding::{root_host_tools, AgentBinder, AgentInvocation, AgentRole, LaunchTools},
+    agent_binding::{
+        root_host_tools, settlement, AgentBinder, AgentInvocation, AgentRole, LaunchTools,
+    },
     automation, bot_cli, cli_config,
     config_repository::ConfigRepository,
     daemon_cli, doctor_cli, forge_cli, interactive, login, machines_cli, mcp_cli, plugins_cli,
@@ -32,23 +34,34 @@ use super::{
     sessions_cli, triggers_cli, workflow_cli, worktrees_cli,
 };
 
+/// The most threads the daemon blocks at once. Each running codemode script
+/// takes one until it ends, and so does a turn that waits for the disk. Once
+/// all are taken, no session goes on.
+const DAEMON_BLOCKING_THREADS: usize = 4096;
+
 /// The runtime [`run`] runs `cli` on: a thread per core, but only the calling
 /// thread for the workflow planner worker. Each further thread takes about
 /// 64 MiB of address space for its memory arena, so on a machine with many
 /// cores they alone would exceed the worker's address-space limit.
 pub fn runtime(cli: &Cli) -> io::Result<tokio::runtime::Runtime> {
+    if daemon_cli::runs_daemon(cli.command.as_ref()) {
+        crate::daemon::limit_memory_arenas();
+    }
     let mut builder = if workflow_cli::planner_worker_requested(cli) {
         tokio::runtime::Builder::new_current_thread()
     } else {
         tokio::runtime::Builder::new_multi_thread()
     };
+    if daemon_cli::runs_daemon(cli.command.as_ref()) {
+        builder.max_blocking_threads(DAEMON_BLOCKING_THREADS);
+    }
     builder.enable_all().build()
 }
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let daemon = daemon_cli::runs_daemon(cli.command.as_ref());
     if !daemon {
-        crate::logging::install_from_env();
+        crate::logging::install_from_env(&cli);
     }
     // `rho update` on Windows moves the rho it replaces aside; a later run
     // removes it once nothing runs it, and what a killed update staged.
@@ -62,7 +75,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // Before config or anything else: the agent that started it speaks MCP
     // on its stdio, and the relay only passes that on.
     if let Some(Command::SessionTools(args)) = &cli.command {
-        use crate::acp_runtime::agent_tools::bridge::{relay, TOKEN_ENV};
+        use rho_other_agents::acp_runtime::agent_tools::bridge::{relay, TOKEN_ENV};
         let token =
             std::env::var(TOKEN_ENV).map_err(|_| anyhow::anyhow!("{TOKEN_ENV} is not set"))?;
         return relay(&args.endpoint, &token).await;
@@ -112,7 +125,7 @@ fn upgrade_2x_config(cli: &Cli) -> anyhow::Result<()> {
     let config_path = ConfigRepository::new(cli.config.clone()).configured_path()?;
     let upgraded = crate::config::upgrade_2x(
         &config_path,
-        &crate::paths::rho_dir()?,
+        &rho_other_agents::paths::rho_dir()?,
         crate::credential_store::save_migrated_web_search_keys,
     )
     .with_context(|| format!("could not update 2.x config {}", config_path.display()))?;
@@ -154,10 +167,10 @@ async fn run_startup(cli: Cli) -> anyhow::Result<()> {
     } = prepare_startup(cli).await?;
 
     validate_terminal_mode(&cli)?;
-    let cli_config::SettledConfig {
+    let settlement::SettledConfig {
         config,
         diagnostics,
-    } = cli_config::settle_bound_config(
+    } = settlement::settle_bound_config(
         config,
         &bound_agent,
         Arc::new(crate::credential_store::AppCredentialStore),
@@ -321,13 +334,16 @@ async fn dispatch_early_command(cli: &Cli) -> anyhow::Result<EarlyDispatch> {
         // agy, the Devin CLI and kiro-cli own their sign-ins; Rho config and the
         // credential store are not involved.
         let antigravity = |provider: &str| {
-            provider.eq_ignore_ascii_case(crate::antigravity_runtime::ANTIGRAVITY_LABEL_NAME)
+            provider
+                .eq_ignore_ascii_case(rho_other_agents::antigravity_runtime::ANTIGRAVITY_LABEL_NAME)
         };
         let kiro = |provider: &str| {
-            provider.eq_ignore_ascii_case(crate::agent::AgentRuntime::Kiro.as_str())
+            provider
+                .eq_ignore_ascii_case(rho_other_agents::agent_runtime::AgentRuntime::Kiro.as_str())
         };
         let devin = |provider: &str| {
-            provider.eq_ignore_ascii_case(crate::agent::AgentRuntime::Devin.as_str())
+            provider
+                .eq_ignore_ascii_case(rho_other_agents::agent_runtime::AgentRuntime::Devin.as_str())
         };
         match command {
             login::LoginCommand::Cli {
@@ -344,7 +360,7 @@ async fn dispatch_early_command(cli: &Cli) -> anyhow::Result<EarlyDispatch> {
                 if antigravity(provider) =>
             {
                 return Ok(EarlyDispatch::Handled(
-                    crate::antigravity_runtime::auth::login().await,
+                    rho_other_agents::antigravity_runtime::auth::login().await,
                 ));
             }
             login::LoginCommand::Cli {
@@ -361,14 +377,14 @@ async fn dispatch_early_command(cli: &Cli) -> anyhow::Result<EarlyDispatch> {
                 if kiro(provider) =>
             {
                 return Ok(EarlyDispatch::Handled(
-                    crate::kiro_runtime::auth::login().await,
+                    rho_other_agents::kiro_runtime::auth::login().await,
                 ));
             }
             login::LoginCommand::Cli { provider, .. }
             | login::LoginCommand::AcpTerminal { auth: provider }
                 if devin(provider) =>
             {
-                use crate::devin_runtime::executable::LoginFlow;
+                use rho_other_agents::devin_runtime::executable::LoginFlow;
                 // A device code is how `rho login` signs in without a
                 // browser here; the Devin CLI's way is a pasted token.
                 let flow = if matches!(
@@ -385,7 +401,7 @@ async fn dispatch_early_command(cli: &Cli) -> anyhow::Result<EarlyDispatch> {
                     )
                 };
                 return Ok(EarlyDispatch::Handled(
-                    crate::devin_runtime::auth::login(flow).await,
+                    rho_other_agents::devin_runtime::auth::login(flow).await,
                 ));
             }
             login::LoginCommand::Cli { .. } | login::LoginCommand::AcpTerminal { .. } => {}
@@ -404,7 +420,7 @@ async fn dispatch_early_command(cli: &Cli) -> anyhow::Result<EarlyDispatch> {
 
 struct PreparedStartup {
     cli: Cli,
-    /// The config to settle (see [`cli_config::settle_bound_config`]): the
+    /// The config to settle (see [`settlement::settle_bound_config`]): the
     /// bound agent's own when it runs on rho, else the launch config with
     /// CLI overrides.
     config: crate::config::Config,
@@ -418,7 +434,7 @@ struct PreparedStartup {
     timeout: Option<Duration>,
     bound_agent: super::agent_binding::BoundAgent,
     bound_reasoning_source: rho_providers::model::ReasoningRequestSource,
-    provider_refresh: cli_config::ProviderRefreshStatus,
+    provider_refresh: settlement::ProviderRefreshStatus,
     added_dirs: crate::added_dirs::AddedDirs,
 }
 
@@ -454,14 +470,14 @@ async fn prepare_startup(cli: Cli) -> anyhow::Result<PreparedStartup> {
     // servers included, so the process moves into it. The paths the person
     // typed still resolve against the directory they typed them in.
     let (cwd, output_file, config_repository) = if worktree {
-        let workspace = crate::paths::canonicalize(&cwd)?;
+        let workspace = rho_other_agents::paths::canonicalize(&cwd)?;
         let output_file = output_file.map(|path| workspace.join(path));
         let config_repository = match &config_path {
             Some(path) if path.is_relative() => ConfigRepository::new(Some(absolute_config)),
             Some(_) | None => config_repository,
         };
-        let root = crate::worktree::root(&crate::paths::rho_dir()?);
-        let start = crate::worktree::Start::of(&config);
+        let root = crate::worktree::root(&rho_other_agents::paths::rho_dir()?);
+        let start = crate::worktree::Start::of(config.worktree_from_remote);
         let added = {
             // The person asks for it themselves.
             let allowed = crate::worktree::Allowed::All;
@@ -509,12 +525,12 @@ async fn prepare_startup(cli: Cli) -> anyhow::Result<PreparedStartup> {
     let provider_refresh = cli_config::refresh_model_cache(&cli, &config, &store).await?;
     let permission_mode_before_override = config.permission_mode;
     let config_changed = cli_config::apply_overrides(&mut config, &cli, &store)?;
-    cli_config::prepare_model_metadata(&config, Arc::new(store), &provider_refresh).await;
+    settlement::prepare_model_metadata(&config, Arc::new(store), &provider_refresh).await;
     // Full models.dev snapshot fills in the background for subagent and status
     // labels. Interactive sessions stay cache-only on the first frame, then
     // rewrite the startup prompt once if hydrate lands before the first request.
     tokio::spawn(rho_providers::model::models_dev::ensure_models_dev_catalog());
-    cli_config::normalize_reasoning(
+    settlement::normalize_reasoning(
         &mut config,
         if cli.reasoning.is_some() {
             rho_providers::model::ReasoningRequestSource::Explicit
@@ -638,7 +654,7 @@ struct InteractiveStartup<'a> {
 }
 
 async fn run_interactive_startup(startup: InteractiveStartup<'_>) -> anyhow::Result<()> {
-    let settings = crate::tui::TuiSettings::load(&crate::paths::rho_dir()?)?;
+    let settings = crate::tui::TuiSettings::load(&rho_other_agents::paths::rho_dir()?)?;
     let pending_update_notice = settings
         .check_for_updates
         .then(|| tokio::spawn(update::update_notice(env!("CARGO_PKG_VERSION"))));

@@ -12,8 +12,8 @@ use crate::{
     session::{
         DeleteOptions, Session, SessionInUse, SessionOrigin, SessionProvenance, SessionTarget,
     },
-    subagent::RunState,
 };
+use rho_other_agents::subagent::RunState;
 
 fn create_session(root: &Path, cwd: &Path, id: &str) -> Session {
     Session::create_with_id_in_root(root, cwd, id, None, SessionOrigin::Interactive.into()).unwrap()
@@ -65,7 +65,7 @@ fn delete_takes_child_sessions_recursively() {
     ];
     for (label, targets, expected_deleted, expected_gone) in cases {
         let home = tempfile::tempdir().unwrap();
-        let root = crate::paths::canonicalize(home.path()).unwrap();
+        let root = rho_other_agents::paths::canonicalize(home.path()).unwrap();
         let sessions = crate::session::session_root_in(&root);
         let subagents = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();

@@ -22,6 +22,43 @@ fn states(records: Vec<JobRecord>) -> Vec<(JobId, JobState)> {
     states
 }
 
+// Covers: a job refused before it was added, or whose deleted session's
+// worktree is gone, is off the disk before anyone is told. A daemon killed
+// right then would list a session that never was, or keep the record.
+// Owner: daemon job registry.
+#[test]
+fn a_job_that_goes_is_waited_for() {
+    let goes: [fn(&JobRegistry, &JobId); 2] = [
+        JobRegistry::forget_unadded,
+        JobRegistry::forget_without_worktree,
+    ];
+    for (goes, added) in goes.into_iter().zip([false, true]) {
+        let home = TempDir::new().unwrap();
+        let store = JobStore::open(home.path()).unwrap();
+        let registry = JobRegistry::open(store.clone());
+        let record = JobRecord {
+            presence: Presence::Deleted,
+            ..JobRecord::new_session(
+                JobId::generate(),
+                PathBuf::from("/work"),
+                rho_sdk::SessionId::new(),
+            )
+        };
+        let id = record.id.clone();
+        registry.save_new(&record).unwrap();
+        if added {
+            registry.add(record).unwrap();
+        }
+        let (told, waited) = std::sync::mpsc::channel();
+        registry.on_wait(move |id| told.send(id.clone()).unwrap());
+
+        goes(&registry, &id);
+
+        assert_eq!(waited.try_iter().collect::<Vec<_>>(), [id]);
+        assert_eq!((registry.list(), store.load().unwrap()), (vec![], vec![]));
+    }
+}
+
 // Covers: a daemon that starts over its predecessor's records lists every
 // one, records each job that was queued, running, or waiting for input as
 // interrupted, on disk as well as in memory, and leaves every other state
@@ -135,8 +172,8 @@ fn a_turn_starts_only_when_none_is_in_progress() {
 }
 
 // Covers: the daemon's stop records a running job as interrupted, on disk
-// too, and refuses every job registered after it, so a run started during
-// the stop is never left listed as running.
+// too, and refuses every job registered after it, writing no file of it, so
+// a run started during the stop is never left listed as running.
 // Owner: daemon job registry stop.
 #[test]
 fn a_closed_registry_interrupts_its_turns_and_takes_no_new_jobs() {
@@ -156,6 +193,7 @@ fn a_closed_registry_interrupts_its_turns_and_takes_no_new_jobs() {
     registry.register(running).unwrap();
 
     registry.close();
+    registry.on_flush(|| panic!("a refused job is written"));
 
     assert!(matches!(
         registry.register(job(JobState::Queued)),
@@ -335,8 +373,10 @@ fn only_a_restart_marks_the_turns_it_interrupts_to_continue() {
             }
         }
 
-        let next_start = JobRegistry::open(store.clone()).take_restart_interrupted();
-        let start_after = JobRegistry::open(store).take_restart_interrupted();
+        let next_start = JobRegistry::open(store.clone())
+            .take_restart_interrupted()
+            .resume;
+        let start_after = JobRegistry::open(store).take_restart_interrupted().resume;
 
         taken.push((name, next_start, start_after));
         expected.push((
@@ -346,6 +386,37 @@ fn only_a_restart_marks_the_turns_it_interrupts_to_continue() {
         ));
     }
     assert_eq!(taken, expected);
+}
+
+// Covers: a restart gives up on a disk that takes no write before it marked
+// the turns it interrupted, so none of them goes on after it.
+// Owner: daemon job registry stop and startup.
+#[test]
+fn a_restart_leaves_no_interrupted_turn_unmarked() {
+    let home = TempDir::new().unwrap();
+    let store = JobStore::open(home.path()).unwrap();
+    let registry = JobRegistry::open(store.clone());
+    let session = rho_sdk::SessionId::new();
+    let turn = TurnRecord {
+        began: true,
+        continues_after_restart: true,
+        ..TurnRecord::starting(/*key*/ None)
+    };
+    let job = JobRecord {
+        state: JobState::Running,
+        turn: Some(turn),
+        ..JobRecord::new_session(JobId::generate(), PathBuf::from("/work"), session.clone())
+    };
+    registry.register(job).unwrap();
+    store.all_saved();
+    registry.stopping_for(crate::daemon::Ending::Restart);
+    store.writer.take_no_write();
+    store.limit_waits(std::time::Instant::now());
+
+    registry.close();
+
+    let next = JobRegistry::open(JobStore::open(home.path()).unwrap());
+    assert_eq!(next.take_restart_interrupted().resume, [session]);
 }
 
 // Covers: an upgrade closes the registry only while no job is in progress,
@@ -462,7 +533,8 @@ fn a_session_reopens_on_its_latest_job_unless_one_writes_it() {
 // Covers: a session list keeps the sessions whose worktree a reopen adds
 // back, one worktree or a folder of them, by the workspace they are saved in,
 // which may be below the worktree; not one whose worktree is on disk or was
-// removed by hand, nor one whose removal only an older job recorded.
+// removed by hand, nor one whose removal only an older job recorded. It also
+// keeps a session that worked in another's worktree the daemon removed.
 // Owner: daemon job registry, pruned worktrees.
 #[test]
 fn pruned_worktrees_are_those_a_reopen_adds_back() {
@@ -483,6 +555,9 @@ fn pruned_worktrees_are_those_a_reopen_adds_back() {
         record.set_removed_worktree(removed);
         record
     };
+    let in_folder = |session: &rho_sdk::SessionId, folder: &str| {
+        JobRecord::new_session(JobId::generate(), folder.into(), session.clone())
+    };
     let single = Removed::Worktree(RemovedWorktree {
         commit: "abc".to_owned(),
         branch: None,
@@ -494,7 +569,8 @@ fn pruned_worktrees_are_those_a_reopen_adds_back() {
         commit: "abc".to_owned(),
         branch: None,
     }]);
-    let [one, several, on_disk, moved_on] = std::array::from_fn(|_| rho_sdk::SessionId::new());
+    let [one, several, on_disk, moved_on, guest, beside] =
+        std::array::from_fn(|_| rho_sdk::SessionId::new());
     let home = TempDir::new().unwrap();
     let registry = JobRegistry::open(JobStore::open(home.path()).unwrap());
     for record in [
@@ -504,6 +580,8 @@ fn pruned_worktrees_are_those_a_reopen_adds_back() {
         job(&on_disk, 1, None),
         job(&moved_on, 1, Some(single)),
         job(&moved_on, 2, None),
+        in_folder(&guest, "/worktrees/shop/api"),
+        in_folder(&beside, "/worktrees/shop-2"),
     ] {
         registry.register(record).unwrap();
     }
@@ -513,7 +591,8 @@ fn pruned_worktrees_are_those_a_reopen_adds_back() {
         registry.pruned_worktrees(),
         HashMap::from([
             (one.to_string(), workspace.clone()),
-            (several.to_string(), workspace),
+            (several.to_string(), workspace.clone()),
+            (guest.to_string(), workspace),
         ])
     );
 }
@@ -524,7 +603,8 @@ fn pruned_worktrees_are_those_a_reopen_adds_back() {
 // Owner: daemon job registry, session grants.
 #[test]
 fn a_turns_grant_is_kept_on_its_jobs_record_across_daemons() {
-    use crate::caller_context::{Access, CallerContext, Scope, Workspaces};
+    use crate::caller_context::{Access, CallerContext, Scope};
+    use rho_other_agents::grant_limits::Workspaces;
     let home = TempDir::new().unwrap();
     let registry = JobRegistry::open(JobStore::open(home.path()).unwrap());
     let job = JobRecord::new_session(
@@ -596,7 +676,8 @@ fn a_sessions_next_input_id_is_kept_on_its_jobs_record_across_daemons() {
 // Owner: daemon job registry, session grants.
 #[test]
 fn a_jobs_grant_never_exceeds_its_limit() {
-    use crate::caller_context::{Access, CallerContext, Scope, Workspaces};
+    use crate::caller_context::{Access, CallerContext, Scope};
+    use rho_other_agents::grant_limits::Workspaces;
     let only = |root: &str| Workspaces::Only(vec![PathBuf::from(root)]);
     let limit = CallerContext {
         depth: 2,
@@ -688,7 +769,8 @@ fn a_jobs_grant_never_exceeds_its_limit() {
 // Owner: daemon job registry, session grants and starters.
 #[test]
 fn a_run_runs_under_the_session_whose_turn_runs_it() {
-    use crate::caller_context::{Access, CallerContext, Scope, Workspaces};
+    use crate::caller_context::{Access, CallerContext, Scope};
+    use rho_other_agents::grant_limits::Workspaces;
     let home = TempDir::new().unwrap();
     let registry = JobRegistry::open(JobStore::open(home.path()).unwrap());
     let limited = CallerContext {
@@ -708,7 +790,7 @@ fn a_run_runs_under_the_session_whose_turn_runs_it() {
     let workflow = JobRecord::new_workflow(
         session.id.clone(),
         PathBuf::from("/work"),
-        crate::workflow::RunId::new(),
+        rho_workflow::RunId::fresh(),
     );
     let subagent = |parent: JobId| {
         JobRecord::new_subagent(
@@ -773,7 +855,8 @@ fn a_run_runs_under_the_session_whose_turn_runs_it() {
 #[test]
 fn only_the_starting_session_may_answer_with_write_access() {
     use super::AnswerRefused::{NoGrant, NotStarter, ReadOnly};
-    use crate::caller_context::{Access, CallerContext, Scope, Workspaces};
+    use crate::caller_context::{Access, CallerContext, Scope};
+    use rho_other_agents::grant_limits::Workspaces;
     let home = TempDir::new().unwrap();
     let registry = JobRegistry::open(JobStore::open(home.path()).unwrap());
     let grant = |access| CallerContext {
@@ -1005,7 +1088,7 @@ fn a_deleted_session_takes_its_job_and_its_subagents() {
     let drive = ended(JobRecord::new_workflow(
         deleted_job.id.clone(),
         workspace.clone(),
-        crate::workflow::RunId::new(),
+        rho_workflow::RunId::fresh(),
     ));
     let node = subagent(&drive);
     let stay = states(vec![started.clone(), drive.clone(), node.clone()]);
@@ -1014,7 +1097,7 @@ fn a_deleted_session_takes_its_job_and_its_subagents() {
     }
     let registry = JobRegistry::open(store.clone());
 
-    registry.forget_session(&deleted).unwrap();
+    registry.forget_sessions(&[&deleted]).unwrap();
 
     assert_eq!(states(registry.list()), stay);
     assert_eq!(states(store.load().unwrap()), stay);
@@ -1052,7 +1135,7 @@ fn a_deleted_sessions_kept_job_holds_no_text() {
         .unwrap();
     let registry = JobRegistry::open(store.clone());
 
-    registry.forget_session(&id).unwrap();
+    registry.forget_sessions(&[&id]).unwrap();
 
     let expected = JobRecord {
         presence: Presence::Deleted,
@@ -1061,4 +1144,47 @@ fn a_deleted_sessions_kept_job_holds_no_text() {
     };
     assert_eq!(store.load().unwrap(), [expected]);
     assert!(registry.untold_ends(&starter, |_| false).is_empty());
+}
+
+// Covers: a restart owes one wake to a starter, not one per interrupted
+// child, and neither a stop nor a later restart can wake it for them.
+// Owner: daemon job recovery.
+#[test]
+fn a_restart_wakes_the_starter_once_without_continuing_its_children() {
+    use crate::daemon::Ending;
+
+    for ending in [Ending::Restart, Ending::Stop] {
+        let home = TempDir::new().unwrap();
+        let store = JobStore::open(home.path()).unwrap();
+        let jobs = JobRegistry::open(store.clone());
+        let starter = rho_sdk::SessionId::new();
+        for _ in 0..2 {
+            let mut child = JobRecord::new_session(
+                JobId::generate(),
+                PathBuf::from("/work"),
+                rho_sdk::SessionId::new(),
+            );
+            child.state = JobState::Running;
+            child.turn = Some(TurnRecord {
+                began: true,
+                starter: Some(Addressed::Here(starter.clone())),
+                ..TurnRecord::starting(/*key_digest*/ None)
+            });
+            jobs.register(child).unwrap();
+        }
+        jobs.stopping_for(ending);
+        jobs.close();
+        let next = JobRegistry::open(store.clone());
+        let work = next.take_restart_interrupted();
+        assert!(work.resume.is_empty());
+        let wakes = work.starters;
+        if matches!(ending, Ending::Restart) {
+            assert_eq!(wakes.len(), 1);
+            assert_eq!(wakes[&starter].len(), 2);
+        } else {
+            assert!(wakes.is_empty());
+        }
+        let later = JobRegistry::open(store);
+        assert!(later.take_restart_interrupted().starters.is_empty());
+    }
 }

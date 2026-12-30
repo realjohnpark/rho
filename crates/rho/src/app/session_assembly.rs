@@ -34,8 +34,11 @@ use super::{
     },
 };
 use crate::{
-    config::Config, diagnostics::RuntimeDiagnostics, permission::SessionWriteLog,
-    sdk_config::SdkBootstrapOptions, tools::sdk_registry::AppToolSet,
+    config::Config,
+    diagnostics::RuntimeDiagnostics,
+    permission_policy::{tool_workspace, SessionWriteLog},
+    sdk_config::SdkBootstrapOptions,
+    tools::sdk_registry::AppToolSet,
 };
 
 /// Everything a caller must supply to assemble a session, including the three
@@ -51,7 +54,7 @@ pub(super) struct SessionAssemblyOptions<'a, ExtendTools, Approval, Options> {
     /// The session's A2UI surfaces, when its host's clients draw them.
     pub(crate) surfaces: Option<crate::tools::ui::SurfaceHost>,
     /// The session's side of the daemon's pull request service.
-    pub(crate) pull_requests: Option<crate::app::pull_requests::PullRequestInbox>,
+    pub(crate) pull_requests: Option<rho_pull_requests::PullRequestInbox>,
     /// The session's side of the daemon's triggers.
     pub(crate) triggers: Option<crate::app::triggers::TriggerInbox>,
     /// The session's way to the daemon's browser.
@@ -86,7 +89,7 @@ pub(super) struct SessionAssemblyOptions<'a, ExtendTools, Approval, Options> {
     /// them at once.
     pub model_requests: Option<Arc<dyn rho_sdk::ModelRequestGate>>,
     /// The bot channel the session answers in, which decides what it may do.
-    pub channel: Option<crate::app::bot::ChannelSession>,
+    pub channel: Option<rho_bot::ChannelSession>,
     /// Adds caller-owned tools after shared assembly.
     pub extend_tools: ExtendTools,
     /// Host instructions retained across model-specific behavioral replacement.
@@ -293,7 +296,7 @@ where
             // one need not be in the process-wide set.
             let providers = login_config.providers.clone();
             let options = sdk_options.provider;
-            crate::credential_store::read_off_workers(move || {
+            rho_other_agents::read_worker::read_off_workers(move || {
                 let _scope = providers
                     .thread_scope()
                     .map_err(|error| ModelError::InvalidResponse(error.to_string()))?;
@@ -322,9 +325,10 @@ where
     };
     let live_provider = Arc::clone(&provider);
     let workspace_root = sdk_options.workspace.root.clone();
-    let workspace = config
-        .permission_mode
-        .tool_workspace(sdk_options.workspace.build_workspace(added_dirs)?);
+    let workspace = tool_workspace(
+        config.permission_mode,
+        sdk_options.workspace.build_workspace(added_dirs)?,
+    );
     let ToolsAndPrompt {
         tools: tool_set,
         prompt,

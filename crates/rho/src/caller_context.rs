@@ -18,13 +18,14 @@
 //! limits on the sessions it starts. Neither is a sandbox: a session with a
 //! shell can reach the daemon's socket directly.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::ffi::OsString;
 
 use anyhow::Context;
-use rho_protocol::ClientEnvironment;
 use serde::{Deserialize, Serialize};
 
-use crate::{client_variables, permission::PermissionMode};
+use rho_other_agents::grant_limits::{ModeCap, Workspaces};
+#[cfg(test)]
+use rho_other_agents::permission::PermissionMode;
 
 /// The variable that carries a session's nesting depth to the processes it
 /// starts. A session a person starts has none, depth 0.
@@ -45,19 +46,8 @@ pub(crate) const ENV_NAMES: [&str; 2] = [SESSION_DEPTH_ENV, SESSION_SCOPE_ENV];
 /// a prompt it says whose shell sent it.
 pub(crate) const SESSION_ID_ENV: &str = "RHO_SESSION_ID";
 
-/// `environment` without what says which session a process is of, which the
-/// daemon's own has when a command of one started it: for what the daemon
-/// runs for a person's login or for another machine, which are in none.
-pub(crate) fn outside_sessions(environment: ClientEnvironment) -> ClientEnvironment {
-    let of_session = |name: &str| {
-        let mut names = ENV_NAMES.iter().chain([&SESSION_ID_ENV]);
-        names.any(|of_session| client_variables::same_name(name, of_session))
-    };
-    environment
-        .into_iter()
-        .filter(|(name, _)| !of_session(name))
-        .collect()
-}
+/// Excluded from the process environment when running outside a session.
+pub(crate) const SESSION_NAMES: &[&str] = &[SESSION_DEPTH_ENV, SESSION_SCOPE_ENV, SESSION_ID_ENV];
 
 /// The key of the context in a request's `_meta`, and of the experimental
 /// capability a server declares to say it reads it. A client sends the
@@ -87,63 +77,6 @@ impl Access {
     }
 }
 
-/// The workspaces a grant reaches.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Workspaces {
-    Any,
-    /// These directories and everything under them, as canonical paths,
-    /// or, for a linked machine's, as named for it (`rho mcp token rotate
-    /// --machine NAME:PATH`), which that machine holds its resolved
-    /// workspaces to.
-    Only(Vec<PathBuf>),
-}
-
-impl Workspaces {
-    /// Whether `workspace`, a canonical path, is one the grant reaches,
-    /// however each is written: a Windows root and workspace, here or on a
-    /// linked machine, may differ by the verbatim prefix or by separators.
-    pub(crate) fn allows(&self, workspace: &std::path::Path) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Only(allowed) => allowed
-                .iter()
-                .any(|root| crate::paths::is_within(workspace, root)),
-        }
-    }
-
-    /// The workspaces either reaches.
-    pub(crate) fn union(&self, other: &Self) -> Self {
-        match (self, other) {
-            (Self::Any, _) | (_, Self::Any) => Self::Any,
-            (Self::Only(left), Self::Only(right)) => {
-                let mut either: Vec<PathBuf> = left.iter().chain(right).cloned().collect();
-                either.sort();
-                either.dedup();
-                Self::Only(either)
-            }
-        }
-    }
-
-    /// The workspaces both reach: of two nested roots, the deeper one.
-    fn intersect(&self, other: &Self) -> Self {
-        match (self, other) {
-            (Self::Any, reached) | (reached, Self::Any) => reached.clone(),
-            (Self::Only(left), Self::Only(right)) => {
-                let mut both: Vec<PathBuf> = left
-                    .iter()
-                    .filter(|root| other.allows(root))
-                    .chain(right.iter().filter(|root| self.allows(root)))
-                    .cloned()
-                    .collect();
-                both.sort();
-                both.dedup();
-                Self::Only(both)
-            }
-        }
-    }
-}
-
 /// The most a caller may do through session control: its access, the
 /// workspaces it reaches, and, for a line of sessions a linked machine
 /// started (`docs/mesh.md`), that machine and the most permissive mode its
@@ -169,53 +102,6 @@ pub(crate) struct Scope {
     /// carried down the line it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) max_mode: Option<ModeCap>,
-}
-
-/// The most permissive permission mode a scope lets the sessions it starts
-/// or prompts run in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub(crate) struct ModeCap(pub(crate) PermissionMode);
-
-impl ModeCap {
-    /// What stands in for a mode nobody knows.
-    pub(crate) const STRICTEST: Self = Self(PermissionMode::Plan);
-
-    /// Whether a session in `mode` runs within the cap.
-    pub(crate) fn allows(self, mode: PermissionMode) -> bool {
-        mode.restrictiveness_rank() <= self.0.restrictiveness_rank()
-    }
-
-    /// The cap a wire grant names, `mode`: one this rho does not know is
-    /// read as the most restrictive, never as no cap.
-    pub(crate) fn from_wire(mode: rho_protocol::PermissionMode) -> Self {
-        PermissionMode::try_from(mode).map_or(Self::STRICTEST, Self)
-    }
-
-    /// The more restrictive of two caps.
-    pub(crate) fn lower(self, other: Self) -> Self {
-        if other.0.restrictiveness_rank() < self.0.restrictiveness_rank() {
-            other
-        } else {
-            self
-        }
-    }
-}
-
-impl TryFrom<String> for ModeCap {
-    type Error = String;
-
-    fn try_from(mode: String) -> Result<Self, String> {
-        mode.parse()
-            .map(Self)
-            .map_err(|_| format!("{mode:?} is not a permission mode"))
-    }
-}
-
-impl From<ModeCap> for String {
-    fn from(cap: ModeCap) -> Self {
-        cap.0.as_str().to_owned()
-    }
 }
 
 impl Scope {
@@ -361,7 +247,7 @@ impl CallerContext {
     /// without its limits.
     pub(crate) fn to_send(
         capabilities: &rmcp::model::ServerCapabilities,
-        environment: &crate::session_environment::Ambient,
+        environment: &rho_other_agents::ambient::Ambient,
     ) -> anyhow::Result<Option<Self>> {
         if !Self::accepted_by(capabilities) {
             return Ok(None);
@@ -428,24 +314,6 @@ impl From<CallerContext> for rho_protocol::SessionGrant {
             workspaces: workspaces.into(),
             origin,
             max_permission_mode: max_mode.map(|cap| cap.0.into()),
-        }
-    }
-}
-
-impl From<rho_protocol::GrantWorkspaces> for Workspaces {
-    fn from(workspaces: rho_protocol::GrantWorkspaces) -> Self {
-        match workspaces {
-            rho_protocol::GrantWorkspaces::Any => Self::Any,
-            rho_protocol::GrantWorkspaces::Only(roots) => Self::Only(roots),
-        }
-    }
-}
-
-impl From<Workspaces> for rho_protocol::GrantWorkspaces {
-    fn from(workspaces: Workspaces) -> Self {
-        match workspaces {
-            Workspaces::Any => Self::Any,
-            Workspaces::Only(roots) => Self::Only(roots),
         }
     }
 }

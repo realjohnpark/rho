@@ -2,8 +2,7 @@ use std::time::Duration;
 
 use pretty_assertions::assert_eq;
 
-use super::super::{Config, ConfigWarning};
-use crate::compaction::{CompactionLevels, CompactionPercents};
+use super::super::{CompactionLevels, CompactionPercents, Config, ConfigWarning};
 use rho_providers::reasoning::ReasoningLevel;
 
 fn parse_settings(text: &str) -> anyhow::Result<(Config, Vec<ConfigWarning>)> {
@@ -520,7 +519,7 @@ auth = "anthropic-api-key"
 
     assert_eq!(
         config
-            .internal_agent_model(crate::agent::ADVISOR_AGENT_ID)
+            .internal_agent_model(crate::config::agent_keys::ADVISOR_AGENT_ID)
             .map(|selection| selection.target.clone()),
         Some(crate::config::InternalAgentTarget::ClaudeCli {
             model: Some("opus".into())
@@ -704,7 +703,7 @@ auth = "api-key"
     .unwrap();
 
     assert_eq!(
-        conversation_triple(&config, crate::agent::ADVISOR_AGENT_ID),
+        conversation_triple(&config, crate::config::agent_keys::ADVISOR_AGENT_ID),
         (
             "anthropic".to_string(),
             "claude-sonnet-4-5".to_string(),

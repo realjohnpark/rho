@@ -18,22 +18,20 @@ use rho_protocol::{
 };
 use rho_providers::auth::browser::{self, BrowserAvailability};
 
+use super::{automation::AutomationExit, automation_protocol::TerminalReason};
 use super::{
-    automation::AutomationExit,
-    automation_protocol::TerminalReason,
-    bot::Refused,
     daemon_cli::{self, Reach},
     inline_rows::{choose, Turn},
-    machines_cli::shown_folder,
     secret_input,
 };
 use crate::{
     caller_context::SESSION_ID_ENV,
     cli::{BotChannelCommand, BotCommand, BotFaceName, BotLevelName, BotServiceName},
     daemon::{ConnectAs, Connection},
-    presentation::label::plural,
-    stdio::stdin_is_terminal,
 };
+use crate::{presentation::label::plural, stdio::stdin_is_terminal};
+use rho_bot::Refused;
+use rho_other_agents::paths::shown_folder;
 
 mod approval;
 mod mode;
@@ -725,7 +723,10 @@ async fn set_can_read(
 
 /// `folder` from the root: a `~` no shell expanded is the home folder.
 fn full(folder: &Path) -> anyhow::Result<PathBuf> {
-    match (folder.strip_prefix("~"), crate::paths::home_dir()) {
+    match (
+        folder.strip_prefix("~"),
+        rho_other_agents::paths::home_dir(),
+    ) {
         (Ok(rest), Some(home)) => Ok(home.join(rest)),
         _ => Ok(std::env::current_dir()?.join(folder)),
     }
@@ -905,7 +906,7 @@ fn can_read_line(channel: &BotChannel) -> String {
         (Some(machine), Some(lead)) => format!("{lead} (lead on {})", machine.name),
         (Some(machine), None) => format!("{}:{}", machine.name, folder.path.display()),
         (None, Some(lead)) => format!("{lead} (lead)"),
-        (None, None) => shown_folder(&folder.path, crate::paths::home_dir().as_deref()),
+        (None, None) => shown_folder(&folder.path, rho_other_agents::paths::home_dir().as_deref()),
     };
     let folders: Vec<_> = channel.can_read.iter().map(shown).collect();
     match folders.is_empty() {

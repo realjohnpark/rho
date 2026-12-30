@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use super::{DraftOptions, LaunchFlag, SettingOrigin, SettingOrigins};
 use crate::{
-    agent::PERMISSION_CLASSIFIER_AGENT_ID,
+    config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID,
     config::{AuthOrigin, Config, InternalAgentModelConfig},
-    permission::PermissionMode,
 };
+use rho_other_agents::permission::PermissionMode;
 
 fn draft(provider: &str, model: &str, auth: &str) -> DraftOptions {
     let config = Config::with_model(provider, model, auth);

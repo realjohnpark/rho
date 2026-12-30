@@ -288,7 +288,8 @@ that strips the output from notebooks, what it left out of your commits goes
 too.
 
 If you reopen a daemon session later, the daemon restores its worktree on the
-branch. A worktree no session owns doesn't come back.
+branch, also when you started the session in another one's worktree. A worktree
+no session owns doesn't come back.
 
 A folder there that holds worktrees of several repositories is
 [one thing](/daemon#sessions-in-worktrees): it goes only when all of this is
@@ -338,8 +339,8 @@ Delete 1 worktree? [y/N]
   amended, aren't counted, and git keeps nothing that names them after.
 - If you reopen the session, Rho adds its worktree back on the branch it had
   checked out, without the uncommitted changes.
-  Other sessions that worked in the folder, such as its forks, can't open
-  until it is back. A worktree no session owns doesn't come back.
+  Reopening another session that worked in the folder, such as its forks, adds
+  it back too. A worktree no session owns doesn't come back.
 - A worktree that changed after Rho described it stays, and Rho asks again with
   what it holds now.
 - Folders left over in `~/.rho/worktrees/` that are no longer git worktrees can
@@ -438,7 +439,7 @@ API-key providers are usually easier to configure interactively with `/login` in
 
 `rho update` looks up the latest Rho release and dispatches to the detected installation method. It asks GitHub's website first, which doesn't count against the GitHub API's hourly limit, and the API only when the website names no complete release. It never offers a release whose files for your machine aren't published yet. If the lookup fails, the error says why, such as no connection to GitHub, or that the limit is used up and when it ends.
 
-- Cargo installs run `cargo install rho-coding-agent --locked`, adding `--root <cargo-root>` when the current executable is from a non-default Cargo install root.
+- Cargo installs from crates.io get no new versions there, so `rho update` prints the command that [switches to the installer](/installation#switch-from-cargo) for you to run. Where the installer has no Rho, as on an Intel Mac, it runs `cargo install --git https://github.com/matthewyjiang/rho --tag <latest-tag> --locked rho-coding-agent`. Both add `--root <cargo-root>` when the current executable is from a non-default Cargo install root.
 - mise installs run `mise upgrade --global <tool>` for the tool that installed the current executable, such as `github:matthewyjiang/rho`, found with `mise ls --installed --json`. mise keeps that tool's configured version request, so a pinned version stays pinned, and `--global` (mise 2026.10.7 or newer) ignores a project's own request for the same tool.
 - pacman installs run `sudo pacman -Sy mjiang-extras/rho-coding-agent` so pacman can refresh package databases and sync only `rho-coding-agent` from `mjiang-extras`, without performing a full system upgrade. Pacman may prompt for your password.
 - dnf installs, where rpm owns the running executable, run `sudo dnf upgrade --refresh rho-coding-agent`. `--refresh` expires cached repository metadata first, so a just-published release is visible. dnf may prompt for your password.
@@ -447,7 +448,7 @@ API-key providers are usually easier to configure interactively with `/login` in
 
 On Windows, `rho update` runs no command and starts no shell. For an `install.ps1` install it updates itself: it downloads the release's `rho-x86_64-pc-windows-msvc.zip`, checks it against the published SHA-256 as `install.ps1` does, checks that the new `rho.exe` runs, and swaps it in. Windows won't overwrite a running program's file but lets it be renamed, so the running `rho.exe` is renamed to `rho.old-<n>.exe` in the same directory and the new one takes its name. If the new file can't be put in place, the old one is renamed back. A later `rho` command deletes the old file once nothing runs it. For Cargo, mise, and Scoop installs, `rho update` prints the update command for you to run.
 
-A running [daemon](/daemon) moves to the new version without interrupting work. After a Cargo, pacman, dnf, or install-script update, on Windows too, the daemon restarts itself once nothing would be cut short. `rho update` reports the restart, or says what a busy daemon is waiting for. After a mise update, or before printing a Windows update command, `rho update` stops an idle daemon, so the next `rho` command starts the new one. For a busy daemon, it tells you what to run. See [The daemon and services](/installation#the-daemon-and-services).
+A running [daemon](/daemon) moves to the new version without interrupting work. After a pacman, dnf, or install-script update, or a build with Cargo, on Windows too, the daemon restarts itself once nothing would be cut short. `rho update` reports the restart, or says what a busy daemon is waiting for. After a mise update, or before printing a Windows update command, `rho update` stops an idle daemon, so the next `rho` command starts the new one. For a busy daemon, it tells you what to run. See [The daemon and services](/installation#the-daemon-and-services).
 
 Set `RHO_INSTALL_METHOD` to `cargo`, `pacman`, `dnf`, `scoop`, `scoop-global`, or `script` to override detection.
 
@@ -457,7 +458,7 @@ Set `RHO_INSTALL_METHOD` to `cargo`, `pacman`, `dnf`, `scoop`, `scoop-global`, o
 {"current":"3.1.0","latest":"3.1.1","update_available":true,"method":"script","command":"RHO_INSTALL_DIR=... sh -c '...'","needs_terminal":false}
 ```
 
-`method` is `cargo`, `mise`, `pacman`, `dnf`, `scoop`, `scoop-global`, or `script`. `command` is `null` when no update is available. `needs_terminal` is `true` when `rho update` cannot finish unattended: pacman and dnf ask for your sudo password, and on Windows, for every method but `script`, it only prints the command. The daemon's `rho/daemon/update/check` answers with the same fields for its own update, which differs in one case: on Windows it updates a `scoop` install itself, so `needs_terminal` is `false` there, unless a program runs from Scoop's Rho folder, which makes Scoop skip Rho. A `scoop-global` install needs an administrator, so `needs_terminal` stays `true` for it. For a Windows `script` install, `command` is the `install.ps1` command that updates by hand. When the release lookup fails, `--check` exits with status 1. `rho update` then goes on with the install method's command, pinned to `main`, except for a Windows `script` install: it has no release to download, so it changes nothing and exits with status 1 too.
+`method` is `cargo`, `mise`, `pacman`, `dnf`, `scoop`, `scoop-global`, or `script`. `command` is `null` when no update is available. `needs_terminal` is `true` when `rho update` cannot finish unattended: pacman and dnf ask for your sudo password, a Cargo install prints the command that switches to the installer, and on Windows, for every method but `script`, it only prints the command. The daemon's `rho/daemon/update/check` answers with the same fields for its own update, which differs in one case: on Windows it updates a `scoop` install itself, so `needs_terminal` is `false` there, unless a program runs from Scoop's Rho folder, which makes Scoop skip Rho. A `scoop-global` install needs an administrator, so `needs_terminal` stays `true` for it. For a Windows `script` install, `command` is the `install.ps1` command that updates by hand. When the release lookup fails, `--check` exits with status 1. `rho update` then goes on with the install method's command, pinned to `main`, except for a Windows `script` install and a build with Cargo: with no release to download or build, it changes nothing and exits with status 1 too.
 
 ## `rho uninstall`
 
@@ -573,7 +574,7 @@ Rho accepts global options before an optional subcommand. Provider, model, auth,
 | `rho bot add --name <NAME> [--face FACE]` | Create a bot without Discord. Repeat to add another. |
 | `rho bot [--id ID] add discord` | Put the bot on Discord: sign in as it, then choose a channel and who has access there. Without a terminal, reads the token from stdin and only signs in; exits with `75` when the bot is added but could not connect yet, which Rho keeps trying. |
 | `rho bot [--id ID] chat` | Open your Rho chat with the bot in the terminal. |
-| `rho bot [--id ID] set [--name NAME] [--face FACE]` | Change the bot's name or face. |
+| `rho bot [--id ID] set [--name NAME] [--face FACE]` | Change the bot's name or face. `--face` replaces any custom look. |
 | `rho bot [--id ID] channel [add [CHANNEL]\|rm <CHANNEL> [--yes]]` | List the channels the bot can see, add one, or remove one with its conversations, after asking. |
 | `rho bot [--id ID] access <CHANNEL> [<ACCOUNT> none\|ask\|work]` | Show who has access in a channel, or change it. |
 | `rho bot [--id ID] lead <CHANNEL> [<SESSION>\|--rm]` | Show the designated local lead, set it by session ID or clear it. [Handoffs](/bot#message-an-existing-lead) need your approval by default. |

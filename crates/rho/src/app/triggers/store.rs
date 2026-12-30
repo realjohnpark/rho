@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::book::Book;
-use crate::config_writer::{write_bytes_atomically_with_durability, WriteDurability};
+use rho_atomic_file::{write_bytes_atomically_with_durability, WriteDurability};
 
 const ORIGINAL: u32 = 1;
 const PROTECTED: u32 = 2;
@@ -116,7 +116,7 @@ impl Store {
         };
         let bytes = serde_json::to_vec(&file)?;
         write_bytes_atomically_with_durability(&self.path, &bytes, WriteDurability::Durable)?;
-        self.path.parent().map_or(Ok(()), crate::daemon::sync_dir)
+        self.path.parent().map_or(Ok(()), rho_atomic_file::sync_dir)
     }
 
     pub(super) fn path(&self) -> &Path {

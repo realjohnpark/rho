@@ -30,18 +30,18 @@ use super::{
     router::{MachineError, Reached, Routed, Sender, Target},
     Caller, ControlError, DaemonError, SessionControl,
 };
-use crate::agent::{session_agent_runtime, AgentRuntime};
+use crate::agent::session_agent_runtime;
 use crate::app::{
     mesh::{
         children::{ChildStarter, RemoteChild},
         reach::MeshReach,
     },
-    pull_requests::unix_ms,
     session_options::OfferedModels,
+    unix_ms,
 };
-use crate::{
-    caller_context::{ModeCap, Scope},
-    permission::PermissionMode,
+use crate::caller_context::Scope;
+use rho_other_agents::{
+    agent_runtime::AgentRuntime, grant_limits::ModeCap, permission::PermissionMode,
 };
 
 /// What a session started on another machine names as its starter there.
@@ -94,7 +94,7 @@ impl SessionControl {
                 "`worktree` names no repository: name some, or use true or false".to_owned(),
             ));
         }
-        let _admitted = self.admit(caller, None).await?;
+        let admitted = self.admit(caller, &target, None).await?;
         let reached = self.reached(&target)?;
         for (feature, opens) in needed(&params) {
             requires(&reached, feature, &opens).await?;
@@ -226,7 +226,10 @@ impl SessionControl {
         // conversation hops count as one it started.
         self.record_child(&at, &workspace, started_by.as_ref())
             .await;
-        self.start_turn(caller, &at, &reached, content).await?;
+        self.send_prompt(
+            caller, &at, &reached, content, admitted, /*queue*/ None,
+        )
+        .await?;
         Ok(NewResult {
             session: at.shown(),
             workspace,

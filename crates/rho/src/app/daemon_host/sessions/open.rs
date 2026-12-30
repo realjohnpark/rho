@@ -55,10 +55,10 @@ use super::{
     Owner,
 };
 use crate::{
-    agent::{AgentRuntime, DEFAULT_AGENT_ID},
+    agent::DEFAULT_AGENT_ID,
     app::{
+        agent_binding::settlement::{settle_bound_config, ProviderRefreshStatus, SettledConfig},
         agent_binding::{root_host_tools, LaunchTools},
-        cli_config::{settle_bound_config, ProviderRefreshStatus, SettledConfig},
         mesh::addressed::Addressed,
         peer_sessions::PeerInbox,
         prompt_content::PromptContext,
@@ -75,14 +75,17 @@ use crate::{
     browser::SessionBrowser,
     config::Config,
     hooks::Presence,
-    paths::{BotPlace, BotRoot},
-    permission::PermissionMode,
+};
+use crate::{
     session::Session as StoredSession,
-    session_environment::{Ambient, SessionEnvironment},
+    session_environment::SessionEnvironment,
     session_temp_dir::{self, SessionTempDir},
     tools::mcp::McpAuthorizationMode,
     workspace::ProjectTrust,
 };
+use rho_bot::paths::{BotPlace, BotRoot};
+use rho_other_agents::agent_runtime::AgentRuntime;
+use rho_other_agents::{ambient::Ambient, permission::PermissionMode};
 
 /// The directory a session works in: an existing directory, canonicalized
 /// to the form its commands take as a working directory and other `rho`
@@ -103,7 +106,8 @@ impl Workspace {
         if !cwd.is_absolute() {
             return Err(invalid("not an absolute path".to_owned()));
         }
-        let path = crate::paths::canonicalize(cwd).map_err(|error| invalid(error.to_string()))?;
+        let path = rho_other_agents::paths::canonicalize(cwd)
+            .map_err(|error| invalid(error.to_string()))?;
         if !path.is_dir() {
             return Err(invalid("not a directory".to_owned()));
         }
@@ -406,7 +410,10 @@ pub(super) async fn open_session(
     };
     let mut setup = Setup::resolve(&requested, opening.cwd(), base)?;
     let mut environment = SessionEnvironment::new(with.environment.clone())
-        .with_hooks(with.hooks, ProjectTrust::of_hooks_setting(&global))
+        .with_hooks(
+            with.hooks,
+            ProjectTrust::of_hooks_setting(global.trust_project_hooks),
+        )
         .watched(with.watch.clone());
     if matches!(place, Some((_, BotPlace::Channel(_)))) {
         // Whoever opens it, the channel is answered next, and its people see
@@ -549,7 +556,7 @@ async fn open_runtime(
     let (opening, agent, starter) = {
         let (config, available_tools, environment) =
             (config.clone(), available_tools.clone(), environment.clone());
-        crate::credential_store::read_off_workers(move || -> anyhow::Result<_> {
+        rho_other_agents::read_worker::read_off_workers(move || -> anyhow::Result<_> {
             let starter = opening.starter()?;
             let cwd = opening.cwd();
             let agent = match &opening {

@@ -33,9 +33,7 @@ fn auto_compact_defaults_on_and_explicit_opt_out_round_trips() {
         config.save(Some(path.clone())).unwrap();
         let reloaded = Config::load(Some(path)).unwrap();
 
-        let threshold = crate::compaction::CompactionConfig::from(&reloaded)
-            .threshold_tokens(/*context_window*/ 200_000);
-        assert_eq!(threshold.is_some(), expected, "config: {contents:?}");
+        assert_eq!(reloaded.auto_compact, expected, "config: {contents:?}");
     }
 }
 
@@ -376,8 +374,8 @@ model = "title-model"
 // Owner: config persistence
 #[test]
 fn screen_model_settings_round_trip_through_save() {
+    use crate::config::agent_keys::DECISION_SCREEN_ID;
     use crate::config::ModelKind;
-    use crate::permission_classifier::DECISION_SCREEN_ID;
     let cases = [
         (Some(ModelKind::Text), None),
         (Some(ModelKind::Decision), Some(90)),
@@ -421,7 +419,10 @@ fn a_claude_cli_advisor_round_trips_through_save() {
         };
         let mut advisor = crate::config::InternalAgentModelConfig::claude_cli(model.clone());
         advisor.reasoning = Some(rho_providers::reasoning::ReasoningLevel::High);
-        config.set_internal_agent_model_config(crate::agent::ADVISOR_AGENT_ID, advisor.clone());
+        config.set_internal_agent_model_config(
+            crate::config::agent_keys::ADVISOR_AGENT_ID,
+            advisor.clone(),
+        );
 
         config.save(Some(path.clone())).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
@@ -439,106 +440,12 @@ fn a_claude_cli_advisor_round_trips_through_save() {
         let reloaded = Config::load(Some(path)).unwrap();
         assert_eq!(
             reloaded
-                .internal_agent_model(crate::agent::ADVISOR_AGENT_ID)
+                .internal_agent_model(crate::config::agent_keys::ADVISOR_AGENT_ID)
                 .cloned(),
             Some(advisor),
             "model {model:?} did not round trip"
         );
     }
-}
-
-// Covers: `[internal_agents.compaction]` fails to route text-summary
-// compaction to the configured model, loses an alias, ignores reasoning, or
-// drops the config's providers, which a custom host needs to be found; an
-// unset entry must keep the session model.
-// Owner: config to compaction wiring
-#[test]
-fn compaction_internal_agent_selects_the_summarizer_model() {
-    let _lock = rho_providers::provider::custom_provider_registry_test_lock();
-    use crate::{agent::ResolvedRhoModel, compaction::CompactionConfig, config::AuthOrigin};
-    use rho_sdk::ReasoningLevel;
-
-    for (case, entry, expected) in [
-        ("unset", "", None),
-        (
-            "alias with default reasoning",
-            "[internal_agents.compaction]\nmodel = \"@cheap\"\n",
-            Some(ResolvedRhoModel {
-                providers: Default::default(),
-                provider: "anthropic".into(),
-                model: "claude-haiku-4-5".into(),
-                auth: "anthropic-api-key".into(),
-                auth_origin: AuthOrigin::Inferred,
-                reasoning: ReasoningLevel::Low,
-            }),
-        ),
-        (
-            "explicit reasoning",
-            "[internal_agents.compaction]\nprovider = \"openai\"\nmodel = \"gpt-5.5-mini\"\nauth = \"api-key\"\nreasoning = \"medium\"\n",
-            Some(ResolvedRhoModel {
-                providers: Default::default(),
-                provider: "openai".into(),
-                model: "gpt-5.5-mini".into(),
-                auth: "api-key".into(),
-                auth_origin: AuthOrigin::Configured,
-                reasoning: ReasoningLevel::Medium,
-            }),
-        ),
-        (
-            "custom host",
-            "[providers.custom.summhost]\nbase_url = \"http://127.0.0.1:9/v1\"\n\n[internal_agents.compaction]\nprovider = \"summhost\"\nmodel = \"local-model\"\nauth = \"none\"\n",
-            Some(ResolvedRhoModel {
-                providers: Default::default(),
-                provider: "summhost".into(),
-                model: "local-model".into(),
-                auth: "none".into(),
-                auth_origin: AuthOrigin::Configured,
-                reasoning: ReasoningLevel::Low,
-            }),
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            format!(
-                "[model]\nprovider = \"openai\"\nmodel = \"gpt-5.5\"\n\n[model.aliases]\ncheap = \"anthropic/claude-haiku-4-5\"\n\n{entry}"
-            ),
-        )
-        .unwrap();
-
-        let config = Config::load(Some(path)).unwrap();
-        // Every summarizer is built on the providers of its config.
-        let expected = expected.map(|model| ResolvedRhoModel {
-            providers: config.providers.clone(),
-            ..model
-        });
-
-        assert_eq!(CompactionConfig::from(&config).summarizer, expected, "{case}");
-    }
-}
-
-// Covers: a summary of a Discord channel written by a model that searches X
-// Owner: config
-#[test]
-fn only_a_summarizer_of_xai_is_dropped() {
-    let summarizer = |provider: &str| {
-        let mut config = Config::default();
-        config.set_internal_agent_model(
-            "compaction",
-            provider.into(),
-            "model".into(),
-            "auth".into(),
-        );
-        config.drop_xai_summarizer();
-        crate::compaction::CompactionConfig::from(&config)
-            .summarizer
-            .map(|model| model.provider)
-    };
-    assert_eq!(
-        ["xai", "xai-oauth", "openai"].map(summarizer),
-        [None, None, Some("openai".into())]
-    );
 }
 
 // Covers: every setting the registry says applies at a loaded session's

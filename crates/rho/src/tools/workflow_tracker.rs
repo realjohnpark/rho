@@ -11,12 +11,16 @@ use std::{
     time::Instant,
 };
 
+use rho_protocol::display::{
+    NotificationCard, NotificationDelivery, NotificationOutcome, NotificationPreview,
+    NotificationSubject, NotificationTone, NotificationVisibility,
+};
+
+use crate::display_transcript::NotificationRow;
 use crate::presentation::label::short_id;
-use crate::{
-    app::workflow_runtime::RuntimeEvent,
-    workflow::{
-        NodeState, RunLifecycle, StoredRun, TaskInstanceId, WorkflowOutcome, WorkflowValue,
-    },
+use rho_workflow::driver::RuntimeEvent;
+use rho_workflow::{
+    NodeState, RunLifecycle, StoredRun, TaskInstanceId, WorkflowOutcome, WorkflowValue,
 };
 
 const MODEL_NOTIFICATION_BYTES: usize = 16 * 1024;
@@ -34,7 +38,7 @@ pub(crate) struct WorkflowNodeLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkflowFinishedSnapshot {
     pub(crate) lifecycle: String,
-    pub(crate) outcome: Option<String>,
+    pub(crate) outcome: Option<WorkflowOutcome>,
     pub(crate) nodes: Vec<WorkflowNodeLine>,
     pub(crate) error: Option<String>,
     /// Compact validated outputs from terminal nodes, when present.
@@ -141,6 +145,7 @@ struct WorkflowEntry {
     finished: Option<WorkflowFinishedSnapshot>,
     observed: bool,
     explicitly_observed: bool,
+    cancellation: Option<rho_sdk::CancellationToken>,
 }
 
 #[derive(Default)]
@@ -211,6 +216,7 @@ impl WorkflowRunTracker {
                 finished: None,
                 observed: false,
                 explicitly_observed: false,
+                cancellation: None,
             },
         );
         drop(inner);
@@ -264,7 +270,7 @@ impl WorkflowRunTracker {
                     .insert(node.to_string(), NodeState::Terminal { outcome: *outcome });
             }
             RuntimeEvent::NeedsRecovery { .. } => entry.lifecycle = RunLifecycle::NeedsRecovery,
-            RuntimeEvent::Completed => entry.lifecycle = RunLifecycle::Completed,
+            RuntimeEvent::Completed { .. } => entry.lifecycle = RunLifecycle::Completed,
         }
     }
 
@@ -273,13 +279,16 @@ impl WorkflowRunTracker {
         let rows = self.summaries(session_id, |entry| {
             entry.finished.is_none() || !entry.observed
         });
-        rows.into_iter().map(|(_, row)| row).collect()
+        rows.into_iter().map(|(_, row, _)| row).collect()
     }
 
     /// Every run of this parent session the tracker keeps, delivered or
     /// not, oldest first, each with when it last started: a resume runs a
     /// run again under its id. The daemon reads it to record each run's end.
-    pub(crate) fn kept_summaries(&self, session_id: &str) -> Vec<(Instant, WorkflowRailSummary)> {
+    pub(crate) fn kept_summaries(
+        &self,
+        session_id: &str,
+    ) -> Vec<(Instant, WorkflowRailSummary, bool)> {
         self.summaries(session_id, |_| true)
     }
 
@@ -289,7 +298,7 @@ impl WorkflowRunTracker {
         &self,
         session_id: &str,
         wanted: impl Fn(&WorkflowEntry) -> bool,
-    ) -> Vec<(Instant, WorkflowRailSummary)> {
+    ) -> Vec<(Instant, WorkflowRailSummary, bool)> {
         let inner = self.inner.lock().expect("workflow tracker lock");
         let mut entries = inner
             .runs
@@ -324,9 +333,51 @@ impl WorkflowRunTracker {
                             .duration_since(entry.started)
                             .as_secs(),
                     },
+                    entry.observed,
                 )
             })
             .collect()
+    }
+
+    pub(crate) fn bind_driver(&self, id: &str, cancellation: rho_sdk::CancellationToken) {
+        if let Some(run) = self
+            .inner
+            .lock()
+            .expect("workflow tracker lock")
+            .runs
+            .get_mut(id)
+        {
+            run.cancellation = Some(cancellation);
+        }
+    }
+
+    pub(crate) fn cancel_drivers(&self) {
+        let inner = self.inner.lock().expect("workflow tracker lock");
+        for token in inner
+            .runs
+            .values()
+            .filter_map(|run| run.cancellation.as_ref())
+        {
+            token.cancel();
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.cancel_drivers();
+        loop {
+            let finished = self.notified_owned();
+            if self
+                .inner
+                .lock()
+                .expect("workflow tracker lock")
+                .runs
+                .values()
+                .all(|run| run.cancellation.is_none())
+            {
+                return;
+            }
+            finished.await;
+        }
     }
 
     /// Stores the terminal snapshot. No-op when the run was never registered.
@@ -345,14 +396,8 @@ impl WorkflowRunTracker {
             "completed" => RunLifecycle::Completed,
             _ => entry.lifecycle,
         };
-        entry.outcome = match finished.outcome.as_deref() {
-            Some("success") => Some(WorkflowOutcome::Success),
-            Some("failure") => Some(WorkflowOutcome::Failure),
-            Some("denial") => Some(WorkflowOutcome::Denial),
-            Some("cancellation") => Some(WorkflowOutcome::Cancellation),
-            Some("blocked") => Some(WorkflowOutcome::Blocked),
-            _ => entry.outcome,
-        };
+        entry.outcome = finished.outcome.or(entry.outcome);
+        entry.cancellation = None;
         entry.finished = Some(finished);
         drop(inner);
         self.finished.notify_waiters();
@@ -577,10 +622,11 @@ pub(crate) fn start_context_prompts(
     (model, display)
 }
 
-pub(crate) fn notification_prompts(notifications: &[WorkflowNotification]) -> (String, String) {
+/// What the model reads of `notifications`.
+pub(crate) fn notification_prompt(notifications: &[WorkflowNotification]) -> String {
     let body_budget = MODEL_NOTIFICATION_BYTES
         .saturating_sub(NOTIFICATION_HEADER.len() + NOTIFICATION_FOOTER.len());
-    let mut body = super::notification_format::join_budgeted_sections(
+    let mut body = crate::notification_format::join_budgeted_sections(
         notifications.iter().map(format_notification_summary),
         "\n\n",
         body_budget,
@@ -609,23 +655,68 @@ pub(crate) fn notification_prompts(notifications: &[WorkflowNotification]) -> (S
         body.push_str(&outputs_section);
     }
 
-    let model = format!("{NOTIFICATION_HEADER}{body}{NOTIFICATION_FOOTER}");
-    let display = notifications
-        .iter()
-        .map(|notification| {
-            let outcome = notification
-                .finished
-                .outcome
-                .as_deref()
-                .unwrap_or(notification.finished.lifecycle.as_str());
-            format!(
-                "workflow {} ({}) finished - {}",
-                notification.run_id, notification.workflow_name, outcome
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    (model, display)
+    format!("{NOTIFICATION_HEADER}{body}{NOTIFICATION_FOOTER}")
+}
+
+impl WorkflowNotification {
+    /// The run's result as a card: how it ended, why, and what it exported.
+    pub(crate) fn row(&self) -> NotificationRow {
+        use NotificationOutcome as Outcome;
+        let finished = &self.finished;
+        let (label, tone, outcome) = match finished.outcome {
+            Some(WorkflowOutcome::Success) => {
+                ("Completed", NotificationTone::Success, Outcome::Completed)
+            }
+            Some(WorkflowOutcome::Failure) => ("Failed", NotificationTone::Error, Outcome::Failed),
+            Some(WorkflowOutcome::Denial) => ("Denied", NotificationTone::Error, Outcome::Failed),
+            Some(WorkflowOutcome::Blocked) => ("Blocked", NotificationTone::Error, Outcome::Failed),
+            Some(WorkflowOutcome::Cancellation) => {
+                ("Cancelled", NotificationTone::Neutral, Outcome::Cancelled)
+            }
+            // Its driver failed ([`WorkflowRunTracker::mark_failed`]).
+            None if finished.lifecycle == "failed" => {
+                ("Failed", NotificationTone::Error, Outcome::Failed)
+            }
+            // The run ended without saying how, as one that needs recovery.
+            None => (
+                "Interrupted",
+                NotificationTone::Warning,
+                Outcome::Interrupted,
+            ),
+        };
+        let mut output = String::new();
+        for (name, value) in &finished.outputs {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            let room = RESULT_EXCERPT_BYTES.saturating_sub(output.len() + name.len() + 2);
+            if room == 0 {
+                output.push_str(rho_sdk::ASCII_ELLIPSIS);
+                break;
+            }
+            output.push_str(&format!("{name}: "));
+            push_excerpt(&mut output, value, room);
+        }
+        let title = format!("{label} · {}", self.workflow_name);
+        let subject = NotificationSubject::Workflow {
+            run: self.run_id.clone(),
+        };
+        let card = NotificationCard {
+            title,
+            sender: "workflow".into(),
+            recipient: "parent".into(),
+            delivery: NotificationDelivery::Received,
+            tone,
+            preview: NotificationPreview::Truncated,
+            visibility: NotificationVisibility::Conversation,
+            reference: Some(self.run_id.clone()),
+            subtitle: None,
+            body: finished.error.clone().unwrap_or_default(),
+            output: (!output.is_empty()).then_some(output),
+            details: vec![format!("run: {}", self.run_id)],
+        };
+        NotificationRow::single(card, subject, outcome)
+    }
 }
 
 fn format_notification_summary(notification: &WorkflowNotification) -> String {
@@ -633,8 +724,8 @@ fn format_notification_summary(notification: &WorkflowNotification) -> String {
         "workflow {} ({}): {}",
         notification.run_id, notification.workflow_name, notification.finished.lifecycle
     )];
-    if let Some(outcome) = &notification.finished.outcome {
-        lines.push(format!("outcome: {outcome}"));
+    if let Some(outcome) = notification.finished.outcome {
+        lines.push(format!("outcome: {}", outcome.as_str()));
     }
     lines.push(format!("program_digest: {}", notification.program_digest));
     if let Some(error) = &notification.finished.error {
@@ -651,12 +742,7 @@ fn format_notification_summary(notification: &WorkflowNotification) -> String {
 
 pub(crate) fn snapshot_from_stored(run: &StoredRun) -> WorkflowFinishedSnapshot {
     let lifecycle = run.state.state.lifecycle.as_str().into();
-    let outcome = run
-        .state
-        .state
-        .outcome()
-        .map(WorkflowOutcome::as_str)
-        .map(str::to_owned);
+    let outcome = run.state.state.outcome();
     let nodes = run
         .state
         .state

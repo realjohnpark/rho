@@ -33,8 +33,9 @@ use std::{
 };
 
 use rho_protocol::SessionWorktree;
+use rho_sdk::CancellationToken;
 
-use crate::{config::Config, process_tree::supervised_output};
+use rho_host_process::supervised_command::supervised_output;
 
 mod adding;
 mod aside;
@@ -57,7 +58,7 @@ mod told;
 mod unowned;
 
 use adding::{Adding, ByHand, Target};
-use programs::{as_the_persons, command, Programs};
+use programs::{command, Programs};
 use settings::Without;
 
 pub(crate) use adding::{Hook, NeedsPrograms};
@@ -71,8 +72,8 @@ pub(crate) use opening::{is_opening_in, opening, Opening};
 pub(crate) use programs::Allowed;
 pub(crate) use repos::add_repos;
 pub(crate) use repository::{
-    for_restore, git_dir_of, holds_repositories, in_repository, is_whole_project, lists,
-    merge_origin, place_in_repository, present, tip_of,
+    for_restore, git_dir_of, holds_repositories, in_repository, lists, merge_origin,
+    place_in_repository, present, tip_of,
 };
 pub(crate) use restore::{added_by_hand, forget_unstarted, restore, Checkout};
 pub(crate) use size::size;
@@ -102,9 +103,9 @@ pub(crate) enum Start {
 }
 
 impl Start {
-    /// The start `config` asks for.
-    pub(crate) fn of(config: &Config) -> Self {
-        match config.worktree_from_remote {
+    /// The start the `git.worktree_from_remote` setting asks for.
+    pub(crate) fn of(worktree_from_remote: bool) -> Self {
+        match worktree_from_remote {
             true => Self::Remote,
             false => Self::Head,
         }
@@ -230,7 +231,7 @@ pub(crate) enum WorktreeError {
     #[error("it runs {0}, which only the repository's own git settings name, and rho doesn't start that by itself")]
     FetchNeedsPrograms(String),
     /// The daemon began to stop before every worktree was added.
-    #[error("the daemon is stopping, so the rest of the worktrees were not added")]
+    #[error("the daemon is stopping, so no worktree was added")]
     Stopping,
     /// The daemon answered a request for a worktree without one, as a
     /// daemon of a build before session worktrees does: it ignores the
@@ -274,6 +275,19 @@ pub(crate) async fn add(
     start: Start,
     allowed: Allowed,
 ) -> Result<Added, WorktreeError> {
+    let never = CancellationToken::new();
+    add_unless(root, workspace, start, allowed, &never).await
+}
+
+/// [`add`], unless the daemon is `stopping` before the checkout starts: a
+/// fetch ends then, but a checkout that runs finishes.
+pub(crate) async fn add_unless(
+    root: &Path,
+    workspace: &Path,
+    start: Start,
+    allowed: Allowed,
+    stopping: &CancellationToken,
+) -> Result<Added, WorktreeError> {
     let toplevel = repository::toplevel(workspace).await?;
     let name = new_name(&toplevel);
     let branch = format!("rho/{name}");
@@ -288,7 +302,11 @@ pub(crate) async fn add(
     let opening = opening(&path);
     let programs = allowed.in_checkout(&toplevel).await;
     let deadline = tokio::time::Instant::now() + FETCH_TIMEOUT;
-    let (started, commit) = start_by(&toplevel, start, deadline, programs).await;
+    let (started, commit) = tokio::select! {
+        biased;
+        () = stopping.cancelled() => return Err(WorktreeError::Stopping),
+        start = start_by(&toplevel, start, deadline, programs) => start,
+    };
     // Fails where something is, so undoing removes no folder it did not make.
     std::fs::create_dir(&path).map_err(|error| WorktreeError::Io {
         path: path.clone(),
@@ -868,7 +886,7 @@ fn ran(output: &std::process::Output) -> Ran {
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, WorktreeError> {
-    crate::paths::canonicalize(path).map_err(|error| WorktreeError::Io {
+    rho_other_agents::paths::canonicalize(path).map_err(|error| WorktreeError::Io {
         path: path.to_path_buf(),
         error,
     })
@@ -894,3 +912,5 @@ fn branch_safe(name: &str) -> String {
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
 mod tests;
+
+use rho_git::checkout::as_the_persons;

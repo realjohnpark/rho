@@ -27,16 +27,16 @@ use crate::{
     added_dirs::AddedDirs,
     agent::AgentCatalog,
     app::{agent_binding::BoundAgent, tools_prompt::ModelSettles},
+    config::mcp::McpConfig,
     config::Config,
     credential_store::AppCredentialStore,
-    permission::PermissionMode,
     session::{
         tree::{MessageKey, ProjectedMessage},
         Session as StoredSession, SessionOrigin, SessionPersistence, SessionProvenance,
         SessionTarget,
     },
-    tools::mcp::config::McpConfig,
 };
+use rho_other_agents::permission::PermissionMode;
 
 /// Where and how a host opens one session.
 pub(crate) struct SessionOpening<'a> {
@@ -449,8 +449,8 @@ impl SessionRuntime {
 
     /// Whether the session's history holds a conversation. The SDK stores
     /// its initial system prompt and context in history; those alone are
-    /// not one. A session opened new, or reopened from a file saved before
-    /// its first prompt reached the model, holds none.
+    /// not one. A session opened new holds none, nor does one reopened from
+    /// a file whose first prompt an older rho saved only as shown.
     pub(crate) fn has_conversation(&self) -> bool {
         self.built
             .session
@@ -487,7 +487,7 @@ pub(super) fn session_options_for_id(id: SessionId) -> SessionOptions {
 fn require_rho_turns(stored: &StoredSession) -> anyhow::Result<()> {
     let runtime = match stored.handed_off_runtime()? {
         None | Some(rho_protocol::AgentRuntime::Rho) => return Ok(()),
-        Some(runtime) => crate::agent::AgentRuntime::try_from(runtime),
+        Some(runtime) => rho_other_agents::agent_runtime::AgentRuntime::try_from(runtime),
     };
     match runtime {
         Ok(runtime) => anyhow::bail!(

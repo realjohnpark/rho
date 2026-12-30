@@ -14,18 +14,28 @@ use crate::app::{
         },
         wire::session_to_wire,
     },
-    pull_requests::ScriptedForge,
+    mesh::children::RemoteChildren,
+    unix_ms,
 };
+use rho_host_process::user_login::UserLogin;
+use rho_pull_requests::{ForgeRegistry, LinkOrigin, ScriptedForge};
 
 /// When each test's requests and polls start, in unix milliseconds.
 const NOW: u64 = 1_700_000_000_000;
+
+fn scripted(forge: Arc<ScriptedForge>) -> ForgeRegistry {
+    ForgeRegistry::scripted(
+        forge,
+        UserLogin::new(/*login*/ None, crate::caller_context::SESSION_NAMES),
+    )
+}
 
 /// Sessions in a daemon whose rho home is `home`, reading `forge`.
 fn daemon_sessions(home: &TempDir, forge: &Arc<ScriptedForge>) -> Arc<Sessions> {
     Sessions::new(
         Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap())),
         home.path(),
-        forge.clone(),
+        scripted(Arc::clone(forge)),
     )
 }
 
@@ -126,6 +136,44 @@ async fn a_change_reaches_an_attached_client_once() {
             ]
         )
     );
+}
+
+// Covers: a merge that may finish a session that is not loaded tells those who
+// follow the jobs to list the sessions again, and a poll that reads the same
+// pull request again does not. Otherwise such a client shows the session as
+// active until something else makes it list.
+// Owner: daemon session pull requests.
+#[tokio::test]
+async fn a_merge_of_a_session_not_loaded_has_the_list_read_again() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let forge = ScriptedForge::new();
+    let sessions = daemon_sessions(&home, &forge);
+    let children = RemoteChildren::load(home.path());
+    sessions.list_remote_children(children.clone());
+    let told = children.changes();
+    let after = |minutes: u64| NOW + minutes * 60_000;
+    let service = sessions.pull_requests.service();
+    let inbox = sessions
+        .pull_requests
+        .inbox(&rho_sdk::SessionId::new(), root.path());
+    forge.set_open(TEST_PULL_REQUEST, &[], &[]);
+    let linked = inbox.link(TEST_PULL_REQUEST, LinkOrigin::Agent, NOW);
+    linked.await.unwrap();
+    service.tick(after(6)).await;
+
+    let reporter = sessions.report_pull_requests(|| NOW);
+    tokio::pin!(reporter);
+    assert!(futures_util::poll!(reporter.as_mut()).is_pending());
+    forge.take_asked();
+    service.tick(after(12)).await;
+    let read_again = forge.take_asked().len();
+    assert!(futures_util::poll!(reporter.as_mut()).is_pending());
+    assert_eq!((read_again, told.has_changed().unwrap()), (1, false));
+
+    forge.set_merged(TEST_PULL_REQUEST);
+    service.tick(after(18)).await;
+    assert!(futures_util::poll!(reporter.as_mut()).is_pending());
+    assert!(told.has_changed().unwrap());
 }
 
 /// What a case's session works in.
@@ -293,7 +341,7 @@ async fn a_hanging_adapter_holds_up_no_other_request_on_the_session() {
     let (mut started, mut go) = (pipe("started"), pipe("go"));
     let dir = root.path().display();
     let adapter = root.path().join("adapter");
-    crate::executable::write_program(
+    rho_tui_pty::write_program(
         &adapter,
         &format!(
             "#!/bin/sh\ncat > /dev/null\necho > '{dir}/started'\nread -r go < '{dir}/go'\necho '{{\"protocol\":1,\"name\":\"Slow\"}}'\n"
@@ -302,7 +350,7 @@ async fn a_hanging_adapter_holds_up_no_other_request_on_the_session() {
     let entry = format!("[forges.\"git.example.com\"]\ncommand = [{adapter:?}]\n");
     std::fs::write(home.join("config.toml"), entry).unwrap();
     let jobs = Arc::new(JobRegistry::open(JobStore::open(&home).unwrap()));
-    let sessions = Sessions::new(jobs, &home, ScriptedForge::new());
+    let sessions = Sessions::new(jobs, &home, scripted(ScriptedForge::new()));
     let session = load(&sessions, &root, Load::Saved).await;
     let id = session_to_wire(session.id.clone());
 
@@ -344,6 +392,84 @@ async fn a_hanging_adapter_holds_up_no_other_request_on_the_session() {
     );
     let view = sessions.pull_requests.service().view(&session.id, NOW);
     assert_eq!(view.linked, []);
+}
+
+// Covers: a pull request on an adapter's host, unchanged for a day and read
+// 10 minutes ago, waits for its hour, but is read at once when a client
+// attaches to its session or observes it, and when its session watches it.
+// Owner: daemon session pull requests.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_look_at_a_session_reads_its_unchanged_pull_requests_at_once() {
+    /// Bounds the wait for a read. Shorter than the poll loop's period, so a
+    /// read that waits for it fails.
+    const TRIPWIRE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (adapter, runs) = (root.path().join("adapter"), root.path().join("runs"));
+    let script = r#"#!/bin/sh
+number=$(sed 's/.*"number":\([0-9]*\).*/\1/')
+for verb; do :; done
+if [ $verb = describe ]; then echo '{"protocol":1,"name":"Fake"}'; exit; fi
+echo $number >> RUNS
+echo '{"repo":{"owner":"acme","name":"widgets"},"number":'$number',"title":"Widgets","url":"https://git.example.com/acme/widgets/pulls/'$number'","state":"open","updated_at":"2020-01-01T00:00:00Z"}'
+"#;
+    let script = script.replace("RUNS", runs.to_str().unwrap());
+    rho_tui_pty::write_program(&adapter, &script);
+    let entry = format!("[forges.\"git.example.com\"]\ncommand = [{adapter:?}]\n");
+    std::fs::write(home.path().join("config.toml"), entry).unwrap();
+    let sessions = daemon_sessions(&home, &ScriptedForge::new());
+    let service = sessions.pull_requests.service();
+    let read = || {
+        let runs = std::fs::read_to_string(&runs).unwrap();
+        let mut runs: Vec<u32> = runs.lines().map(|run| run.parse().unwrap()).collect();
+        runs.sort_unstable();
+        runs
+    };
+    let now = unix_ms();
+    let before = now - 10 * 60_000;
+    let url = |number: u32| format!("https://git.example.com/acme/widgets/pulls/{number}");
+    let mut opened = Vec::new();
+    for number in 1..=3 {
+        let session = load(&sessions, &root, Load::Saved).await;
+        let inbox = sessions.pull_requests.inbox(&session.id, root.path());
+        let url = url(number);
+        let link = inbox.link(&url, LinkOrigin::User, before);
+        link.await.unwrap();
+        opened.push((session_to_wire(session.id.clone()), inbox));
+    }
+    service.tick(before).await;
+    service.tick(now).await;
+    assert_eq!(read(), [1, 2, 3], "none again after 10 minutes");
+
+    let look = async {
+        let attach = wire::SessionAttachParams {
+            session: opened[0].0.clone(),
+            environment: Default::default(),
+            setup: Default::default(),
+            after: None,
+        };
+        let _attached = Box::pin(sessions.attach(attach.into())).await.unwrap();
+        let observe = wire::SessionObserveParams {
+            session: opened[1].0.clone(),
+            after: None,
+        };
+        let _observed = sessions.observe(observe.into()).await.unwrap();
+        loop {
+            let changed = service.changes();
+            if read() == [1, 1, 2, 2, 3] {
+                break;
+            }
+            changed.await;
+        }
+    };
+    tokio::select! {
+        looked = tokio::time::timeout(TRIPWIRE, look) => looked.expect("both are read again"),
+        () = service.run(std::future::pending(), unix_ms) => unreachable!("it runs until stopped"),
+    }
+
+    opened[2].1.watch(&url(3), now).await.unwrap();
+    assert_eq!(read(), [1, 1, 2, 2, 3, 3], "the watch reads its own");
 }
 
 // Covers: a list still looking at its sessions' folders when the daemon
@@ -462,13 +588,12 @@ async fn a_folder_of_its_own_worktrees_links_the_pull_request_of_each() {
         forge.set_branch(pull_request, "made");
     }
     let service = sessions.pull_requests.service();
-    let mut merges = service.take_all_merged().unwrap();
     let id = session_to_wire(session.id.clone());
-    let mut list_and_poll = async |now: u64| {
+    let list_and_poll = async |now: u64| {
         let list = wire::SessionPullRequestListParams::new(vec![id.clone()]);
         sessions.pull_request_list(list, now).await.unwrap();
         service.tick(now).await;
-        merges.try_recv().is_ok()
+        service.standing(&session.id).all_merged_at.is_some()
     };
 
     let mut merged = vec![list_and_poll(NOW).await];

@@ -10,10 +10,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use toml_edit::{Array, Item, Value};
 
+use rho_other_agents::claude_runtime::models::CLAUDE_CLI_RUNTIME_KEY;
 use {
-    crate::{
-        compaction::CompactionPercents, model_aliases::ModelAliases, tools::mcp::config::McpConfig,
-    },
+    crate::{config::mcp::McpConfig, model_aliases::ModelAliases},
     rho_providers::model::favorites::{favorite_model_values, normalized_favorite_models},
     rho_providers::reasoning::ReasoningLevel,
 };
@@ -24,8 +23,8 @@ use super::{
     provider_config::{PartialProviderConfigs, PersistedProviderConfigs},
     registry::AGENT_SETTINGS,
     setting::{load_settings, save_settings, unknown_keys, AnySetting, ConfigError},
-    AuthSource, Config, InternalAgentModelConfig, InternalAgentTarget, ModelKind,
-    CLAUDE_CLI_RUNTIME_KEY,
+    AuthSource, CompactionPercents, Config, InternalAgentModelConfig, InternalAgentTarget,
+    ModelKind,
 };
 
 /// Non-fatal issue found while loading config.
@@ -128,7 +127,7 @@ const FILE_ONLY: [FileOnly; 9] = [
         encode: |config| {
             non_empty(
                 &config.openapi,
-                crate::tools::openapi::config::OpenApiConfig::is_empty,
+                crate::config::openapi::OpenApiConfig::is_empty,
             )
         },
     },
@@ -147,7 +146,7 @@ const FILE_ONLY: [FileOnly; 9] = [
         key: "forges",
         label: "Source control forges",
         docs: "/configuration#source-control-forges",
-        encode: |config| non_empty(&config.forges, super::ForgesConfig::is_empty),
+        encode: |config| non_empty(&config.forges, rho_pull_requests::ForgesConfig::is_empty),
     },
     FileOnly {
         key: "prompt_templates",
@@ -419,7 +418,7 @@ fn place_invalid_servers(doc: &ConfigDocument, mcp: &mut McpConfig) {
     let mut misnamed = 0;
     for server in &mut mcp.invalid_servers {
         let path = ["mcp", "servers", &server.identity];
-        if crate::tools::mcp::validate_identity(&server.identity).is_err() {
+        if crate::config::mcp::validate::validate_identity(&server.identity).is_err() {
             misnamed += 1;
             server.error = doc.placed_name(&path, &server.error);
             server.identity = format!("(misnamed {misnamed})");
@@ -572,8 +571,8 @@ fn catalog_entry_cannot_override(
     group: &PartialInternalAgent,
     aliases: &ModelAliases,
 ) -> bool {
-    let catalog =
-        crate::agent::AgentId::new(id).is_ok_and(|id| !crate::agent::is_reserved_agent_id(&id));
+    let catalog = crate::config::agent_keys::validate_agent_id(id).is_ok()
+        && crate::config::agent_keys::ReservedId::of(id).is_none();
     let rho = matches!(
         group.runtime.as_deref(),
         None | Some(crate::config::RHO_RUNTIME_KEY)
@@ -701,12 +700,12 @@ fn internal_agent_runtime_key(
 ) -> InternalAgentRuntimeKey {
     let to = match runtime {
         None | Some(crate::config::RHO_RUNTIME_KEY) => return InternalAgentRuntimeKey::Rho,
-        Some(crate::config::CLAUDE_CLI_RUNTIME_KEY)
-            if crate::agent::internal_agent_accepts_claude_runtime(id) =>
+        Some(CLAUDE_CLI_RUNTIME_KEY)
+            if crate::config::agent_keys::internal_agent_accepts_claude_runtime(id) =>
         {
             return InternalAgentRuntimeKey::ClaudeCli
         }
-        Some(crate::config::CLAUDE_CLI_RUNTIME_KEY) => format!(
+        Some(CLAUDE_CLI_RUNTIME_KEY) => format!(
             "\"{}\" with the conversation selection; agent '{id}' cannot delegate",
             crate::config::RHO_RUNTIME_KEY
         ),
