@@ -1,6 +1,7 @@
 //! What an editor, which takes none of rho's locks, saves to `config.toml`
 //! while the daemon runs.
 
+use futures_util::FutureExt as _;
 use pretty_assertions::assert_eq;
 use rho_protocol::SettingChange;
 
@@ -157,4 +158,49 @@ async fn a_change_after_one_that_met_an_edit_is_refused_until_read() {
             "{edited}"
         );
     }
+}
+
+// Covers: a file that can't be read as text is told to those who show the
+// settings by a read of what syncs too, which is how `/config` asks.
+// Owner: settings store
+#[tokio::test]
+async fn a_read_of_what_syncs_tells_that_the_file_is_unreadable() {
+    let home = home();
+    let mut told = home.store.agent_state.subscribe();
+    let good = told.borrow_and_update().clone();
+    std::fs::write(&home.path, b"# caf\xe9\n").unwrap();
+
+    assert!(home.store.shared_document(/*recovery*/ None).await.is_err());
+
+    assert!(told.has_changed().unwrap());
+    let now = told.borrow_and_update().clone();
+    assert_eq!((now.errors.len(), &now.values), (1, &good.values));
+}
+
+// Covers: while someone else holds the lock of `config.toml`, a session
+// opens, a turn starts and a client reads at once if nobody edited the file,
+// and never on the settings from before an edit.
+// Owner: settings store
+#[tokio::test]
+async fn only_an_edited_file_waits_for_the_lock() {
+    let home = home();
+    let store = &home.store;
+    let agent = || ConfigGetParams {
+        namespace: ConfigNamespace::Agent,
+    };
+    let held = store.agent_to_edit().await.unwrap();
+
+    let opened = store.config_to_open().now_or_never().unwrap().unwrap();
+    let turn = store.agent_config().now_or_never().unwrap().unwrap();
+    assert_eq!((limits(&opened), limits(&turn)), ((10000, 80), (10000, 80)));
+    assert!(store.get(agent()).now_or_never().unwrap().is_ok());
+
+    std::fs::write(&home.path, READ.replace("10000", "20000")).unwrap();
+    assert!(store.config_to_open().now_or_never().is_none());
+    assert!(store.agent_config().now_or_never().is_none());
+    assert!(store.get(agent()).now_or_never().is_none());
+
+    drop(held);
+    let opened = store.config_to_open().await.unwrap();
+    assert_eq!(limits(&opened), (20000, 80));
 }

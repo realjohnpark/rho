@@ -19,7 +19,7 @@ use std::{
 use rho_sdk::SessionId;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::config_writer::{write_bytes_atomically_with_durability, WriteDurability};
+use rho_atomic_file::{write_bytes_atomically_with_durability, WriteDurability};
 
 /// The suffix of a record file. The atomic writer's temp files end in
 /// `.tmp`, so a crash mid-write leaves nothing the loader reads.
@@ -64,7 +64,7 @@ impl SessionFiles {
     /// private: records name the user's sessions. `what` names them in the
     /// log.
     pub(crate) fn open(dir: PathBuf, version: u32, what: &'static str) -> io::Result<Self> {
-        crate::daemon::create_private_dir(&dir)?;
+        rho_atomic_file::create_private_dir(&dir)?;
         Ok(Self { dir, version, what })
     }
 
@@ -135,6 +135,20 @@ impl SessionFiles {
         record: &T,
         durability: WriteDurability,
     ) -> io::Result<()> {
+        let contents = self.contents(session, record)?;
+        write_bytes_atomically_with_durability(&self.path_of(session)?, &contents, durability)?;
+        match durability {
+            WriteDurability::Durable => crate::daemon::sync_dir(&self.dir),
+            WriteDurability::Replaceable => Ok(()),
+        }
+    }
+
+    /// What `session`'s file holds for `record`.
+    pub(crate) fn contents<T: Serialize>(
+        &self,
+        session: &SessionId,
+        record: &T,
+    ) -> io::Result<Vec<u8>> {
         let file = RecordFileOut {
             version: self.version,
             session,
@@ -142,11 +156,7 @@ impl SessionFiles {
         };
         let mut contents = serde_json::to_vec_pretty(&file)?;
         contents.push(b'\n');
-        write_bytes_atomically_with_durability(&self.path_of(session)?, &contents, durability)?;
-        match durability {
-            WriteDurability::Durable => crate::daemon::sync_dir(&self.dir),
-            WriteDurability::Replaceable => Ok(()),
-        }
+        Ok(contents)
     }
 
     /// Deletes `session`'s file, if it has one, and flushes the directory,
@@ -161,13 +171,7 @@ impl SessionFiles {
     }
 
     fn path_of(&self, session: &SessionId) -> io::Result<PathBuf> {
-        let name = file_name(session.as_str()).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("session id {session:?} cannot name a record file"),
-            )
-        })?;
-        Ok(self.dir.join(name))
+        Ok(self.dir.join(name_of(session)?))
     }
 
     /// The record at `path`, whose file stem is `stem`. A record must be
@@ -195,6 +199,20 @@ impl SessionFiles {
         }
         Ok((session, record))
     }
+}
+
+/// The file name of `session`'s record.
+///
+/// # Errors
+///
+/// `InvalidInput` when `session` cannot name a file (see [`file_name`]).
+pub(crate) fn name_of(session: &SessionId) -> io::Result<String> {
+    file_name(session.as_str()).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("session id {session:?} cannot name a record file"),
+        )
+    })
 }
 
 /// The file name of `session`'s record, or `None` when the id holds

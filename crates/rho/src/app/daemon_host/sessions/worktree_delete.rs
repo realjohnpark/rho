@@ -33,6 +33,7 @@
 //! 5 it only deletes the files left.
 
 use std::{
+    ffi::OsStr,
     io,
     path::{Component, Path, PathBuf},
     sync::PoisonError,
@@ -81,6 +82,10 @@ impl Held<'_> {
         }
     }
 }
+
+/// Where processes work, looked up by the first check that asks. A list's
+/// checks share one: it reads every process, and a delete looks again.
+type Cwds = tokio::sync::OnceCell<Option<Vec<PathBuf>>>;
 
 /// What a check found a folder to be.
 pub(super) struct Checked {
@@ -132,14 +137,20 @@ enum Unforgotten {
 pub(super) type AtStep = std::sync::Mutex<Option<Box<dyn Fn(Step) + Send>>>;
 
 impl Sessions {
-    /// Every folder in the worktree directory, by name, with what deleting
-    /// it loses, and, when asked to `measure`, its size. Refused once the
+    /// Every folder in the worktree directory, or only those of `names`, by
+    /// name, with what deleting it loses, and, when asked to `measure`, its
+    /// size. Refused once the
     /// daemon stops: the checks remove nothing, and those of hundreds of
     /// folders would hold up its stop.
     pub(in crate::app::daemon_host) async fn list_worktree_folders(
         &self,
         measure: bool,
+        names: Option<&[String]>,
     ) -> Result<Vec<WorktreeFolder>, RpcError> {
+        let wanted = |name: &OsStr| match names {
+            Some(names) => names.iter().any(|asked| name == &**asked),
+            None => true,
+        };
         let failed = |error: io::Error| {
             RpcError::new(
                 ErrorCode::InternalError,
@@ -152,13 +163,17 @@ impl Sessions {
         let mut names = Vec::new();
         for entry in std::fs::read_dir(&root).map_err(failed)? {
             let entry = entry.map_err(failed)?;
-            if entry.file_type().map_err(failed)?.is_dir() && !Aside::is(&entry.path()) {
+            if wanted(&entry.file_name())
+                && entry.file_type().map_err(failed)?.is_dir()
+                && !Aside::is(&entry.path())
+            {
                 names.push(entry.file_name());
             }
         }
         names.sort();
+        let cwds = Cwds::new();
         let checks = join_all(names.into_iter().map(|name| {
-            let path = root.join(&name);
+            let (path, cwds) = (root.join(&name), &cwds);
             async move {
                 let checking = self.worktrees.checks.acquire().await;
                 let mut folder = match name.into_string() {
@@ -168,7 +183,7 @@ impl Sessions {
                         if !path.exists() {
                             return None;
                         }
-                        let checked = self.check_folder(&path, held.job()).await;
+                        let checked = self.check_folder_among(&path, held.job(), cwds).await;
                         self.describe_folder(name, &path, held.job(), checked)
                             .await?
                     }
@@ -294,7 +309,10 @@ impl Sessions {
         std::fs::rename(path, &aside).map_err(not_renamed)?;
         self.reached(Step::SetAside);
         let mut again = found.clone();
-        let checked = match self.check_contents(path, &aside, &mut again).await {
+        let checked = match self
+            .check_contents(path, &aside, &mut again, &Cwds::new())
+            .await
+        {
             Ok(survey) if survey.seen == seen => Ok(()),
             Ok(survey) => Err(NotTaken::Changed(survey)),
             Err(why) => Err(NotTaken::Refused(why)),
@@ -597,6 +615,15 @@ impl Sessions {
     /// Checks the folder at `path`, which the caller holds and `job`'s
     /// session, if any, owns.
     pub(super) async fn check_folder(&self, path: &Path, job: Option<&JobRecord>) -> Checked {
+        self.check_folder_among(path, job, &Cwds::new()).await
+    }
+
+    async fn check_folder_among(
+        &self,
+        path: &Path,
+        job: Option<&JobRecord>,
+        cwds: &Cwds,
+    ) -> Checked {
         let unknown = |why| Checked {
             folder: None,
             unowned: None,
@@ -629,7 +656,7 @@ impl Sessions {
                 return unknown(why);
             }
         }
-        let deletion = self.check_contents(path, path, &mut found).await;
+        let deletion = self.check_contents(path, path, &mut found, cwds).await;
         Checked {
             folder: Some(found),
             unowned,
@@ -644,6 +671,7 @@ impl Sessions {
         path: &Path,
         at: &Path,
         found: &mut Folder,
+        cwds: &Cwds,
     ) -> Result<Survey, WorktreeRefusal> {
         if self.is_open_in(path) {
             return Err(WorktreeRefusal::InUse);
@@ -662,11 +690,18 @@ impl Sessions {
             }
             Folder::Worktree(..) | Folder::Leftover => {}
         }
-        match crate::process_cwds::scan().await {
+        let works_here = |cwds: &Vec<PathBuf>| {
+            cwds.iter()
+                .any(|cwd| cwd.starts_with(path) || cwd.starts_with(at))
+        };
+        match cwds.get_or_init(crate::process_cwds::scan).await {
             Some(cwds) => {
-                if cwds
-                    .iter()
-                    .any(|cwd| cwd.starts_with(path) || cwd.starts_with(at))
+                // A shared look may have met the git of this very check, which
+                // is done by now.
+                if works_here(cwds)
+                    && crate::process_cwds::scan()
+                        .await
+                        .is_none_or(|cwds| works_here(&cwds))
                 {
                     return Err(WorktreeRefusal::Occupied);
                 }

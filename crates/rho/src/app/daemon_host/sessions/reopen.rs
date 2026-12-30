@@ -46,7 +46,7 @@ use crate::{
         mesh::addressed::Addressed,
         session_runtime::kept_model,
     },
-    caller_context::ModeCap,
+    grant_limits::ModeCap,
     session::{
         InUseBy, SavedAgent, SavedRoot, Session as StoredSession, SessionEngine, SessionInUse,
         SessionOrigin,
@@ -149,11 +149,15 @@ impl Sessions {
             SessionJob::New => None,
         };
         let global = config_for_saved(&self.settings).await?;
-        if let Some(record) = &mut last {
-            // Its job may outlive it, and a worktree is added back for a
-            // session that is there only.
-            saved_workspace(id).await?;
-            let trust = with.hooks.decide(ProjectTrust::of_hooks_setting(&global));
+        // Its job may outlive it, and a worktree is added back for a session
+        // that is there only.
+        let workspace = saved_workspace(id).await?;
+        let mut another = self.worktree_of_another(&workspace, last.as_ref())?;
+        let owner = another.as_mut().map(|(_, owner)| owner);
+        if let Some(record) = owner.or(last.as_mut()) {
+            let trust = with
+                .hooks
+                .decide(ProjectTrust::of_hooks_setting(global.trust_project_hooks));
             // Turns never get a checkout for reading.
             let _: Restored = self.restore_worktree(record, Restore::Turns, trust).await?;
         }
@@ -161,6 +165,7 @@ impl Sessions {
         self.refuse_half_back(stored.cwd())?;
         // Until it is loaded: its folder may be another session's worktree.
         let _opening = crate::worktree::opening(stored.cwd());
+        drop(another);
         let (record, recorded): (_, fn(JobRecord) -> SessionJobRecord) = match last {
             Some(record) => (record, SessionJobRecord::Reuse),
             None => (

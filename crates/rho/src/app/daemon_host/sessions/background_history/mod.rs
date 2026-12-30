@@ -39,7 +39,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
     },
 };
 
@@ -54,10 +54,11 @@ use crate::{
         lost_work::LostInbox,
         session_files::SessionFiles,
     },
-    config_writer::{write_bytes_atomically, WriteDurability},
     session::Session as StoredSession,
-    subagent,
+    subagent_storage,
 };
+use rho_atomic_file::{write_bytes_atomically_with_durability, WriteDurability};
+use rho_other_agents::subagent;
 
 /// The format of a record file. A change to [`Record`]'s shape that an
 /// older rho would misread bumps it.
@@ -166,7 +167,15 @@ impl BackgroundHistory {
         let mut handoff = Handoff::new();
         for (id, load) in self.0.loads().iter() {
             if let Some(load) = load.upgrade() {
-                let work = load.state().record.handoff();
+                // Held by a write that hangs: the others' work goes on.
+                let work = match load.state.try_lock() {
+                    Ok(state) => state.record.handoff(),
+                    Err(TryLockError::Poisoned(state)) => state.into_inner().record.handoff(),
+                    Err(TryLockError::WouldBlock) => {
+                        tracing::warn!(session = %id, "a write hangs; the session's background work will wait for its next turn after restart");
+                        continue;
+                    }
+                };
                 if !work.is_empty() {
                     handoff.insert(id.clone(), work);
                 }
@@ -178,7 +187,11 @@ impl BackgroundHistory {
         let path = self.0.rho_home.join(HANDOFF);
         let saved = serde_json::to_vec(&handoff)
             .map_err(io::Error::from)
-            .and_then(|bytes| write_bytes_atomically(&path, &bytes));
+            .and_then(|bytes| {
+                // No surer than the records it names, and the stop is short of time.
+                let durability = WriteDurability::Replaceable;
+                write_bytes_atomically_with_durability(&path, &bytes, durability)
+            });
         if let Err(error) = saved {
             tracing::warn!(%error, "background work will wait for the next turn after restart");
         }
@@ -200,6 +213,12 @@ impl BackgroundHistory {
         let mut subagents = inbox.subagents();
         self.0.read_runs(&mut subagents);
         inbox.set_read(subagents);
+    }
+
+    /// Whether `session` has yet to be told of a task or subagent a clean
+    /// restart took, which would wake it.
+    pub(super) fn lost_in_restart(&self, session: &SessionId) -> bool {
+        self.0.handoff.contains_key(session) && self.lost(session).has_waking()
     }
 
     pub(super) fn sessions_with_lost_tasks(&self) -> Vec<SessionId> {
@@ -296,7 +315,7 @@ impl Shared {
     fn read_runs(&self, subagents: &mut [LostSubagent]) {
         for subagent in subagents.iter_mut() {
             let run = &subagent.run;
-            match subagent::resolve_run_directory_in(&self.rho_home, run) {
+            match subagent_storage::resolve_run_directory_in(&self.rho_home, run) {
                 Ok(directory) => {
                     let file = directory.join(subagent::RESULT_FILE_NAME);
                     if let Some(status) = subagent::read_status(&file) {
@@ -461,4 +480,4 @@ impl State {
 
 #[cfg(test)]
 #[path = "wake_tests.rs"]
-mod tests;
+pub(super) mod tests;

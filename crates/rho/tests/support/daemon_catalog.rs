@@ -20,13 +20,13 @@ use pretty_assertions::assert_eq;
 use rho_protocol::{
     methods::{
         JobList, Method, SessionAttach, SessionCancel, SessionDelete, SessionList,
-        SessionListDetailed, SessionMarkMethod, SessionNew, SessionRename,
+        SessionListDetailed, SessionMarkMethod, SessionNew, SessionRename, SessionSearch,
     },
     Client, ClientError, DaemonNotification, DetachReason, ErrorCode, JobKind, JobListParams,
-    NewSessionMark, Notifications, RpcError, SessionAttachParams, SessionCancelParams,
+    NewSessionMark, Notifications, Place, RpcError, SessionAttachParams, SessionCancelParams,
     SessionDeleteParams, SessionDetachedParams, SessionEvent, SessionId, SessionListParams,
     SessionListResponse, SessionMark, SessionMarkParams, SessionMarkResponse, SessionNewParams,
-    SessionRenameParams, SessionRenameResponse, SessionSetup, SessionSummary,
+    SessionRenameParams, SessionRenameResponse, SessionSearchParams, SessionSetup, SessionSummary,
 };
 
 use super::sessions::{
@@ -251,6 +251,55 @@ async fn the_list_holds_every_workspace_or_one() {
     );
 }
 
+// Covers: an attached client that never hears a pinned session was moved, as
+// its mark reads the same; a place left out of the list; and a place sent
+// with another mark dropped without a word rather than refused.
+// Owner: daemon session catalog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_sessions_place_is_listed_and_only_a_pinned_one_has_one() {
+    let sandbox = Sandbox::new();
+    let (_daemon, client) = sandbox.spawn_daemon(sandbox.rho("fixed"), &[]).await;
+    let session = saved_session(&sandbox, &client, sandbox.workspace.clone()).await;
+    let place = Place::since(1_792_133_980, session.as_str());
+    let pin = SessionMarkParams::new(session.clone(), Some(NewSessionMark::Pinned));
+    let pinned = call::<SessionMarkMethod>(&client, &pin).await.unwrap();
+    let (_watcher, mut notifications) = follow(&sandbox, &session).await;
+
+    let to_place = SessionMarkParams::pinned_at(session.clone(), place.clone());
+    let moved = call::<SessionMarkMethod>(&client, &to_place).await.unwrap();
+    let told = next_notification(&mut notifications, |notification| match notification {
+        DaemonNotification::SessionEvent(params) => match params.event {
+            SessionEvent::MarkChanged { mark } => Some(mark),
+            _ => None,
+        },
+        notification => panic!("expected the session's events, got {notification:?}"),
+    })
+    .await;
+    let mut refused = Vec::new();
+    for mark in [Some(NewSessionMark::Kept), None] {
+        let mut params = to_place.clone();
+        params.mark = mark;
+        let error = call::<SessionMarkMethod>(&client, &params).await.err();
+        refused.push(error.and_then(|error| error.error_code()));
+    }
+    let listed = call::<SessionListDetailed>(&client, &SessionListParams::default())
+        .await
+        .unwrap();
+    let listed: Vec<_> = (listed.sessions.into_iter())
+        .map(|row| (row.mark, row.place))
+        .collect();
+
+    assert_eq!(
+        (&moved.mark, &told, refused, listed),
+        (
+            &pinned.mark,
+            &pinned.mark,
+            vec![Some(ErrorCode::InvalidParams); 2],
+            vec![(pinned.mark.clone(), Some(place))]
+        )
+    );
+}
+
 /// Each session `rho/session/list_detailed` lists, in every workspace: its
 /// id, agent, and parent, in id order.
 async fn agents_and_parents(
@@ -417,6 +466,57 @@ async fn a_rename_reaches_attached_clients_and_the_list() {
                 title: Some("Release notes".into()),
                 ..prompted_once(&session, &sandbox.workspace)
             }],
+        )
+    );
+}
+
+// Covers: `rho sessions rename` has the daemon that runs tell its clients the
+// title it saved: those attached to the session, and those that follow only the
+// jobs, also of a session the daemon has unloaded.
+// Owner: what the daemon keeps of a session, over `rho sessions rename`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_on_the_command_line_reaches_the_daemons_clients() {
+    let sandbox = Sandbox::new();
+    let (_daemon, client) = sandbox
+        .spawn_daemon(sandbox.rho("fixed"), &UNLOAD_SOON)
+        .await;
+    let unloaded = saved_session(&sandbox, &client, sandbox.workspace.clone()).await;
+    sandbox.wait_unloaded(&unloaded, /*times*/ 1).await;
+    let open = saved_session(&sandbox, &client, sandbox.workspace.clone()).await;
+    let (_watcher, mut notifications) = follow(&sandbox, &open).await;
+    let (_viewer, mut heard) = follow_jobs(&sandbox).await;
+
+    for (session, title) in [(&open, "Release notes"), (&unloaded, "Old notes")] {
+        let mut rename = sandbox.rho("fixed");
+        rename.args(["sessions", "rename", session.as_str(), title]);
+        assert!(rename.status().unwrap().success());
+        list_changed(&mut heard).await;
+    }
+
+    let told = next_notification(&mut notifications, |notification| match notification {
+        DaemonNotification::SessionEvent(params) => match params.event {
+            SessionEvent::TitleChanged { title } => Some((params.session, title)),
+            _ => None,
+        },
+        notification => panic!("expected the session's events, got {notification:?}"),
+    })
+    .await;
+    let jobs = call::<JobList>(&client, &JobListParams {})
+        .await
+        .unwrap()
+        .jobs;
+    let titles: HashSet<_> = jobs
+        .into_iter()
+        .filter_map(|job| Some((job.session?, job.title?)))
+        .collect();
+    assert_eq!(
+        (told, titles),
+        (
+            (open.clone(), "Release notes".to_owned()),
+            HashSet::from([
+                (open, "Release notes".to_owned()),
+                (unloaded, "Old notes".to_owned()),
+            ]),
         )
     );
 }
@@ -777,36 +877,54 @@ async fn a_session_removed_on_the_command_line_leaves_no_job() {
         .await;
 }
 
-// Covers: a session whose row could not be written is listed once the next list
-// had the look at every session's file start again, before it is due.
-// Owner: the daemon's session list over the socket.
+// Covers: a session whose row could not be written is listed, or found, once the
+// next list, or search, had the look at every session's file start again, before
+// it is due.
+// Owner: the daemon's session list and search over the socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_row_is_made_up_for_behind_the_next_list() {
+async fn a_lost_row_is_made_up_for_behind_the_next_list_or_search() {
     // Under the least rest between two looks.
     const BEFORE_IT_IS_DUE: Duration = Duration::from_secs(30);
     let sandbox = Sandbox::new();
     let client = sandbox.start_daemon("fixed").await;
-    let ids = async || -> HashSet<SessionId> {
-        let page = list(&client, SessionListParams::default()).await;
-        page.sessions.into_iter().map(|row| row.session).collect()
+    #[derive(Clone, Copy, Debug)]
+    enum Asks {
+        List,
+        Search,
+    }
+    let ids = async |asks: Asks| -> HashSet<SessionId> {
+        match asks {
+            Asks::List => {
+                let page = list(&client, SessionListParams::default()).await;
+                page.sessions.into_iter().map(|row| row.session).collect()
+            }
+            Asks::Search => {
+                let hello = SessionSearchParams::new("hello", None, None, None);
+                let page = call::<SessionSearch>(&client, &hello).await.unwrap();
+                let hits = page.sessions.into_iter();
+                hits.map(|hit| hit.session.summary.session).collect()
+            }
+        }
     };
     let first = saved_session(&sandbox, &client, sandbox.workspace.clone()).await;
-    assert_eq!(ids().await, HashSet::from([first.clone()]));
+    let mut saved = HashSet::from([first]);
+    assert_eq!(ids(Asks::List).await, saved);
 
     let sessions = sandbox.isolated.rho_home().join("sessions");
     let index = rusqlite::Connection::open(sessions.join("index.sqlite3")).unwrap();
     let refuse = "create trigger refuse before insert on sessions
                       begin select raise(abort, 'refused'); end";
-    index.execute_batch(refuse).unwrap();
-    let lost = saved_session(&sandbox, &client, sandbox.workspace.clone()).await;
-    index.execute_batch("drop trigger refuse").unwrap();
-    let both = HashSet::from([first, lost]);
-    let made_up = sandbox.poll_until("the lost row to be written", async || {
-        (ids().await == both).then_some(())
-    });
-    tokio::time::timeout(BEFORE_IT_IS_DUE, made_up)
-        .await
-        .unwrap_or_else(|_| panic!("log:\n{}", sandbox.isolated.daemon_log()));
+    for asks in [Asks::List, Asks::Search] {
+        index.execute_batch(refuse).unwrap();
+        saved.insert(saved_session(&sandbox, &client, sandbox.workspace.clone()).await);
+        index.execute_batch("drop trigger refuse").unwrap();
+        let made_up = sandbox.poll_until("the lost row to be written", async || {
+            (ids(asks).await == saved).then_some(())
+        });
+        tokio::time::timeout(BEFORE_IT_IS_DUE, made_up)
+            .await
+            .unwrap_or_else(|_| panic!("{asks:?}, log:\n{}", sandbox.isolated.daemon_log()));
+    }
 }
 
 // Covers: the pages Rho UI opens with, one, the rest and the first again, must

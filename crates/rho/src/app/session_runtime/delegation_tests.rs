@@ -18,12 +18,12 @@ use crate::{
         starter_report::{ReportKind, StarterReport},
         subagent_manager::SubagentManager,
     },
-    subagent::{RunState, RunStatus},
     tools::{
         process::{KeepWarm, ProcessLimits, ProcessManager, ProcessRole},
         workflow_tracker::{WorkflowFinishedSnapshot, WorkflowRunTracker},
     },
 };
+use rho_other_agents::subagent::{RunState, RunStatus};
 
 #[cfg(unix)]
 const LONG_RUNNING_COMMAND: &str = "sleep 300";
@@ -285,7 +285,7 @@ impl Fixture {
             run_id,
             WorkflowFinishedSnapshot {
                 lifecycle: "completed".into(),
-                outcome: Some("success".into()),
+                outcome: Some(rho_workflow::WorkflowOutcome::Success),
                 nodes: Vec::new(),
                 error: None,
                 outputs: Vec::new(),
@@ -813,7 +813,10 @@ async fn pull_request_news_is_acknowledged_only_when_its_boundary_is_applied() {
     let pull_requests = PullRequestFixture::watching(dir.path()).await;
     let inbox = &pull_requests.inbox;
     // What a daemon restarted now would find queued.
-    let saved = || PullRequests::open(dir.path(), ScriptedForge::new()).has_news(&session_id());
+    let saved = || {
+        pull_requests.service.all_saved();
+        PullRequests::open(dir.path(), ScriptedForge::new()).has_news(&session_id())
+    };
     let fixture = || {
         Fixture::build(
             Child::Absent,

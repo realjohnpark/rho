@@ -9,6 +9,7 @@ use rho_sdk::{hooks::HookHostLabels, provider::ModelProvider, SessionOptions};
 use super::{
     ensure_auto_classifier_model, ApprovalPolicy, LeftOut, SessionPermission, UnattendedApprovals,
 };
+use crate::config::mcp::McpConfig;
 use crate::{
     added_dirs::AddedDirs,
     app::{
@@ -26,10 +27,7 @@ use crate::{
     credential_store::AppCredentialStore,
     diagnostics::RuntimeDiagnostics,
     session::{SessionOrigin, SessionProvenance, SessionTarget},
-    tools::{
-        mcp::{config::McpConfig, McpAuthorizationMode},
-        sdk_registry::AppToolSet,
-    },
+    tools::{mcp::McpAuthorizationMode, sdk_registry::AppToolSet},
 };
 
 /// What a host gives every session build of one session: how it was
@@ -402,7 +400,7 @@ pub(super) async fn build_session(
         // classifier denies every gated tool until a client picks a model and
         // sets Auto again.
         SessionRole::Daemon => {
-            if config.permission_mode == crate::permission::PermissionMode::Auto {
+            if config.permission_mode == rho_other_agents::permission::PermissionMode::Auto {
                 crate::permission_classifier::check_screen_config(config, credentials.as_ref())?;
             }
         }

@@ -6,6 +6,7 @@ use rho_providers::model::{Message, ModelIdentity};
 use rho_sdk::{CompactionState, Revision, SessionId, SessionSnapshot};
 
 use super::super::{
+    append_cursor::CacheStamp,
     persistence::SessionEntry,
     tree::{SessionNodeKind, SessionTree},
     RunArtifacts, Session, SessionEngine,
@@ -92,7 +93,8 @@ fn a_handoff_to_another_runtime_raises_the_header() {
             format!("{}\n", serde_json::to_string(&created).unwrap()),
         )
         .unwrap();
-        session.cache_loaded_tree(SessionTree::load(session.path()).unwrap());
+        let stamp = CacheStamp::of(session.path());
+        session.cache_loaded_tree(SessionTree::load(session.path()).unwrap(), stamp);
 
         let answered = [shown[0].clone(), shown[1].clone()];
         session
@@ -438,6 +440,9 @@ fn the_rows_through_a_handoff_leave_out_the_agents_turns() {
     let handed_off = session.handed_off().unwrap().unwrap();
     assert_eq!(
         (handed_off.agent, conversation(handed_off.earlier)),
-        (crate::agent::AgentRuntime::ClaudeCli, answered.to_vec())
+        (
+            rho_other_agents::agent_runtime::AgentRuntime::ClaudeCli,
+            answered.to_vec()
+        )
     );
 }
