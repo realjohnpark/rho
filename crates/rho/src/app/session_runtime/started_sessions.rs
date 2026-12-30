@@ -7,11 +7,11 @@ use rho_sdk::{ReasoningLevel, SessionSnapshot};
 
 use super::{SessionRuntime, SettingChangeError};
 use crate::{
-    agent::{configured_model, configured_model::ConfiguredModel, AgentRuntime, ModelPolicy},
-    blocking,
-    permission::PermissionMode,
+    agent::{configured_model, configured_model::ConfiguredModel, ModelPolicy},
     session::Session as StoredSession,
 };
+use rho_other_agents::agent_runtime::AgentRuntime;
+use rho_other_agents::permission::PermissionMode;
 
 use crate::session::child_choice::{SavedChoice, STARTED_SESSION_DEFAULTS_METADATA};
 pub(crate) use crate::session::child_choice::{StartedMode, StartedModel, StartedSessionDefaults};
@@ -219,7 +219,7 @@ impl SharedChoice {
         snapshot: SessionSnapshot,
         save: impl FnOnce(&SessionSnapshot) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        blocking::in_place(|| {
+        rho_daemon_records::in_place(|| {
             let mut state = self.state();
             let result = save(&state.local.saved().decorate(snapshot))?;
             state.initial = None;

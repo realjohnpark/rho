@@ -49,21 +49,9 @@ impl Sessions {
             Err(refused) if !is_busy(&refused) => return Err(refused),
             admitted => admitted,
         };
-        if let Some(sent) = turn.keys.sent_before(&message.key) {
-            return Ok(Entered::SentAgain(sent));
+        if let Some(known) = self.check_prompt(session, turn, message)? {
+            return Ok(known);
         }
-        if let Some(turn) = session.queue.waits_with(&message.key) {
-            session.queue_sent_again(&turn, &message.owner);
-            return Ok(Entered::Queued {
-                turn,
-                sent_again: true,
-            });
-        }
-        if turn.hold == Some(Hold::Deleting) {
-            return Err(being_deleted());
-        }
-        // Again as it starts: what the chat misses may change by then.
-        session.check_chat_prompt(message.prompted_by(), message.has_nobody_there())?;
         let work_waits = message.kept && self.work_waits_to_begin(session);
         let may_wait = message.kept && !session.lists_command(message) && !work_waits;
         // One that may wait does so for a setting too, which holds it when it
@@ -94,6 +82,31 @@ impl Sessions {
             )),
             started => started,
         }
+    }
+
+    /// Check for a previous receipt before applying rules for a new message.
+    pub(super) fn check_prompt(
+        &self,
+        session: &LoadedSession,
+        turn: &TurnSlot,
+        message: &Message,
+    ) -> Result<Option<Entered>, RpcError> {
+        if let Some(sent) = turn.keys.sent_before(&message.key) {
+            return Ok(Some(Entered::SentAgain(sent)));
+        }
+        if let Some(turn) = session.queue.waits_with(&message.key) {
+            session.queue_sent_again(&turn, &message.owner);
+            return Ok(Some(Entered::Queued {
+                turn,
+                sent_again: true,
+            }));
+        }
+        if turn.hold == Some(Hold::Deleting) {
+            return Err(being_deleted());
+        }
+        // Again as it starts: what the chat misses may change by then.
+        session.check_chat_prompt(message.prompted_by(), message.has_nobody_there())?;
+        Ok(None)
     }
 
     /// Whether `message` may start a turn on `session`: checked as it is
@@ -154,8 +167,10 @@ impl Sessions {
             })
     }
 
-    /// Takes message `turn` out of session `session`'s queue for `asker`.
-    pub(in crate::app::daemon_host) fn remove_queued(
+    /// Takes message `turn` out of session `session`'s queue for `asker`,
+    /// and back from the turn that is to read it, once that turn said that it
+    /// has not.
+    pub(in crate::app::daemon_host) async fn remove_queued(
         &self,
         session: &rho_protocol::SessionId,
         turn: &TurnId,
@@ -166,6 +181,13 @@ impl Sessions {
             return Ok(SessionQueueRemoveResponse::new(self.left_queue(&id, turn)));
         };
         let message = queue.read(turn, asker);
+        let _joining = queue.joining.lock().await;
+        if let Some(message) = &message {
+            let session = self.loaded().get(&id).cloned();
+            if let Some(session) = session {
+                session.take_back(message).await?;
+            }
+        }
         let removed = self
             .change_queue_of(&id, &queue, |queue| queue.remove(turn, asker))
             .map_err(|error| {
@@ -242,7 +264,7 @@ impl Sessions {
     }
 
     /// Changes session `id`'s `queue`, telling its clients when it is
-    /// loaded. No turn starts meanwhile.
+    /// loaded, and no turn starts meanwhile.
     pub(super) fn change_queue_of<T>(
         &self,
         id: &SessionId,
@@ -250,12 +272,19 @@ impl Sessions {
         change: impl FnOnce(&Queue) -> T,
     ) -> T {
         loop {
-            let loaded = self.loaded();
-            let Some(session) = loaded.get(id).cloned() else {
-                // With `loaded` held, so nothing adds the session.
-                return change(queue);
+            let loaded = self.loaded().get(id).cloned();
+            let Some(session) = loaded else {
+                // It may wait for the disk, so no other session waits for it.
+                let changed = change(queue);
+                // Added meanwhile, it may have looked before the change.
+                if let Some(session) = self.loaded().get(id).cloned() {
+                    session.show_queue();
+                    if let Some(wake) = &session.idle_wake {
+                        wake.look_again();
+                    }
+                }
+                return changed;
             };
-            drop(loaded);
             // `None` once an unload took it: it is not loaded any more.
             let turn = session.enter();
             if turn.is_some() {

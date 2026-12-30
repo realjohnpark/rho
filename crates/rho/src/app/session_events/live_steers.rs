@@ -2,11 +2,14 @@
 
 use std::collections::HashMap;
 
-use rho_protocol::{MessageId, SessionEvent as WireEvent};
-use rho_sdk::SteeringId;
+use rho_protocol::{MessageId, MessageOrigin, SessionEvent as WireEvent};
+use rho_sdk::{SteeringId, UserInput};
 
-use super::{MessageStream, Noted};
-use crate::app::session_events::{steer_to_wire, FeedEvent};
+use super::{LiveEvents, MessageStream, Noted};
+use crate::{
+    app::session_events::{steer_to_wire, user_message_id, FeedEvent},
+    session::tree::MessageKey,
+};
 
 /// Shows each steer as a user message once the run applied it and the daemon
 /// recorded it: the run's receipt and its events reach the daemon apart.
@@ -62,10 +65,33 @@ impl Steers {
     }
 }
 
+impl LiveEvents {
+    /// [`Self::steered`] for a message whose row is saved under
+    /// `key`.
+    pub(crate) fn kept_steered(
+        &mut self,
+        id: SteeringId,
+        input: &UserInput,
+        origin: Option<MessageOrigin>,
+        key: MessageKey,
+    ) {
+        let noted = Noted {
+            key: Some(key),
+            ..Noted::of(input, origin)
+        };
+        self.steers.record(id, noted);
+    }
+}
+
 /// Applied steer `id`, `noted`, as user message `message`, with who wrote it
 /// beside it.
 fn user_message(id: &SteeringId, message: MessageId, noted: Noted) -> FeedEvent {
-    let Noted { content, origin } = noted;
+    let Noted {
+        content,
+        origin,
+        key,
+    } = noted;
+    let message = key.map_or(message, |key| user_message_id(&key));
     FeedEvent {
         origin,
         ..FeedEvent::from(WireEvent::UserMessage {

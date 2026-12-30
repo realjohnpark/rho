@@ -1,0 +1,36 @@
+name: Try build
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_PROFILE_RELEASE_STRIP: none
+      BUILD_IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+      - run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          printf 'FROM %s\nRUN dnf install --assumeyes openssl-devel\n' "$BUILD_IMAGE" | docker build --tag rho-build -
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HOME -e CARGO_PROFILE_RELEASE_LTO -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS -e CARGO_PROFILE_RELEASE_DEBUG -e CARGO_PROFILE_RELEASE_STRIP \
+            -v "$HOME/.cargo:$HOME/.cargo" -v "$HOME/.rustup:$HOME/.rustup" -v "$PWD:$PWD" -w "$PWD" rho-build \
+            "$HOME/.cargo/bin/cargo" build --release --locked --bin rho --target x86_64-unknown-linux-gnu
+          if objdump -p target/x86_64-unknown-linux-gnu/release/rho | grep -E 'NEEDED +lib(ssl|crypto)'; then exit 1; fi
+          mkdir out && cp target/x86_64-unknown-linux-gnu/release/rho out/rho && cd out
+          objcopy --only-keep-debug rho rho.debug && strip --strip-all rho && objcopy --add-gnu-debuglink=rho.debug rho
+          ./rho --version && sha256sum rho rho.debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rho
+          path: out/
+          retention-days: 2

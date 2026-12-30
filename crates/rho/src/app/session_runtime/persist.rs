@@ -47,14 +47,14 @@ use super::{
     started_sessions::SharedChoice,
     subagent_links::linked_subagents,
     tree::SavedTree,
-    turn_anchor::Anchor,
+    turn_anchor::{last_row, Anchor},
     PromptScope, SessionRuntime,
 };
 use crate::{
     added_dirs::AddedDirs,
     app::{
-        active_prompt::ActivePrompt, lost_work::ReadEnds, starter_report::StarterReport,
-        subagent_manager::SubagentManager,
+        active_prompt::ActivePrompt, lost_work::ReadEnds, peer_sessions::Receipt,
+        starter_report::StarterReport, subagent_manager::SubagentManager,
     },
     config::Config,
     display_transcript::{DisplayRow, DisplayTranscript},
@@ -63,7 +63,7 @@ use crate::{
         tree::{DisplayMarks, NodeId},
         Session as StoredSession, SessionPersistence, SessionProvenance,
     },
-    tools::todo::TodoState,
+    tools::todo::{is_restatement, TodoState},
 };
 
 /// Creates a new session's file on its first save.
@@ -261,10 +261,10 @@ impl SessionRuntime {
         let history = self.built.session.history();
         // An empty conversation, as one rewound to before its first turn
         // with no system prompt, still takes the results a delivery brings.
-        let anchor = match history.last() {
-            Some(last) => Anchor::Input {
+        let anchor = match last_row(&history) {
+            Some((at, last)) => Anchor::Input {
                 message: last.clone(),
-                at: history.len() - 1,
+                at,
             },
             None => Anchor::Empty { first: None },
         };
@@ -288,6 +288,7 @@ impl SessionRuntime {
                 processes: self.built.tools.processes().cloned(),
                 subagents: self.built.tools.subagents().cloned(),
                 lost: self.lost_work().cloned(),
+                triggers: self.built.tools.triggers().cloned(),
             },
             display: Mutex::new(display),
         }));
@@ -297,22 +298,25 @@ impl SessionRuntime {
         Ok(checkpoint)
     }
 
-    /// Saves the turn's user message before its run starts, under the key
-    /// `prompt` names for it, if any, and returns the message as inserted.
+    /// Saves the turn's user message before its run starts, as shown and as
+    /// the model reads it, under the key `prompt` names for it, if any, and
+    /// returns the message as inserted.
     pub(super) fn insert_user_message(
         &mut self,
         checkpoint: &TurnCheckpoint,
         prompt: &PromptScope,
     ) -> anyhow::Result<InsertedMessage> {
-        let (user, origin) = {
+        let (model, user, origin) = {
             let display = checkpoint.0.lock_display();
-            let Some(user) = display.unsaved_user.clone() else {
+            let (Some(user), Anchor::Input { message, .. }) =
+                (display.unsaved_user.clone(), &display.anchor)
+            else {
                 return Ok(InsertedMessage::Unreplayed);
             };
-            (user, display.user_origin.clone())
+            (Some(message.clone()), user, display.user_origin.clone())
         };
-        let (inserted, []) =
-            self.save_user_rows(UserRow::Prompt, user, origin, prompt.take_user_key(), [])?;
+        let key = prompt.take_user_key();
+        let (inserted, []) = self.save_user_rows(UserRow::Prompt, model, user, origin, key, [])?;
         checkpoint.0.lock_display().mark_user_written();
         Ok(inserted)
     }
@@ -347,7 +351,8 @@ impl SessionRuntime {
         self.started_sessions.commit(snapshot, |snapshot| {
             stored.save_turn(snapshot, &pending.rows, marks, turn)
         })?;
-        store.lock_display().mark_written(pending);
+        let saved = store.lock_display().mark_written(pending);
+        saved.iter().for_each(Receipt::run);
         store.read_ends.notices_saved();
         Ok(())
     }
@@ -543,22 +548,6 @@ impl TurnCheckpoint {
         self.0.lock_display().turn_keys.clone()
     }
 
-    /// Records the row shown for a steer the run may apply as `model`, so
-    /// saves write `shown` in place of the stamped copy, marked with
-    /// `origin` when the person did not write it.
-    pub(super) fn record_steer(
-        &self,
-        model: &UserInput,
-        shown: &UserInput,
-        origin: Option<MessageOrigin>,
-    ) {
-        self.0.lock_display().steered.push(Steered {
-            model: Message::User(model.blocks().into()),
-            shown: Message::User(shown.blocks().into()),
-            origin,
-        });
-    }
-
     /// Records the row shown for a background result the run applied as
     /// `input`, so saves write it in place of the model's copy.
     pub(super) fn record_display(&self, input: &UserInput, shown: Message) {
@@ -637,7 +626,8 @@ impl CheckpointStore {
             self.state.started_sessions.commit(snapshot, |snapshot| {
                 stored.save_turn(snapshot, &pending.rows, marks, turn)
             })?;
-            self.lock_display().mark_written(pending);
+            let saved = self.lock_display().mark_written(pending);
+            saved.iter().for_each(Receipt::run);
             // No call runs during a save, so it has every answer.
             self.read_ends.conversation_saved();
         }
@@ -685,7 +675,8 @@ impl SessionStore for CheckpointStore {
 /// user's message, which the run pushes before its first save, then
 /// everything the run appends. Display shows the user's message as sent in
 /// its place, then the appended rows as they are, except that background
-/// results show the rows recorded for them.
+/// results show the rows recorded for them and a compaction's checklist
+/// restatement, which is for the model alone, shows nothing.
 /// A compaction can rewrite history before or during the turn. The unwritten
 /// rows then follow the last written one, if it kept that; else they are lost
 /// and the turn falls back to its recorded results and final reply.
@@ -700,29 +691,17 @@ struct TurnDisplay {
     /// What the turn's rows follow in history.
     anchor: Anchor,
     followed: Followed,
-    /// The row of history the unwritten ones follow, once there is one.
+    /// The row of history the unwritten ones follow, once there is one; see
+    /// [`last_row`].
     last: Option<Message>,
     /// Background results applied and not yet written: the model's copy
     /// and the row shown for it, in the order the run applied them.
     applied: VecDeque<(Message, Message)>,
-    /// Steers offered to the run. A withdrawn steer never matches a
-    /// history row.
-    steered: Vec<Steered>,
+    steered: Steers,
     /// What finished calls showed that the model did not get.
     outputs: UnsavedOutputs,
     /// What saves key the rows of model replies and steers with.
     turn_keys: TurnKeys,
-}
-
-/// A steer offered to the run.
-#[derive(Debug)]
-struct Steered {
-    /// The model's stamped copy, which the run appends to history.
-    model: Message,
-    /// The row shown for it.
-    shown: Message,
-    /// Who wrote it, when the person did not.
-    origin: Option<MessageOrigin>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -754,6 +733,8 @@ struct PendingRows {
     /// are `agent` call results.
     marks: DisplayMarks,
     applied_written: usize,
+    /// The steers among `rows`, by their place in [`Steers`].
+    steers_written: Vec<usize>,
     /// How many outputs the display held as the save took its own from
     /// them.
     outputs_recorded: usize,
@@ -761,7 +742,7 @@ struct PendingRows {
     /// The first of the turn's rows in history, once it has one, for an
     /// [`Anchor::Empty`] turn that has yet to hold to it.
     first: Option<Message>,
-    /// The last row of history written, if the save writes any.
+    /// The [`last_row`] of those the save writes, if any.
     last: Option<Message>,
 }
 
@@ -786,7 +767,7 @@ impl TurnDisplay {
                 counted: Counted::default(),
             },
             applied: VecDeque::new(),
-            steered: Vec::new(),
+            steered: Steers::default(),
             outputs: UnsavedOutputs::default(),
             turn_keys: TurnKeys::new(),
         }
@@ -804,6 +785,7 @@ impl TurnDisplay {
             ..DisplayMarks::default()
         };
         let mut applied = self.applied.iter().peekable();
+        let mut steers_written = Vec::new();
         let Some((appended, written, mut counted)) = self.appended(history) else {
             let applied_written = match scope {
                 SaveScope::Step => 0,
@@ -812,11 +794,13 @@ impl TurnDisplay {
                     self.applied.len()
                 }
             };
+            self.add_read_steers(&mut rows, &mut marks, &mut steers_written, &[]);
             return PendingRows {
                 rows,
                 // History no longer shows which reply is which.
                 marks,
                 applied_written,
+                steers_written,
                 outputs_recorded: self.outputs.recorded(),
                 followed: Followed::Lost,
                 first: None,
@@ -830,20 +814,23 @@ impl TurnDisplay {
         };
         let mut taken = 0;
         for row in appended {
+            let new_steer = self.steered.unwritten(row, &steers_written);
+            let steered = new_steer.map(|at| self.steered.at(at));
             if let Some((_, shown)) = applied.next_if(|(model, _)| model == row) {
                 rows.push(shown.clone());
+            } else if steered.is_none() && is_restatement(row) {
+                // Passed over, so the rows after it are saved.
             } else if scope == SaveScope::Step
                 && matches!(
                     row.semantic(),
                     SemanticMessage::User(_) | SemanticMessage::BoundaryInput(_)
                 )
-                && !self.steered.iter().any(|steered| steered.model == *row)
+                && steered.is_none()
             {
                 // Its display row may not be recorded yet; a later save
                 // writes it.
                 break;
             } else {
-                let steered = self.steered.iter().find(|steered| steered.model == *row);
                 let shown = steered.map(|steered| &steered.shown);
                 if let Some(origin) = steered.and_then(|steered| steered.origin.clone()) {
                     marks.origins.push((rows.len(), origin));
@@ -851,7 +838,12 @@ impl TurnDisplay {
                 let key = match (shown, is_reply(row)) {
                     (Some(_), _) => {
                         counted.steers += 1;
-                        Some(self.turn_keys.steer(counted.steers))
+                        steers_written.extend(new_steer);
+                        let kept = new_steer.and_then(|at| self.steered.at(at).kept.as_ref());
+                        Some(match kept {
+                            Some(kept) => kept.key.clone(),
+                            None => self.turn_keys.steer(counted.steers),
+                        })
                     }
                     (None, true) => {
                         counted.replies += 1;
@@ -864,17 +856,20 @@ impl TurnDisplay {
             }
             taken += 1;
         }
+        let later = &appended[taken..];
+        self.add_read_steers(&mut rows, &mut marks, &mut steers_written, later);
         PendingRows {
             rows,
             marks,
             applied_written: self.applied.len() - applied.len(),
+            steers_written,
             outputs_recorded: self.outputs.recorded(),
             followed: Followed::Tracking {
                 written: written + taken,
                 counted,
             },
             first,
-            last: appended[..taken].last().cloned(),
+            last: last_row(&appended[..taken]).map(|(_, row)| row.clone()),
         }
     }
 
@@ -896,7 +891,7 @@ impl TurnDisplay {
                 counted: Counted::default(),
             },
             applied: VecDeque::new(),
-            steered: Vec::new(),
+            steered: Steers::default(),
             outputs: UnsavedOutputs::default(),
             turn_keys: TurnKeys::new(),
         }
@@ -908,8 +903,10 @@ impl TurnDisplay {
         self.unsaved_user = None;
     }
 
-    /// Records that a save wrote `pending`'s rows.
-    fn mark_written(&mut self, pending: PendingRows) {
+    /// Records that a save wrote `pending`'s rows. Returns the receipts of
+    /// the kept steers among them.
+    #[must_use]
+    fn mark_written(&mut self, pending: PendingRows) -> Vec<Receipt> {
         self.next_save = TurnSave::Step;
         self.unsaved_user = None;
         self.outputs
@@ -920,6 +917,7 @@ impl TurnDisplay {
             *first = Some(row);
         }
         self.last = pending.last.or_else(|| self.last.take());
+        self.steered.mark_written(&pending.steers_written)
     }
 
     /// Where this turn's input sits in `history` when everything after it is
@@ -957,7 +955,10 @@ impl TurnDisplay {
         let start = match &self.last {
             None => expected?,
             Some(last) => expected
-                .filter(|start| history.get(start - 1) == Some(last))
+                .filter(|start| {
+                    let before = history.get(..*start).and_then(last_row);
+                    before.is_some_and(|(_, row)| row == last)
+                })
                 .or_else(|| Some(history.iter().rposition(|row| row == last)? + 1))
                 .or(expected)?,
         };
@@ -982,6 +983,11 @@ fn is_reply(row: &Message) -> bool {
         Message::EnrichedAssistant(_) | Message::AbortedAssistant(_)
     )
 }
+
+#[path = "persist_steers.rs"]
+mod steers;
+pub(crate) use steers::KeptSteer;
+use steers::Steers;
 
 #[cfg(test)]
 #[path = "persist_tests.rs"]

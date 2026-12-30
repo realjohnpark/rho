@@ -55,7 +55,7 @@ fn marker(aside: &Path) -> PathBuf {
 
 fn mark_told(aside: &Path) -> io::Result<()> {
     fs::write(marker(aside), "")?;
-    aside.parent().map_or(Ok(()), crate::daemon::sync_dir)
+    aside.parent().map_or(Ok(()), rho_atomic_file::sync_dir)
 }
 
 impl Queues {
@@ -76,6 +76,7 @@ impl Queues {
             if let Err(error) = mark_told(&file) {
                 tracing::warn!(path = %file.display(), %error, "could not note that a session told of its unreadable queue");
             }
+            session.jobs.work_moved(&session.job);
         }
     }
 }

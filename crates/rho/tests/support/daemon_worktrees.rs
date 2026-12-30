@@ -11,6 +11,8 @@ use std::{
     path::Path,
     process::{Output, Stdio},
 };
+#[cfg(unix)]
+use std::{path::PathBuf, process::Command};
 
 use pretty_assertions::assert_eq;
 use rho_protocol::{
@@ -493,6 +495,82 @@ async fn reading_a_session_brings_back_its_worktree_after_its_branch_was_deleted
     );
 }
 
+// Covers: a session started in the worktree of another stays in the session
+// list once a prune removed it, and reading it or reopening it adds the
+// worktree back; as it is recorded back, the session it was added for opens
+// too. One a person put there again meanwhile stays as it is.
+// Owner: daemon worktree cleanup through `rho/session/list`,
+// `rho/session/observe` and `rho attach`'s reopen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_in_anothers_worktree_gets_it_back() {
+    let mut sandbox = Sandbox::new();
+    init_repo(&sandbox.workspace);
+    let main = sandbox.workspace.clone();
+    let client = sandbox.start_daemon_with("fixed", &UNLOAD_SOON).await;
+    let (owner, worktree) = finished_worktree_session(&sandbox, &client).await;
+    sandbox.workspace = worktree.path.clone();
+    let guest = session_of(&detach(&sandbox, "fixed", &["hello"]));
+    settled_job(&sandbox, &client, &guest).await;
+    sandbox.wait_unloaded(&guest, 1).await;
+    sandbox.workspace = main;
+
+    for reads in [true, false] {
+        prune(&sandbox, "fixed", &[]);
+        let removed = !worktree.path.exists();
+        let listed = client
+            .request::<SessionList>(&rho_protocol::SessionListParams::default())
+            .await
+            .unwrap();
+        let is_listed = listed.sessions.iter().any(|row| row.session == guest);
+        let opened = match reads {
+            true => client
+                .request::<SessionObserve>(&SessionObserveParams {
+                    session: guest.clone(),
+                    after: None,
+                })
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string()),
+            false => {
+                let attached = attach(&sandbox, "fixed", &guest);
+                match attached.status.success() {
+                    true => Ok(()),
+                    false => Err(String::from_utf8_lossy(&attached.stderr).into_owned()),
+                }
+            }
+        };
+        assert_eq!(
+            (removed, is_listed, opened, worktree.path.exists()),
+            (true, true, Ok(()), true),
+            "reads: {reads}\nlog:\n{}",
+            sandbox.isolated.daemon_log()
+        );
+        assert_eq!(
+            git(&worktree.path, &["branch", "--show-current"]),
+            worktree.branch
+        );
+    }
+    assert!(attach(&sandbox, "fixed", &owner).status.success());
+
+    sandbox.wait_unloaded(&guest, 2).await;
+    sandbox.wait_unloaded(&owner, 2).await;
+    prune(&sandbox, "fixed", &[]);
+    let path = worktree.path.to_str().unwrap();
+    git(
+        &sandbox.workspace,
+        &["worktree", "add", "--quiet", "--detach", path],
+    );
+    let draft = worktree.path.join("draft.txt");
+    std::fs::write(&draft, "draft").unwrap();
+    let attached = attach(&sandbox, "fixed", &guest);
+    assert_eq!(
+        (attached.status.code(), draft.exists()),
+        (Some(0), true),
+        "{}",
+        String::from_utf8_lossy(&attached.stderr)
+    );
+}
+
 // Covers: the daemon never adds back a worktree a person removed, nor makes
 // again the branch they deleted: reading the session then fails, as it did
 // before cleanup existed, instead of resuming it on unrelated code.
@@ -676,6 +754,121 @@ async fn a_deleted_worktrees_session_reopens_on_the_branch_it_switched_to() {
         String::from_utf8_lossy(&deleted.stderr),
         String::from_utf8_lossy(&attached.stderr),
         sandbox.isolated.daemon_log()
+    );
+}
+
+/// Adds a worktree of each name that no session owns, and returns the folder
+/// they are in.
+#[cfg(unix)]
+fn add_worktrees(sandbox: &Sandbox, names: &[String]) -> PathBuf {
+    init_repo(&sandbox.workspace);
+    let worktrees = sandbox.isolated.rho_home().join("worktrees");
+    for name in names {
+        let path = worktrees.join(name);
+        let add = ["worktree", "add", "--quiet", path.to_str().unwrap()];
+        git(&sandbox.workspace, &add);
+    }
+    worktrees
+}
+
+/// A daemon whose git notes where and with what it runs, in the file
+/// returned, and hangs on a worktree named `stuck-`.
+#[cfg(unix)]
+fn with_noting_git(sandbox: &Sandbox) -> (Command, PathBuf) {
+    let bin = sandbox.workspace.parent().unwrap().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let (noted, path) = (bin.join("noted"), std::env::var("PATH").unwrap());
+    let noting = format!(
+        "#!/bin/sh\necho \"$PWD $*\" >> '{}'\nPATH='{path}'\nexport PATH\n\
+         case \"$PWD $*\" in */worktrees/stuck-*) exec sleep 60;; esac\nexec git \"$@\"\n",
+        noted.display()
+    );
+    rho_tui_pty::write_program(&bin.join("git"), &noting);
+    let mut daemon = sandbox.rho("fixed");
+    daemon.env("PATH", format!("{}:{path}", bin.display()));
+    (daemon, noted)
+}
+
+// Covers: `rho worktrees delete` has git look at the worktree named and at no
+// other, however many there are.
+// Owner: deleting worktrees through `rho worktrees delete`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_worktree_checks_no_other() {
+    let sandbox = Sandbox::new();
+    let worktrees = add_worktrees(&sandbox, &["named".to_owned(), "other".to_owned()]);
+    let (daemon, noted) = with_noting_git(&sandbox);
+    let _daemon = sandbox.spawn_daemon(daemon, &[]).await;
+
+    let deleted = sandbox
+        .rho("fixed")
+        .args(["worktrees", "delete", "named", "--yes"])
+        .output()
+        .unwrap();
+
+    let noted = std::fs::read_to_string(noted).unwrap();
+    let looked_at = |name: &str| noted.contains(&format!("/worktrees/{name}"));
+    assert_eq!(
+        (
+            deleted.status.code(),
+            worktrees.join("named").exists(),
+            looked_at("named"),
+            looked_at("other"),
+        ),
+        (Some(0), false, true, false),
+        "stderr: {}\ngit:\n{noted}",
+        String::from_utf8_lossy(&deleted.stderr)
+    );
+}
+
+// Covers: the worktree list of a client that was killed ends, so a delete
+// asked for next doesn't wait until all its folders were looked at.
+// Owner: deleting worktrees through `rho worktrees delete`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delete_does_not_wait_for_a_killed_clients_list() {
+    // More than twice what the daemon looks at together, so that some are
+    // still to come when the client is killed.
+    let stuck: Vec<String> = (10..36).map(|n| format!("stuck-{n}")).collect();
+    let sandbox = Sandbox::new();
+    let names = [stuck.clone(), vec!["wanted".to_owned()]].concat();
+    let worktrees = add_worktrees(&sandbox, &names);
+    let (daemon, noted) = with_noting_git(&sandbox);
+    let _daemon = sandbox.spawn_daemon(daemon, &[]).await;
+    let looked_at = |name: &String| {
+        let noted = std::fs::read_to_string(&noted).unwrap_or_default();
+        noted.contains(&format!("/worktrees/{name}"))
+    };
+    let mut status = sandbox
+        .rho("fixed")
+        .args(["worktrees", "status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    sandbox
+        .poll_until("the list to look at a worktree", async || {
+            stuck.iter().any(looked_at).then_some(())
+        })
+        .await;
+    status.kill().unwrap();
+    status.wait().unwrap();
+
+    let deleted = sandbox
+        .rho("fixed")
+        .args(["worktrees", "delete", "wanted", "--yes"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        (
+            deleted.status.code(),
+            worktrees.join("wanted").exists(),
+            stuck.iter().all(looked_at),
+        ),
+        (Some(0), false, false),
+        "stderr: {}",
+        String::from_utf8_lossy(&deleted.stderr)
     );
 }
 
