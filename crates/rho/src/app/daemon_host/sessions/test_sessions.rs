@@ -24,19 +24,20 @@ use super::{
     open::OpenedSession,
     LoadedSession, Owner, SavedOpening, Sessions,
 };
-use crate::{
-    app::{
-        daemon_host::{
-            jobs::{Admission, JobId, JobRecord, TurnRecord},
-            wire::session_to_wire,
-        },
-        session_runtime::{
-            idle_woken_runtime_on, reporting_runtime_on, unattended_runtime_on,
-            unsaved_unattended_runtime_on, HangUntilCancel, QuestionSupport,
-        },
+use crate::app::daemon_host::{
+    jobs::{Admission, JobId, JobRecord, TurnRecord},
+    wire::session_to_wire,
+};
+use rho_other_agents::grant_limits::Workspaces;
+use rho_sessions::{
+    app::session_runtime::{
+        idle_woken_runtime_on, reporting_runtime_on, unattended_runtime_on,
+        unsaved_unattended_runtime_on, HangUntilCancel, QuestionSupport,
     },
-    caller_context::{Access, CallerContext, Scope, Workspaces},
+    caller_context::{Access, CallerContext, Scope},
     config::Config,
+};
+use rho_sessions::{
     session::{SessionOrigin, SessionProvenance},
     session_environment::SessionEnvironment,
 };
@@ -48,7 +49,7 @@ pub(super) fn isolated_delete_home() -> Option<PathBuf> {
     let thread = std::thread::current();
     let name = thread.name().expect("named test thread");
     if std::env::var(CHILD).as_deref() == Ok(name) {
-        return Some(crate::paths::rho_dir().unwrap());
+        return Some(rho_other_agents::paths::rho_dir().unwrap());
     }
     let home = TempDir::new().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
@@ -183,7 +184,7 @@ pub(super) async fn load_owned(
 pub(super) async fn load_browsing(
     sessions: &Sessions,
     root: &TempDir,
-    browser: crate::browser::SessionBrowser,
+    browser: rho_sessions::browser::SessionBrowser,
 ) -> Arc<LoadedSession> {
     let session = opened(
         sessions,
@@ -217,9 +218,17 @@ pub(super) async fn load_started(
 /// A saved session loaded in `sessions` as [`load`] loads it, whose turns
 /// wait for a slot in the daemon-wide budget.
 pub(super) async fn load_budgeted(sessions: &Sessions, root: &TempDir) -> Arc<LoadedSession> {
+    load_budgeted_as(sessions, root, Load::Saved).await
+}
+
+/// As [`load_budgeted`], loaded as `load` says.
+pub(super) async fn load_budgeted_as(
+    sessions: &Sessions,
+    root: &TempDir,
+    load: Load,
+) -> Arc<LoadedSession> {
     let provider = Arc::new(HangUntilCancel);
-    let (record, opened) =
-        opened_unadded(sessions, root, Load::Saved, provider, /*parent*/ None).await;
+    let (record, opened) = opened_unadded(sessions, root, load, provider, /*parent*/ None).await;
     let job = record.id.clone();
     let record = JobRecord {
         admission: Admission::SharedBudget,
@@ -345,7 +354,7 @@ pub(super) async fn opened(
                 .start_turn(
                     &job,
                     TurnRecord::starting(/*key*/ None),
-                    crate::caller_context::CallerContext::ROOT,
+                    rho_sessions::caller_context::CallerContext::ROOT,
                 )
                 .unwrap();
         }
@@ -411,7 +420,7 @@ pub(super) async fn opened_unadded(
             let questions = runtime
                 .self_questions()
                 .expect("a reporting session's questions");
-            let form = crate::tools::questionnaire_tool::form(
+            let form = rho_sessions::tools::questionnaire_tool::form(
                 serde_json::json!({"questions": [{"id": "color", "question": "Which color?", "choices": ["Red", "Blue"]}]}),
             )
             .expect("a form");

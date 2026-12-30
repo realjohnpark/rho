@@ -41,7 +41,8 @@ use super::{
     App, ComposerMode, DefaultTerminal, Entry, QuestionAnswerRequest, QuestionnaireCancelReason,
     QuestionnaireReply, QuestionnaireResponseChannel,
 };
-use crate::{app::bot::asked_by_bot, permission::PermissionMode};
+use rho_bot::asked_by_bot;
+use rho_other_agents::permission::PermissionMode;
 
 /// The daemon input request the TUI shows, and those waiting behind it.
 #[derive(Default)]
@@ -531,6 +532,6 @@ pub(super) fn is_questions(card: &Presentation) -> bool {
         Presentation::Card(ToolCard {
             header: ToolHeader::Call { verb, .. },
             ..
-        }) if verb == crate::questionnaire::TOOL_NAME
+        }) if verb == rho_sessions::questionnaire::TOOL_NAME
     )
 }

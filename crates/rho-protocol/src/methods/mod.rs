@@ -226,6 +226,9 @@
 //! | [`HOST_SHELL_OPEN`] | [`HostShellOpenParams`] | [`HostShellOpenResponse`] |
 //! | [`HOST_SHELL_INPUT`] | [`HostShellInputParams`] | [`HostShellInputResponse`] |
 //! | [`HOST_SHELL_RESIZE`] | [`HostShellResizeParams`] | [`HostShellResizeResponse`] |
+//! | [`HOST_SHELL_ATTACH`] | [`HostShellAttachParams`] | [`HostShellAttachResponse`] |
+//! | [`HOST_SHELL_END`] | [`HostShellEndParams`] | [`HostShellEndResponse`] |
+//! | [`HOST_SHELL_LIST`] | [`HostShellListParams`] | [`HostShellListResponse`] |
 //! | [`HOST_SHELL_FOREGROUND`] | [`HostShellForegroundParams`] | [`HostShellForegroundResponse`] |
 //!
 //! The daemon sends these notifications; clients send none.
@@ -264,6 +267,8 @@ pub(crate) mod bot;
 pub(crate) mod bot_approval;
 pub(crate) mod bot_channel;
 pub(crate) mod bot_linked;
+pub(crate) mod bot_look;
+pub(crate) mod bot_picture;
 mod browser;
 mod catalog;
 mod cliproxyapi;
@@ -320,6 +325,7 @@ mod network_status;
 mod options;
 mod origin;
 mod outcome;
+pub(crate) mod place;
 mod plugins;
 mod process;
 mod prompt_templates;
@@ -364,6 +370,8 @@ pub use bot::*;
 pub use bot_approval::*;
 pub use bot_channel::*;
 pub use bot_linked::*;
+pub use bot_look::*;
+pub use bot_picture::*;
 pub use browser::*;
 pub use catalog::*;
 pub use cliproxyapi::*;
@@ -420,6 +428,7 @@ pub use network_status::*;
 pub use options::*;
 pub use origin::*;
 pub use outcome::*;
+pub use place::*;
 pub use plugins::*;
 pub use process::*;
 pub use prompt_templates::*;
@@ -809,7 +818,7 @@ protocol! {
         BrowserClose = BROWSER_CLOSE: BrowserCloseParams => BrowserCloseResponse,
         HostInfoMethod = HOST_INFO: HostInfoParams => HostInfo,
         HostStreamRead = HOST_STREAM_READ: HostStreamReadParams => HostStreamReadResponse,
-        UploadBegin = HOST_UPLOAD_BEGIN: UploadBeginParams => UploadBeginResponse,
+        UploadBegin = HOST_UPLOAD_BEGIN: UploadBeginParams as NamedUploadBeginParams => UploadBeginResponse,
         UploadWrite = HOST_UPLOAD_WRITE: UploadWriteParams => UploadWriteResponse,
         UploadFinish = HOST_UPLOAD_FINISH: UploadFinishParams => UploadFinishResponse,
         UploadAbort = HOST_UPLOAD_ABORT: UploadAbortParams => UploadAbortResponse,
@@ -835,6 +844,9 @@ protocol! {
         HostShellOpen = HOST_SHELL_OPEN: HostShellOpenParams => HostShellOpenResponse,
         HostShellInput = HOST_SHELL_INPUT: HostShellInputParams => HostShellInputResponse,
         HostShellResize = HOST_SHELL_RESIZE: HostShellResizeParams => HostShellResizeResponse,
+        HostShellAttach = HOST_SHELL_ATTACH: HostShellAttachParams => HostShellAttachResponse,
+        HostShellEnd = HOST_SHELL_END: HostShellEndParams => HostShellEndResponse,
+        HostShellList = HOST_SHELL_LIST: HostShellListParams => HostShellListResponse,
         HostShellForeground = HOST_SHELL_FOREGROUND: HostShellForegroundParams => HostShellForegroundResponse,
     }
     notifications {

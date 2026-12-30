@@ -8,14 +8,14 @@ use super::{
     catalog::{runtime_label, Catalog, Chosen},
     Edit, Field,
 };
-use crate::{
+use crate::tui::{
+    config_row::ConfigRow, daemon_settings::SettingsNamespace, picker::OverlayChrome, App,
+    PickerBadge, PickerBadgePlacement, PickerBadgeTone, PickerItem, PickerLayout, UiPicker,
+};
+use rho_other_agents::permission::PermissionMode as Mode;
+use rho_sessions::{
     app::{reasoning_from_wire, reasoning_to_wire},
     config::Choice,
-    permission::PermissionMode as Mode,
-    tui::{
-        config_row::ConfigRow, daemon_settings::SettingsNamespace, picker::OverlayChrome, App,
-        PickerBadge, PickerBadgePlacement, PickerBadgeTone, PickerItem, PickerLayout, UiPicker,
-    },
 };
 
 impl Field {

@@ -12,21 +12,17 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobId, JobRegistry, JobStore, TurnRecord},
-            sessions::{
-                test_sessions::{files, load_in, Load, TEST_BUDGET},
-                worktree::{Restore, Restored},
-            },
+    app::daemon_host::{
+        jobs::{JobId, JobRegistry, JobStore, TurnRecord},
+        sessions::{
+            test_sessions::{files, load_in, Load, TEST_BUDGET},
+            worktree::{Pass, Prune, Restore, Restored},
         },
-        pull_requests::ScriptedForge,
     },
-    caller_context::CallerContext,
     git::test_git::git,
-    workspace::ProjectTrust,
-    worktree::Start,
 };
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{caller_context::CallerContext, workspace::ProjectTrust, worktree::Start};
 
 /// A repository on `main` and a daemon's sessions, their rho home beside it.
 struct Fixture {
@@ -38,7 +34,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let home = TempDir::new().unwrap();
-        let repository = crate::paths::canonicalize(home.path())
+        let repository = rho_other_agents::paths::canonicalize(home.path())
             .unwrap()
             .join("repo");
         std::fs::create_dir(&repository).unwrap();
@@ -77,11 +73,11 @@ impl Fixture {
 
     /// The name and path of a worktree added for a session, not loaded.
     async fn worktree(&self) -> (String, PathBuf) {
-        let added = crate::worktree::add(
+        let added = rho_sessions::worktree::add(
             &self.sessions.worktrees.root,
             &self.repository,
             Start::Head,
-            crate::worktree::Allowed::Nothing,
+            rho_sessions::worktree::Allowed::Nothing,
         )
         .await
         .unwrap();
@@ -149,7 +145,7 @@ fn lines(text: &str) -> BTreeSet<String> {
 
 async fn listed(sessions: &Sessions, name: &str) -> WorktreeFolder {
     let folders = sessions
-        .list_worktree_folders(/*measure*/ false)
+        .list_worktree_folders(/*measure*/ false, /*names*/ None)
         .await
         .unwrap();
     folders
@@ -429,7 +425,9 @@ async fn a_delete_does_not_wait_for_sizes() {
         .forget_permits(folders.checks.available_permits() - 1);
     let sizes = folders.sizes.available_permits() as u32;
     let stuck = folders.sizes.acquire_many(sizes).await.unwrap();
-    let mut listing = std::pin::pin!(fixture.sessions.list_worktree_folders(/*measure*/ true));
+    let mut listing = std::pin::pin!(fixture
+        .sessions
+        .list_worktree_folders(/*measure*/ true, /*names*/ None));
 
     let outcome = tokio::time::timeout(TEST_BUDGET, async {
         tokio::select! {
@@ -447,30 +445,38 @@ async fn a_delete_does_not_wait_for_sizes() {
     assert_eq!(listing.await.unwrap().len(), 1);
 }
 
-// Covers: a list of worktrees whose checks still wait when the daemon stops
-// is refused at once, so it doesn't hold up the stop until each was checked.
-// Owner: daemon worktree list (what it waits for).
+// Covers: a list or a prune of worktrees whose checks still wait when the
+// daemon stops is refused at once, so it doesn't hold up the stop until each
+// was checked.
+// Owner: daemon worktree list and prune (what they wait for).
 #[tokio::test]
-async fn a_stop_ends_a_worktree_list_under_way() {
+async fn a_stop_ends_a_worktree_list_or_prune_under_way() {
     let fixture = Fixture::new();
     fixture.leftover("left").await;
     let checks = &fixture.sessions.worktrees.checks;
     let permits = checks.available_permits() as u32;
     let _stuck = checks.acquire_many(permits).await.unwrap();
 
-    let (listed, ()) = tokio::time::timeout(TEST_BUDGET, async {
+    let pass = Pass {
+        prune: Prune::Now,
+        measure: true,
+    };
+    let (listed, pruned, ()) = tokio::time::timeout(TEST_BUDGET, async {
         tokio::join!(
-            // First, so it waits for its check as the stop begins.
-            fixture.sessions.list_worktree_folders(/*measure*/ true),
+            // First, so they wait for their checks as the stop begins.
+            fixture
+                .sessions
+                .list_worktree_folders(/*measure*/ true, /*names*/ None),
+            fixture.sessions.prune_worktrees(pass),
             async { fixture.sessions.begin_stop(DetachReason::Restarting) },
         )
     })
     .await
-    .expect("the list waits for its checks");
+    .expect("the list or the prune waits for its checks");
 
     assert_eq!(
-        listed.unwrap_err().error_code(),
-        Some(ErrorCode::DaemonStopping)
+        [listed.unwrap_err(), pruned.unwrap_err()].map(|error| error.error_code()),
+        [Some(ErrorCode::DaemonStopping); 2]
     );
 }
 
@@ -517,7 +523,7 @@ async fn a_worktree_in_use_or_holding_a_repository_stays_as_it_was() {
         &leftover,
     ];
     let folders = sessions
-        .list_worktree_folders(/*measure*/ false)
+        .list_worktree_folders(/*measure*/ false, /*names*/ None)
         .await
         .unwrap();
     let seen = all.map(|path| {
@@ -547,7 +553,7 @@ async fn a_worktree_in_use_or_holding_a_repository_stays_as_it_was() {
         .unwrap();
     cases.push(("running", running, WorktreeRefusal::InUse));
 
-    kept.push(Box::new(crate::worktree::opening(&opening)));
+    kept.push(Box::new(rho_sessions::worktree::opening(&opening)));
     cases.push(("opening", opening, WorktreeRefusal::InUse));
 
     let at = locked.to_str().unwrap();
@@ -578,7 +584,7 @@ async fn a_worktree_in_use_or_holding_a_repository_stays_as_it_was() {
     cases.push(("leftover", leftover, holds("inner")));
 
     let folders = sessions
-        .list_worktree_folders(/*measure*/ false)
+        .list_worktree_folders(/*measure*/ false, /*names*/ None)
         .await
         .unwrap();
     for ((case, path, why), seen) in cases.into_iter().zip(seen) {
@@ -812,6 +818,78 @@ async fn a_worktree_a_process_works_in_stays_until_it_ends() {
             "{inside:?}"
         );
     }
+}
+
+/// Lists the folders `first` and `second`, checked in that order, with `act`
+/// run between the look at the processes for `first` and the one for `second`,
+/// and says what the list says of `second`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn second_listed(fixture: &Fixture, act: impl FnOnce() + Send + 'static) -> WorktreeDeletion {
+    let folders = &fixture.sessions.worktrees;
+    let permits = folders.checks.available_permits() as u32;
+    let _others = folders.checks.acquire_many(permits - 1).await.unwrap();
+    let (mut identified, mut act) = (0, Some(act));
+    let act = std::sync::Mutex::new(move || {
+        identified += 1;
+        if identified == 2 {
+            act.take().unwrap()();
+        }
+    });
+    *folders.at_delete_step.lock().unwrap() = Some(Box::new(move |step| {
+        if step == Step::Identified {
+            act.lock().unwrap()();
+        }
+    }));
+    listed(&fixture.sessions, "second").await.deletion
+}
+
+// Covers: a list looks at the processes once for all its folders, not once for
+// each: a process that starts between the checks of two isn't seen. The
+// delete looks again.
+// Owner: daemon worktree list (what its checks share).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_list_looks_at_the_processes_once() {
+    let fixture = Fixture::new();
+    fixture.leftover("first").await;
+    let second = fixture.leftover("second").await;
+    let (send, started) = std::sync::mpsc::channel();
+
+    let act = move || send.send(working_in(&second)).unwrap();
+    let WorktreeDeletion::Allowed { seen, .. } = second_listed(&fixture, act).await else {
+        panic!("the list looked at the processes for the second folder too");
+    };
+    let refused = fixture.delete("second", &seen).await;
+
+    let mut process = started.recv().unwrap();
+    drop(process.stdin.take());
+    process.wait().unwrap();
+    let why = WorktreeRefusal::Occupied;
+    assert_eq!(refused, WorktreeDeleteOutcome::Refused { why });
+}
+
+// Covers: a process that was in a folder at the look a list's checks share and
+// is gone by that folder's own check, as the git of that check is, keeps the
+// folder from no delete.
+// Owner: daemon worktree list (what its checks share).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_process_gone_since_the_shared_look_does_not_occupy_a_folder() {
+    let fixture = Fixture::new();
+    fixture.leftover("first").await;
+    let second = fixture.leftover("second").await;
+    let mut process = working_in(&second);
+
+    let deletion = second_listed(&fixture, move || {
+        drop(process.stdin.take());
+        process.wait().unwrap();
+    })
+    .await;
+
+    assert!(
+        matches!(deletion, WorktreeDeletion::Allowed { .. }),
+        "{deletion:?}"
+    );
 }
 
 // Covers: whatever step a delete dies at, the next daemon either has the

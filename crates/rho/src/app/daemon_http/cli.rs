@@ -11,13 +11,16 @@ use super::{
     tokens::DaemonTokenSet,
 };
 use crate::{
-    app::{
-        config_repository::ConfigRepository, http_upgrade, mcp_server::token_store,
-        shutdown_signal::ShutdownSignals,
-    },
+    app::{http_upgrade, mcp_server::token_store},
     cli::{Cli, DaemonBridgeCommand, DaemonServeArgs, DaemonTokenCommand},
-    credential_store::UntrackedCredentialStore,
-    daemon::{started_path, DaemonPaths, Executable, RunFrom},
+    daemon::DaemonPaths,
+    daemon::Executable,
+    daemon::RunFrom,
+};
+use rho_other_agents::executable::started_path;
+use rho_sessions::app::shutdown_signal::ShutdownSignals;
+use rho_sessions::{
+    app::config_repository::ConfigRepository, credential_store::UntrackedCredentialStore,
 };
 
 /// `rho daemon serve --http`: exposes the local daemon over HTTP WebSockets.

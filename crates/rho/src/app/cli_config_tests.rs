@@ -3,7 +3,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use {
     crate::cli::{Cli, Command, TriggersCommand},
-    crate::config::{AuthOrigin, Config},
     rho_providers::credentials::{
         save_github_copilot_tokens, GitHubCopilotTokens, MemoryCredentialStore,
     },
@@ -14,9 +13,11 @@ use {
         },
         ReasoningCapabilities, ReasoningLevelSet,
     },
+    rho_sessions::config::{AuthOrigin, Config},
 };
 
-use super::{apply_overrides, normalize_reasoning, refresh_model_cache, validate};
+use super::{apply_overrides, refresh_model_cache, validate};
+use rho_sessions::app::agent_binding::settlement::normalize_reasoning;
 
 /// Normalizes `config`'s persisted or default reasoning, as a launch
 /// without `--reasoning` does.
@@ -60,8 +61,8 @@ fn with_cached_provider_models<T>(provider: &str, models: Vec<&str>, f: impl FnO
     result
 }
 
-fn aliases(pairs: &[(&str, &str)]) -> crate::model_aliases::ModelAliases {
-    crate::model_aliases::ModelAliases::from_entries(
+fn aliases(pairs: &[(&str, &str)]) -> rho_sessions::model_aliases::ModelAliases {
+    rho_sessions::model_aliases::ModelAliases::from_entries(
         pairs
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -398,7 +399,10 @@ fn cli_permission_mode_override_applies_without_reporting_change() {
     let cli = Cli::try_parse_from(["rho", "--permission-mode", "auto"]).unwrap();
 
     assert!(!apply_overrides(&mut cfg, &cli, &MemoryCredentialStore::default()).unwrap());
-    assert_eq!(cfg.permission_mode, crate::permission::PermissionMode::Auto);
+    assert_eq!(
+        cfg.permission_mode,
+        rho_other_agents::permission::PermissionMode::Auto
+    );
 }
 
 #[test]
@@ -663,30 +667,6 @@ fn not_configurable_models_retain_persisted_preference_and_reject_explicit_contr
             .contains("does not expose configurable reasoning"));
     });
     let _ = std::fs::remove_dir_all(cache_dir);
-}
-
-#[test]
-fn only_capability_backed_providers_prepare_capabilities_during_startup() {
-    let refresh = super::ProviderRefreshStatus::NotAttempted;
-    let xai = Config::with_model("xai", "unseen-model", "xai-api-key");
-    let kimi = Config::with_model("kimi-code", "unseen-model", "kimi-oauth");
-    let anthropic = Config::with_model("anthropic", "unseen-model", "anthropic-api-key");
-
-    assert!(!super::needs_startup_capability_refresh(
-        &xai,
-        xai.expect_conversation_model(),
-        &refresh
-    ));
-    assert!(super::needs_startup_capability_refresh(
-        &kimi,
-        kimi.expect_conversation_model(),
-        &refresh
-    ));
-    assert!(super::needs_startup_capability_refresh(
-        &anthropic,
-        anthropic.expect_conversation_model(),
-        &refresh
-    ));
 }
 
 #[test]

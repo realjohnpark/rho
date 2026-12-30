@@ -10,7 +10,6 @@ use rho_protocol::ClientEnvironment;
 use super::remote;
 use crate::{
     app::{
-        config_repository::ConfigRepository,
         http_upgrade::{take_over, Upgrade},
         mcp_server::{
             self, token_store,
@@ -18,10 +17,14 @@ use crate::{
             watch, DaemonControl, HttpOptions, Settings,
         },
     },
-    caller_context::{Access, CallerContext, Workspaces},
     cli::{Cli, McpServeArgs, McpTokenCommand, McpTokenScope},
-    credential_store::UntrackedCredentialStore,
     daemon::Executable,
+};
+use rho_other_agents::grant_limits::Workspaces;
+use rho_sessions::{
+    app::config_repository::ConfigRepository,
+    caller_context::{Access, CallerContext},
+    credential_store::UntrackedCredentialStore,
 };
 
 pub(in crate::app) async fn serve(args: &McpServeArgs, cli: &Cli) -> anyhow::Result<()> {
@@ -29,7 +32,7 @@ pub(in crate::app) async fn serve(args: &McpServeArgs, cli: &Cli) -> anyhow::Res
     let inherited_listener = take_over(args.listener_fd, args.predecessor).await?;
     let control = DaemonControl::new();
     let environment = ClientEnvironment::of_this_process();
-    let dir = crate::paths::rho_dir()?.join(watch::DIR);
+    let dir = rho_other_agents::paths::rho_dir()?.join(watch::DIR);
     let terms = settings(args)?.resolve(cli.config.clone());
     match args.http {
         None => {
@@ -167,7 +170,7 @@ pub(in crate::app) fn token(command: &McpTokenCommand, cli: &Cli) -> anyhow::Res
             })?;
             // What the daemon shows of the token goes with it, so a new
             // token of that name starts with no client.
-            let forgotten = crate::paths::rho_dir()
+            let forgotten = rho_other_agents::paths::rho_dir()
                 .and_then(|home| mcp_server::forget_token_uses(&home.join(watch::DIR), name));
             if let Err(error) = forgotten {
                 tracing::warn!(error = %format!("{error:#}"), "could not forget the revoked token's last use");

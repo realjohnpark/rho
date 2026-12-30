@@ -14,7 +14,8 @@ use super::{
     store::{DeliveryRecord, DeliveryResult, Snapshot, WatchFile, WatchRecord},
     watcher::{End, News, Record, Watching},
 };
-use crate::app::session_control::{Holder, WaitResult};
+use rho_sessions::app::session_policy::Holder;
+use rho_sessions::session::command::params::WaitResult;
 
 /// A watch's key: one per token and session.
 pub(super) type Key = (String, SessionId);

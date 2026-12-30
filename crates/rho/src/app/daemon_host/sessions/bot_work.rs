@@ -1,5 +1,5 @@
 //! The work a person approved for whoever asked the bot (see
-//! `crate::app::bot`): an ordinary session of the person's, in a new worktree,
+//! `rho_bot`): an ordinary session of the person's, in a new worktree,
 //! started by the private chat and in the mode the question named. The
 //! channel's session can see how it goes and have it stopped, but neither read
 //! it nor prompt it. What comes back is its last answer, or of what kind its
@@ -35,18 +35,18 @@ use super::{
     worktree_repos::{needs_programs, NotOpened as NoSession, ReadOn},
     LoadedSession, Sessions,
 };
-use crate::{
-    app::{
-        bot::{Asker, BotRegistry, Bots, Had, Modes, Refused, Told, Work, WorkStop},
-        daemon_host::{
-            jobs::{JobState, SessionJob, TurnEnd},
-            wire::session_to_wire,
-        },
-        daemon_http::device_pair::machine_name,
+use crate::app::{
+    daemon_host::{
+        jobs::{JobState, SessionJob, TurnEnd},
+        wire::session_to_wire,
     },
-    hooks::{discover_for_cwd, HookConfigError, Presence},
-    paths::BotPlace,
-    permission::Away,
+    daemon_http::device_pair::machine_name,
+};
+use rho_bot::paths::BotPlace;
+use rho_bot::{Asker, BotRegistry, Bots, Had, Modes, Refused, Told, Work, WorkStop};
+use rho_sessions::hooks::{discover_for_cwd, HookConfigError, Presence};
+use rho_sessions::{
+    permission_policy::Away,
     workspace::{ProjectTrust, ProjectTrusts},
 };
 
@@ -175,7 +175,7 @@ impl Sessions {
         // The setting's word, as `Opener::ApprovedWork` opens it by.
         let config = config_for_new(&self.settings).await;
         let config = config.map_err(NotOpened::Failed)?;
-        let hooks = ProjectTrust::of_hooks_setting(&config);
+        let hooks = ProjectTrust::of_hooks_setting(config.trust_project_hooks);
         // Before a worktree is added for nothing.
         if let Some(problem) = hook_missing_in(&work.folder, hooks) {
             tracing::warn!(%problem, "a hook keeps the bot's work from starting");
@@ -397,7 +397,10 @@ impl Sessions {
     /// Another session does the work of `session`, which was told nothing.
     pub(super) async fn open_work_again(&self, bot: &Bots, session: &str) -> Result<(), RpcError> {
         let work = bot.work_of(session)?.work;
-        if let Err(why) = bot.may_open_again(session).await {
+        if let Err(why) = bot
+            .may_open_again(session, crate::app::bot_links::linked)
+            .await
+        {
             let end = WorkEnd::no_longer(&why);
             return Ok(self.end_work(bot, session, end).await?);
         }

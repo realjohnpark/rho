@@ -30,11 +30,10 @@ use super::{
     suggestion::PersonTurn,
     LoadedSession,
 };
-use crate::{
+use rho_bot::{Asker, BotSession};
+use rho_sessions::{
     app::{
-        bot::{Asker, BotSession},
-        prompt_content::Prompt,
-        pull_requests::unix_ms,
+        prompt_content::{Prompt, PromptContext},
         session_commands::{
             self, BuiltInCommand, CommandScope, CommandSet, Hosting, PromptCommand,
         },
@@ -141,9 +140,9 @@ pub(super) struct TurnTask {
     /// Cancelled once the daemon stops: a turn cancelled then was
     /// interrupted, not cancelled by a client.
     pub(super) stopping: CancellationToken,
-    /// The daemon's pull request service, which the turn's end reads the
-    /// session's links from (see [`marks::turn_ended`]), whether or not its
-    /// tools hold an inbox.
+    /// The daemon's pull request service, through which the session's own
+    /// branches are looked up after the turn (see [`marks::OwnBranches`]),
+    /// whether or not its tools hold an inbox.
     pub(super) pull_requests: AtTurnEnd,
 }
 
@@ -190,13 +189,12 @@ impl TurnTask {
             stopping,
             pull_requests,
         } = self;
-        let prompted_at = unix_ms();
         let suggests = PersonTurn::started(&session, &id, &input);
         let mut runtime = match runtime_unless_cancelled(runtime, &cancel, &stopping).await {
             Ok(runtime) => runtime,
             Err(place) => {
                 let view = DaemonView::new(session, id, start, message, stopping.clone());
-                return end_waiting(place, view, input, &pull_requests, &stopping).await;
+                return end_waiting(place, view, input);
             }
         };
         // After the lock, so a panic too records the end before its release.
@@ -204,24 +202,6 @@ impl TurnTask {
         if let TurnInput::Prompt { message, .. } = &input {
             view.runs(Arc::clone(message));
         }
-        // What started the turn, which its end marks the session by (see
-        // `marks::turn_ended`); none for one the stop ends before it runs.
-        // Read before the prompt saves anything, which moves the session's
-        // `updated_at`.
-        let origin = runtime
-            .as_ref()
-            .filter(|_| !stopping.is_cancelled())
-            .map(|engine| {
-                let marked = marks::Marked::of(engine);
-                match &input {
-                    TurnInput::Prompt { message, .. } => {
-                        marks::TurnOrigin::prompt(&session, marked, message.sender(), prompted_at)
-                    }
-                    TurnInput::Daemon(_) => {
-                        marks::TurnOrigin::daemon(&session, marked, prompted_at)
-                    }
-                }
-            });
         // With the limit when it cancelled the turn (see `within_limit`).
         let (ended, timed_out) = match &mut *runtime {
             // The daemon began stopping while the turn waited: it ends
@@ -229,10 +209,20 @@ impl TurnTask {
             Some(_) if stopping.is_cancelled() => (Ok(Ran::Cancelled), None),
             Some(Engine::Acp(turns)) => {
                 let turn = async {
-                    let slot = match budget::admit(&mut view, budget, &cancel, &stopping).await {
+                    let slot = match budget::admit_agent(
+                        &mut view,
+                        budget,
+                        turns.writer().cloned(),
+                        &cancel,
+                        &stopping,
+                    )
+                    .await
+                    {
                         Ok(slot) => slot,
                         // Its prompt is saved, and starts no agent.
-                        Err(NotAccepted::Cancelled) if view.owes_prompt() => {
+                        Err(NotAccepted::Cancelled)
+                            if view.owes_prompt() && turns.writer().is_none() =>
+                        {
                             budget::Slot::Unbudgeted
                         }
                         Err(NotAccepted::Cancelled) => return Ok(Ran::Cancelled),
@@ -437,31 +427,25 @@ impl TurnTask {
                 (Some(outcome), end)
             }
         };
-        // After the turn's last save, so the mark is not before it, and
-        // before its end is told.
-        let settle = match (origin, &*runtime) {
-            (Some(origin), Some(engine)) => {
-                let close = marks::TurnClose {
-                    end: &end,
-                    outcome: outcome.as_ref(),
-                    began: view.began_by(&end),
-                };
-                marks::turn_ended(&session, marks::Marked::of(engine), origin, &close)
-            }
-            _ => None,
-        };
-        // Before the end is told: from then on a prompt may start a turn.
-        let settling = settle.map(|settle| settle.begin(&session));
+        let left = runtime.as_ref().and_then(|engine| {
+            let close = marks::TurnClose {
+                end: &end,
+                outcome: outcome.as_ref(),
+                began: view.began_by(&end),
+            };
+            marks::turn_ended(&session, engine, &close)
+        });
         let suggestion = suggests.and_then(|turn| turn.ended(outcome.as_ref(), runtime.as_ref()));
         view.end(outcome, end.clone());
         if let Some(suggestion) = suggestion {
             suggestion.begin(&session);
         }
-        // Its forge lookup may wait for minutes, so it delays neither the
-        // news of the end nor whoever waits for the runtime.
         drop(runtime);
-        if let Some(settling) = settling {
-            settling.run(&session, &pull_requests, &stopping).await;
+        if let Some(ended) = left {
+            // In a task of its own: it asks until the forge answers, and
+            // someone may wait for this turn.
+            let branches = marks::OwnBranches::of(&session, pull_requests);
+            tokio::spawn(branches.read(ended, stopping));
         }
         end
     }
@@ -538,7 +522,7 @@ pub(super) async fn restart_transcript(session: &LoadedSession, runtime: &Sessio
         }
         let saved = saved_replay(&mut live, runtime, &session.job);
         if let Some(surfaces) = runtime.tools().surfaces() {
-            surfaces.tell_waiting(crate::tools::ui::Found::Again);
+            surfaces.tell_waiting(rho_sessions::tools::ui::Found::Again);
         }
         (
             saved,
@@ -577,6 +561,7 @@ pub(super) async fn restart_transcript(session: &LoadedSession, runtime: &Sessio
         moved.map(|moved| state_event(&moved))
     });
     drop(turn);
+    session.jobs.wait_saved(&session.job);
     session.cache_warm_conversation_moved();
     let unread = unread.then(|| wire::SessionEvent::Notice {
         text: "could not read the conversation's saved rows; the next turn still continues from it"
@@ -695,7 +680,7 @@ async fn run_turn(
         }
         WakePrompt::Watch(signal) => return wake::watch(view, &scope, &input, signal?).await,
     };
-    let home = crate::paths::home_dir();
+    let home = rho_other_agents::paths::home_dir();
     let command = if let Some(wire::MessageOrigin::Discord { .. }) = &written_by {
         // What people write there is no command.
         Ok(PromptCommand::Turn {
@@ -774,19 +759,12 @@ async fn run_turn(
         model: context.send().before(turn.model),
         ..turn
     };
-    let _owner_turn = match &view.session.bot {
-        Some(BotSession::Chat(chat))
-            if private && turn.calls.is_empty() && turn.model == turn.display =>
-        {
-            let cancel = cancel.clone();
-            let stopping = stopping.clone();
-            Some(chat.owner_turn(move || !cancel.is_cancelled() && !stopping.is_cancelled()))
-        }
-        _ => None,
-    };
-    // After the check above, which refuses a client's context.
     if let (Some(BotSession::Chat(chat)), true) = (&view.session.bot, private) {
-        turn.model = chat.news().before(turn.model);
+        let blocks = chat.news().into_iter().map(PromptContext::of);
+        let news = blocks
+            .reduce(|all, next| next.after(all))
+            .unwrap_or_default();
+        turn.model = news.before(turn.model);
     }
     // The command stays the shown message; the model gets its expansion.
     view.session
@@ -850,6 +828,8 @@ async fn run_daemon_turn(
     if matches!(start, TurnStart::Continue) {
         runtime.begin_delivery();
     }
+    // A daemon killed from here on has its successor tell of the cut turn.
+    view.session.jobs.wait_saved(&view.session.job);
     let ended = Box::pin(runtime.run_prompt_turn(view, &scope, start, config)).await?;
     Ok(match ended {
         TurnOutcome::Completed(run) => Ran::Completed(outcome::finished(&run)),

@@ -15,9 +15,9 @@ use crate::app::{
         },
     },
     daemon_http::devices,
-    pull_requests::ScriptedForge,
     push::{Push, Sent},
 };
+use rho_pull_requests::ScriptedForge;
 
 /// The device names the daemon's pushes would go to now.
 fn pushed_to(sessions: &Sessions) -> Vec<String> {
@@ -64,7 +64,7 @@ fn pushes_go_to_the_devices_registered_in_the_bridges_store() {
 
     // What `rho daemon serve` records as it starts on the file store, with
     // this test standing for the running bridge.
-    let state_dir = crate::daemon::state_dir(home.path());
+    let state_dir = rho_other_agents::paths::daemon_state_dir(home.path());
     std::fs::create_dir_all(&state_dir).unwrap();
     std::fs::write(
         state_dir.join("bridge-store.json"),

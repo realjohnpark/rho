@@ -2,13 +2,9 @@ use pretty_assertions::assert_eq;
 use rho_protocol as wire;
 
 use super::super::tests::{idle_feed, notice, saved, shown};
-use crate::{
-    agent::AgentRuntime,
-    app::{
-        daemon_host::sessions::feed::Feed, session_events::FeedEvent,
-        session_runtime::IMPLEMENT_PLAN,
-    },
-};
+use crate::app::daemon_host::sessions::feed::Feed;
+use rho_other_agents::agent_runtime::AgentRuntime;
+use rho_sessions::app::{session_events::FeedEvent, session_runtime::IMPLEMENT_PLAN};
 
 fn turn(id: &str) -> wire::TurnId {
     wire::TurnId::new(id)
@@ -90,7 +86,7 @@ fn a_session_that_moves_on_withdraws_its_suggestion() {
             let before = feed.buffered_for_tests().len();
             match moves {
                 Moves::Turn => feed.publish([state(wire::JobState::Running, "next")]),
-                Moves::Queued => feed.update_queue(|| ((), waiting())),
+                Moves::Queued => feed.update_queue(waiting),
                 Moves::Compaction => feed.publish([wire::SessionEvent::Compaction {
                     id: wire::CompactionId::new("c"),
                     status: wire::CompactionStatus::Started { trigger: None },

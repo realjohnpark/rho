@@ -16,12 +16,12 @@ use std::future::Future;
 use rho_protocol as wire;
 
 use super::{super::jobs::WorkLeft, background::Sources};
-use crate::{
+use rho_pull_requests::PullRequestInbox;
+use rho_sessions::{
     app::{
         boundary_sources::{any_arrived, BoundarySource},
         lost_work::LostInbox,
         peer_sessions::PeerInbox,
-        pull_requests::PullRequestInbox,
         self_questions::AnswerInbox,
         session_runtime::BackgroundWait,
         subagent_manager::SubagentManager,
@@ -316,7 +316,7 @@ impl AwaitedWork {
             }
             #[cfg(debug_assertions)]
             if let Some(subagents) = &self.subagents {
-                crate::app::quiet_notice_signal::parent_looked(
+                rho_sessions::app::quiet_notice_signal::parent_looked(
                     subagents.undelivered_notices(&self.session_id).len(),
                 );
             }

@@ -139,11 +139,16 @@ pub enum DaemonFeature {
     HostStreamQueuedReads,
     /// It accepts session attachment batches via [`super::HOST_UPLOAD_BEGIN`].
     SessionUploads,
+    /// It accepts a suggested basename per uploaded file.
+    /// NEXT_MAJOR(rho-protocol): drop the UploadNames gate once every upload receiver accepts names.
+    UploadNames,
     /// Direct frontends can download saved transcripts via [`super::SESSION_EXPORT_BEGIN`].
     SessionExport,
     /// It serves [`super::HOST_SHELL_FOREGROUND`]. A daemon that does not
     /// name it answers it with [`crate::ErrorCode::MethodNotFound`].
     HostShellForeground,
+    /// A paired frontend can keep a shell across connections.
+    HostKeptShells,
     /// It serves the `rho/device/*` methods, such as [`super::DEVICE_PAIR`],
     /// to a connection that declared [`super::ClientCapability::Answer`]. A daemon
     /// that does not name it answers them with
@@ -569,6 +574,11 @@ pub enum DaemonFeature {
     ///
     /// NEXT_MAJOR(rho-protocol): require bot IDs without a capability check.
     MultipleBots,
+    /// Accepts a custom look in `rho/bot/add` and `rho/bot/set`. Earlier
+    /// daemons silently ignore it, so offer only faces without this feature.
+    BotLook,
+    /// Accepts a PNG with a bot look and can update its Discord picture.
+    BotDiscordPicture,
     /// It serves `rho/bot/linked/*`, so the bot of a machine it is linked
     /// with can use folders here.
     ///
@@ -644,6 +654,32 @@ pub enum DaemonFeature {
     /// A daemon of an earlier minor ignores the fields, so a client tells one
     /// that takes them by this name until then.
     TriggerAgentAndMode,
+    /// It keeps where the person put a pinned session among the pinned ones
+    /// ([`super::SessionMarkParams::place`]) and a bot among the bots
+    /// ([`super::BotSetParams::place`]). An earlier daemon ignores both, so a
+    /// client sends either only once the daemon names this.
+    ///
+    /// # Next major
+    ///
+    /// NEXT_MAJOR(rho-protocol): drop the CustomOrder feature gate; every daemon keeps the person's order.
+    CustomOrder,
+    /// A prompt it keeps can be one for the turn under way to read
+    /// ([`super::SessionPromptQuery::steer`]). An earlier daemon runs such a
+    /// prompt as a turn of its own, so a client that wants it read sooner
+    /// sends [`super::SESSION_STEER`] there, which nothing keeps.
+    ///
+    /// # Next major
+    ///
+    /// NEXT_MAJOR(rho-protocol): drop the PromptSteers feature gate; every daemon keeps a prompt the turn under way reads.
+    PromptSteers,
+    /// Accepts a session's prompt with both [`super::SessionPromptQuery::queue`]
+    /// and [`super::SessionPromptQuery::steer`] on the local connection.
+    /// An earlier daemon supports this combination only for a person's prompt.
+    ///
+    /// # Next major
+    ///
+    /// NEXT_MAJOR(rho-protocol): drop the AgentPromptSteers gate and the fallback to a separate steer on busy.
+    AgentPromptSteers,
     /// A feature a newer daemon names that this crate does not know.
     #[serde(other)]
     #[schemars(extend("x-rho-other" = true))]

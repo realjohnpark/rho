@@ -15,13 +15,11 @@ use super::{
     auth::off_workers,
     mcp_secrets::{open_store, store_error},
 };
-use crate::{
-    app::{
-        daemon_listen::NetworkNow,
-        mcp_server::{read_status, watch},
-    },
-    credential_store::UntrackedCredentialStore,
+use crate::app::{
+    daemon_listen::NetworkNow,
+    mcp_server::{read_status, watch},
 };
+use rho_sessions::credential_store::UntrackedCredentialStore;
 
 /// What answers `rho/mcp/get` in the daemon.
 #[derive(Default)]
@@ -37,7 +35,7 @@ impl McpStatusService for McpStatus {
         let network = now.and_then(|now| now.borrow().clone());
         let store = network.and_then(|network| network.mcp_store());
         off_workers(move || {
-            let dir = crate::paths::rho_dir()
+            let dir = rho_other_agents::paths::rho_dir()
                 .map_err(store_error)?
                 .join(watch::DIR);
             match store {

@@ -15,15 +15,13 @@ use rho_protocol::{SettingChange, SettingEntry, SettingKey, SettingSpec};
 
 use serde::Deserialize;
 
-use crate::config::{
+use rho_atomic_file::{link_destination, replace_if_unchanged, ReplacedAccess, Replacement};
+use rho_sessions::config::{
     any_value, load_settings, unknown_keys, write_changes, AnySetting, Apply, ConfigDocument,
     ConfigError, IconMode, IntegerSpec, Setting, SettingMeta, StreamingMode,
 };
-use crate::config_writer::{
-    edit_lock::acquire_edit_lock, link_destination, replace_if_unchanged, ReplacedAccess,
-    Replacement,
-};
-use crate::keybindings::{EditingMode, Keybindings};
+use rho_sessions::edit_lock::acquire_edit_lock;
+use rho_sessions::keybindings::{EditingMode, Keybindings};
 
 /// Sent composer prompts kept by default.
 pub(crate) const DEFAULT_PROMPT_HISTORY_LIMIT: usize = 1000;
@@ -90,9 +88,11 @@ impl TuiSettings {
 
         let local_path = rho_dir.join("tui.toml");
         let local = match std::fs::read_to_string(&local_path) {
-            Ok(text) => crate::toml_text::from_str::<TuiLocal>(&text).map_err(|problem| {
-                anyhow::anyhow!("invalid {}: {problem}", local_path.display())
-            })?,
+            Ok(text) => {
+                rho_sessions::toml_text::from_str::<TuiLocal>(&text).map_err(|problem| {
+                    anyhow::anyhow!("invalid {}: {problem}", local_path.display())
+                })?
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => TuiLocal::default(),
             Err(error) => {
                 return Err(anyhow::Error::new(error)
@@ -158,7 +158,7 @@ impl TuiSettings {
 /// it is.
 pub(super) fn save_theme(rho_dir: &Path, id: &str) -> anyhow::Result<()> {
     let path = link_destination(&rho_dir.join("tui.toml"));
-    let shown = || crate::paths::display(&path);
+    let shown = || rho_other_agents::paths::display(&path);
     let _lock = acquire_edit_lock(&path).with_context(shown)?;
     // Asked first: a file deleted since is then not made again.
     let is_there = path.exists();

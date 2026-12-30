@@ -1428,10 +1428,33 @@
           "description": "The bot on Discord; absent for one that isn't there."
         },
         "face": {
-          "$ref": "#/$defs/BotFace"
+          "$ref": "#/$defs/BotFace",
+          "description": "The look's matching face or Chat for shapes without one."
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotLook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Draw `face` if absent, unreadable or of an unknown shape."
         },
         "name": {
           "type": "string"
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its place among the bots, the earliest first: when it was added, until\nthe person moves it. Absent for a bot added before the daemon kept\nit, whose place is [`super::Place::since`] 0."
         }
       },
       "required": [
@@ -1542,10 +1565,33 @@
           "type": "boolean"
         },
         "face": {
-          "$ref": "#/$defs/BotFace"
+          "$ref": "#/$defs/BotFace",
+          "description": "Required even with a look, for older daemons. Send [`BotLook::face`].\n\nNEXT_MAJOR(rho-protocol): accept either a face or a look when adding a bot."
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotLook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Requires [`super::DaemonFeature::BotLook`]. When present, the daemon\nderives the face from [`BotLook::face`] instead of using `face`."
         },
         "name": {
           "type": "string"
+        },
+        "picture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotPicture"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "PNG of `look` for an empty Discord profile at sign-in. Requires\n`look` and [`super::DaemonFeature::BotDiscordPicture`]."
         }
       },
       "required": [
@@ -2184,6 +2230,13 @@
           "description": "The name of the app's owner, who may ask in every channel.",
           "type": "string"
         },
+        "picture_waits": {
+          "description": "Why the latest requested picture has not reached Discord yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "servers": {
           "description": "The servers it is on, by name, as far as Discord told.",
           "items": {
@@ -2655,6 +2708,34 @@
       ],
       "description": "Whether the bot may start work in a folder, once its person approved it:\na session in a new worktree. Protocol minors may add kinds."
     },
+    "BotLook": {
+      "description": "Draw the bot's face instead for an unknown shape, and use flat for an\nunknown material. The daemon need not know either id.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/LookColor"
+        },
+        "depth": {
+          "$ref": "#/$defs/LookDepth"
+        },
+        "eyes": {
+          "$ref": "#/$defs/LookColor"
+        },
+        "material": {
+          "$ref": "#/$defs/LookId"
+        },
+        "shape": {
+          "$ref": "#/$defs/LookId"
+        }
+      },
+      "required": [
+        "shape",
+        "material",
+        "body",
+        "eyes",
+        "depth"
+      ],
+      "type": "object"
+    },
     "BotOpenParams": {
       "description": "Params of [`BOT_OPEN`].",
       "properties": {
@@ -2736,6 +2817,11 @@
           "type": "object"
         }
       ]
+    },
+    "BotPicture": {
+      "description": "A 256 × 256 PNG, at most 384 KiB, sent as standard base64. The wire\ntype checks the size; the daemon checks the image before saving it.",
+      "maxLength": 524288,
+      "type": "string"
     },
     "BotReadTool": {
       "anyOf": [
@@ -2877,13 +2963,51 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "A face alone clears the look. Omit both to keep the current drawing."
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotLook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Requires [`super::DaemonFeature::BotLook`]. Replaces the look and\nsets the face to [`BotLook::face`], overriding any supplied `face`."
         },
         "name": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "on_discord": {
+          "description": "Replace even a picture uploaded at Discord. Requires `picture`.\nSaving a look without this cancels a waiting upload. Renaming alone does not.",
+          "type": "boolean"
+        },
+        "picture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotPicture"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "PNG of `look`. Requires `look` and [`super::DaemonFeature::BotDiscordPicture`].\nA new look without a picture discards the previous PNG."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to put it among the bots ([`Bot::place`]). Requires\n[`super::DaemonFeature::CustomOrder`]: an earlier daemon ignores it."
         }
       },
       "type": "object"
@@ -2973,7 +3097,7 @@
           "description": "What the session may do without asking."
         },
         "request": {
-          "description": "The original human message, quoted for display on newer daemons.",
+          "description": "The original message, quoted for display on newer daemons.",
           "type": [
             "string",
             "null"
@@ -6422,6 +6546,11 @@
           "type": "string"
         },
         {
+          "const": "upload_names",
+          "description": "It accepts a suggested basename per uploaded file.\nNEXT_MAJOR(rho-protocol): drop the UploadNames gate once every upload receiver accepts names.",
+          "type": "string"
+        },
+        {
           "const": "session_export",
           "description": "Direct frontends can download saved transcripts via [`super::SESSION_EXPORT_BEGIN`].",
           "type": "string"
@@ -6429,6 +6558,11 @@
         {
           "const": "host_shell_foreground",
           "description": "It serves [`super::HOST_SHELL_FOREGROUND`]. A daemon that does not\nname it answers it with [`crate::ErrorCode::MethodNotFound`].",
+          "type": "string"
+        },
+        {
+          "const": "host_kept_shells",
+          "description": "A paired frontend can keep a shell across connections.",
           "type": "string"
         },
         {
@@ -6607,6 +6741,16 @@
           "type": "string"
         },
         {
+          "const": "bot_look",
+          "description": "Accepts a custom look in `rho/bot/add` and `rho/bot/set`. Earlier\ndaemons silently ignore it, so offer only faces without this feature.",
+          "type": "string"
+        },
+        {
+          "const": "bot_discord_picture",
+          "description": "Accepts a PNG with a bot look and can update its Discord picture.",
+          "type": "string"
+        },
+        {
           "const": "linked_bot",
           "description": "It serves `rho/bot/linked/*`, so the bot of a machine it is linked\nwith can use folders here.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): drop the LinkedBot feature gate; every daemon serves rho/bot/linked/*.",
           "type": "string"
@@ -6639,6 +6783,21 @@
         {
           "const": "trigger_agent_and_mode",
           "description": "It takes the agent and the permission mode of a trigger's new sessions\n([`super::Trigger::agent`], [`super::Trigger::permission_mode`]). An\nearlier daemon ignores both, so a client sends either only once the\ndaemon names this.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): drop the TriggerAgentAndMode feature gate; every daemon takes a trigger's agent and permission mode.\n\nA daemon of an earlier minor ignores the fields, so a client tells one\nthat takes them by this name until then.",
+          "type": "string"
+        },
+        {
+          "const": "custom_order",
+          "description": "It keeps where the person put a pinned session among the pinned ones\n([`super::SessionMarkParams::place`]) and a bot among the bots\n([`super::BotSetParams::place`]). An earlier daemon ignores both, so a\nclient sends either only once the daemon names this.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): drop the CustomOrder feature gate; every daemon keeps the person's order.",
+          "type": "string"
+        },
+        {
+          "const": "prompt_steers",
+          "description": "A prompt it keeps can be one for the turn under way to read\n([`super::SessionPromptQuery::steer`]). An earlier daemon runs such a\nprompt as a turn of its own, so a client that wants it read sooner\nsends [`super::SESSION_STEER`] there, which nothing keeps.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): drop the PromptSteers feature gate; every daemon keeps a prompt the turn under way reads.",
+          "type": "string"
+        },
+        {
+          "const": "agent_prompt_steers",
+          "description": "Accepts a session's prompt with both [`super::SessionPromptQuery::queue`]\nand [`super::SessionPromptQuery::steer`] on the local connection.\nAn earlier daemon supports this combination only for a person's prompt.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): drop the AgentPromptSteers gate and the fallback to a separate steer on busy.",
           "type": "string"
         },
         {
@@ -7135,8 +7294,19 @@
           ],
           "description": "The session of another machine that started this one through\nsession control, as its job keeps it\n([`super::JobSummary::parent_address`]); `parent` is then absent.\nAbsent for a session no job of the daemon runs.\n\nNEXT_MAJOR(rho-protocol): make DetailedSessionSummary::parent a SessionAddress and remove parent_address."
         },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the person put a pinned session among the pinned ones, the\nlatest place on top. Absent while they never moved it, and from a\ndaemon that does not name [`super::DaemonFeature::CustomOrder`]: its\nplace is then [`super::Place::since`] it was pinned.\n\nNEXT_MAJOR(rho-protocol): move the place into SessionMark::Pinned and remove DetailedSessionSummary::place."
+        },
         "seen_at_ms": {
-          "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done leaves\nthis as it was: a turn under way when the person looks away is Done\nonce it ends.",
+          "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done leaves\nthis as it was: a turn under way when the person looks away is Done\nonce it ends. The end of a turn of the bot's Rho chat that completed\nand told its person nothing counts as seen at once.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -7166,7 +7336,7 @@
           ]
         },
         "turn_ended_at_ms": {
-          "description": "When the session's last turn ended, however it ended, the daemon's\nstop or death included. Absent while a turn is under way or queued,\nbefore the first turn ends, and when the turn ended under a daemon\nthat predates this.",
+          "description": "When the session's last turn ended, however it ended, the daemon's\nstop or death included. Absent while a turn is under way or queued,\nbefore the first turn ends, and when the turn ended under a daemon\nthat predates this. A turn of the bot's Rho chat that completed and\ntold its person nothing leaves the time of an earlier end they have yet\nto see.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -11130,6 +11300,38 @@
       "description": "A path on the daemon's machine, spelled as that machine spells it\n([`PathStyle`]): a client joins and splits it by that style, never its\nown, since a Windows machine's paths reach a Unix client and the other\nway round. A path that is not UTF-8 cannot travel as one.",
       "type": "string"
     },
+    "HostShellAttachParams": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "offset": {
+          "description": "Absolute offset of the next byte wanted. Replay starts at `first` if older.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "HostShellEndParams": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "HostShellEndResponse": {
+      "type": "object"
+    },
     "HostShellForegroundParams": {
       "description": "Params of [`HOST_SHELL_FOREGROUND`].",
       "properties": {
@@ -11176,6 +11378,23 @@
       "description": "Result of [`HOST_SHELL_INPUT`]: the daemon took the bytes, to write to\nthe shell in order with the other input and resizes of the connection.",
       "type": "object"
     },
+    "HostShellListParams": {
+      "type": "object"
+    },
+    "HostShellListResponse": {
+      "properties": {
+        "shells": {
+          "items": {
+            "$ref": "#/$defs/ListedShell"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "shells"
+      ],
+      "type": "object"
+    },
     "HostShellOpenParams": {
       "description": "Params of [`HOST_SHELL_OPEN`].",
       "properties": {
@@ -11188,6 +11407,10 @@
         "cwd": {
           "$ref": "#/$defs/HostPath",
           "description": "The folder the shell starts in, absolute."
+        },
+        "keep": {
+          "description": "With `host_kept_shells`, keep the shell on disconnect.",
+          "type": "boolean"
         },
         "rows": {
           "format": "uint16",
@@ -11215,6 +11438,17 @@
     "HostShellOpenResponse": {
       "description": "Result of [`HOST_SHELL_OPEN`]: the shell runs. Protocol minors may add\nfields.",
       "properties": {
+        "kept": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeptShell"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The stable identity and replay window of a kept shell."
+        },
         "shell": {
           "$ref": "#/$defs/HostStreamId",
           "description": "The shell, by the stream of what it prints, which\n[`HOST_SHELL_INPUT`] and [`HOST_SHELL_RESIZE`] name."
@@ -12290,7 +12524,7 @@
           ]
         },
         "seen_at_ms": {
-          "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done leaves\nthis as it was: a turn under way when the person looks away is Done\nonce it ends.",
+          "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done leaves\nthis as it was: a turn under way when the person looks away is Done\nonce it ends. The end of a turn of the bot's Rho chat that completed\nand told its person nothing counts as seen at once.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -12331,7 +12565,7 @@
           ]
         },
         "turn_ended_at_ms": {
-          "description": "When the session's last turn ended, however it ended, the daemon's\nstop or death included. Absent while a turn is under way or queued,\nbefore the first turn ends, and when the turn ended under a daemon\nthat predates this.",
+          "description": "When the session's last turn ended, however it ended, the daemon's\nstop or death included. Absent while a turn is under way or queued,\nbefore the first turn ends, and when the turn ended under a daemon\nthat predates this. A turn of the bot's Rho chat that completed and\ntold its person nothing leaves the time of an earlier end they have yet\nto see.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -12534,6 +12768,59 @@
       "required": [
         "machine",
         "outcome"
+      ],
+      "type": "object"
+    },
+    "KeptShell": {
+      "description": "Byte positions in a kept shell are absolute, including on a new stream.",
+      "properties": {
+        "columns": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "description": "Absolute offset of the oldest retained output byte, or `next` if empty.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "modes": {
+          "description": "Enabled private modes at `first` when attachment misses a prefix.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "next": {
+          "description": "Absolute offset just past the output produced so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "first",
+        "next",
+        "columns",
+        "rows"
       ],
       "type": "object"
     },
@@ -13408,6 +13695,101 @@
       ],
       "type": "object"
     },
+    "ListedShell": {
+      "description": "Byte positions in a kept shell are absolute, including on a new stream.",
+      "properties": {
+        "attached": {
+          "description": "Whether a stream currently owns the shell. Attaching replaces that stream.",
+          "type": "boolean"
+        },
+        "columns": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "$ref": "#/$defs/HostPath"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostStreamEnd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Final stream status if the shell has ended but output remains available."
+        },
+        "expires_at": {
+          "description": "Unix seconds when detached retention ends, absent while attached.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "first": {
+          "description": "Absolute offset of the oldest retained output byte, or `next` if empty.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "modes": {
+          "description": "Enabled private modes at `first` when attachment misses a prefix.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "next": {
+          "description": "Absolute offset just past the output produced so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "opened_at": {
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "first",
+        "next",
+        "columns",
+        "rows",
+        "cwd",
+        "opened_at",
+        "attached"
+      ],
+      "type": "object"
+    },
     "ListedTrigger": {
       "description": "A trigger, and where it stands.",
       "properties": {
@@ -13737,6 +14119,23 @@
         "instruction"
       ],
       "type": "object"
+    },
+    "LookColor": {
+      "description": "An opaque RGB colour in lowercase `#rrggbb` notation.",
+      "pattern": "^#[0-9a-f]{6}$",
+      "type": "string"
+    },
+    "LookDepth": {
+      "description": "Body depth from 3 through 8. Start a new look at 6.",
+      "format": "uint8",
+      "maximum": 8,
+      "minimum": 3,
+      "type": "integer"
+    },
+    "LookId": {
+      "description": "A shape or material id: 1 to 32 lowercase ASCII letters, digits or hyphens.",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
     },
     "MachineStarter": {
       "description": "A linked machine that started a session through session control with no\nsession of its own there, as an outside agent's call did: \"node0, via\ngrok\". The session runs held to what this machine lets that machine\ndo, as one a session of it started does, with no session to tell how\nits turns end: its starter learns that by waiting on it.",
@@ -16993,6 +17392,53 @@
       ],
       "description": "Counts refer to advertised plugin coverage, not successful quota reads."
     },
+    "NamedUploadBeginParams": {
+      "additionalProperties": false,
+      "description": "The same begin request with optional names for capable daemons.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/NamedUploadFile"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "files"
+      ],
+      "type": "object"
+    },
+    "NamedUploadFile": {
+      "additionalProperties": false,
+      "description": "A suggested basename, never a destination path.\nNEXT_MAJOR(rho-protocol): move name onto UploadFile and remove the separate named manifest and marker.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extension": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "bytes"
+      ],
+      "type": "object"
+    },
     "NetworkAddress": {
       "description": "One address a daemon was set to listen on.",
       "properties": {
@@ -17129,6 +17575,26 @@
         }
       ]
     },
+    "NotificationAnswer": {
+      "description": "One answer a notification card tells of. Both texts are plain text, not\nMarkdown, and whole.",
+      "properties": {
+        "question": {
+          "description": "What was asked; absent when nothing says, as for a button that stands\nalone on a surface.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reply": {
+          "description": "What was chosen or typed, as text to show, which may run to several\nlines. Several choices are joined with `, `. On a surface it may start\nwith the control's own label, `Version: 3.4`, and says of a password\nonly that it was filled in.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply"
+      ],
+      "type": "object"
+    },
     "NotificationCard": {
       "description": "Something that arrived for the reader: an agent message, a delegated-run\nresult, or a finished background process. Sources supply the data; the\nrenderer stays source-agnostic.\n\nFields added after the first saved journals read as their defaults when\nabsent, and are left out when they hold them.",
       "properties": {
@@ -17217,8 +17683,15 @@
       "type": "string"
     },
     "NotificationInfo": {
-      "description": "The typed side of one notification card.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): fold NotificationInfo's id, urgency, subject and items into NotificationCard and remove SessionEventEnvelope::notification.\n\n`NotificationCard` has only public fields and is not\n`#[non_exhaustive]`, so a field is a major change; until then this rides\nbeside the card's event. Saved cards already store these fields flat\nbeside the card's own, as `NotificationCard` will hold them.",
+      "description": "The typed side of one notification card.\n\n# Next major\n\nNEXT_MAJOR(rho-protocol): fold NotificationInfo's id, urgency, subject, items, answers and resolution into NotificationCard and remove SessionEventEnvelope::notification.\n\n`NotificationCard` has only public fields and is not\n`#[non_exhaustive]`, so a field is a major change; until then this rides\nbeside the card's event. Saved cards already store these fields flat\nbeside the card's own, as `NotificationCard` will hold them.",
       "properties": {
+        "answers": {
+          "description": "What was answered, on a [`NotificationSubject::Answer`] card, in the\norder to show it. Several may share a question, as the controls in\none section of a surface do, so it is no key. Empty on every other\ncard, for a question that was declined, dismissed or left blank, and\non a card from, or saved by, a daemon built before cards had it: show\nthe card's title and body then.",
+          "items": {
+            "$ref": "#/$defs/NotificationAnswer"
+          },
+          "type": "array"
+        },
         "id": {
           "$ref": "#/$defs/NotificationId"
         },
@@ -17228,6 +17701,17 @@
             "$ref": "#/$defs/NotificationItem"
           },
           "type": "array"
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Resolution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the question closed, when [`Self::answers`] are not a person's:\nanother session's ([`Resolution::AnsweredBySession`]), an outside\nagent's ([`Resolution::AnsweredByAgent`]), or the fallback the asker\ngave ([`Resolution::TimedOut`]). Absent beside a person's answers.\nShow answers with any value here, an unknown one too, as not the\nperson's."
         },
         "subject": {
           "$ref": "#/$defs/NotificationSubject",
@@ -17603,6 +18087,32 @@
                 }
               ],
               "description": "The session a yes started, by its id on the machine it is on;\nabsent when it started none."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to something the session asked without waiting: a question\nof its own, or a surface it showed. The card's title says what,\nand [`NotificationInfo::answers`] each question with its reply.",
+          "properties": {
+            "kind": {
+              "const": "answer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Rho reminded the machine's bot that it sent nothing in its turn. The\ncard is about the bot's work: a person need not see it. In the bot's\nRho chat, silence after it is the bot's decision, so a client shows no\nunsent text of that turn, unless the person joined it later.",
+          "properties": {
+            "kind": {
+              "const": "reminder",
+              "type": "string"
             }
           },
           "required": [
@@ -18323,6 +18833,10 @@
         "available"
       ],
       "type": "object"
+    },
+    "Place": {
+      "description": "A row's place in an order the person makes. Moving a row writes its own\nplace and no other's: there is always room between two.\n\nIt is a time in Unix seconds, written in digits: ten for the whole\nseconds, then any number for a fraction, with no point between and no 0\nat the end of the fraction. So places compare as text, also across\nmachines: `1792133980` < `17921339805` < `1792133981`. The ten digits\nalways stand, as a shortened `179213398` would leave no room before\n`1792133980`, and neither would a fraction `50` after `5`, or anything\nbefore zeros alone.\n\nThe time only makes a place fit among rows nobody moved, which have one\nof when they came ([`Self::since`]).",
+      "type": "string"
     },
     "PlanApprovalAsk": {
       "description": "The session, in plan mode, asks to carry out its plan.",
@@ -20957,6 +21471,10 @@
             }
           ],
           "description": "Who sent it, when the person did not."
+        },
+        "steer": {
+          "description": "Whether it was sent for the turn under way to read\n([`super::SessionPromptQuery::steer`]), also once that turn ended\nwithout.",
+          "type": "boolean"
         },
         "text": {
           "description": "The start of its text, on one line. [`SESSION_QUEUE_READ`] answers\nwith all of it.",
@@ -23943,7 +24461,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Present when the message is a steer that just applied: it crossed\ninto the conversation, for the turn's next model request or as\n[`Self::SteeringDelivered`] says, under the id\n[`super::SESSION_STEER`] answered with. Replayed history carries\nnone."
+              "description": "Present when the message is a steer that just applied: it crossed\ninto the conversation, for the turn's next model request or as\n[`Self::SteeringDelivered`] says, under the id\n[`super::SESSION_STEER`] answered with. For one the session's queue\nkept ([`super::SessionPromptQuery::steer`]) that is the turn the\nqueue lists it by. Replayed history carries none."
             },
             "type": {
               "const": "user_message",
@@ -25258,6 +25776,13 @@
             "$ref": "#/$defs/DetailedSessionSummary"
           },
           "type": "array"
+        },
+        "top": {
+          "description": "On the first page only: of the later pages, every session a client that\nputs each under the one that started it needs to show what a person\nsees at once. Those are the main rows, unless their mark puts them\naway: leads, and those no listed session started; and the starters, at\nany depth, of this page's sessions and of those at work. Newest first;\nempty when they are more than [`SessionListParams::limit`], and from an\nearlier daemon. Each comes again on its own page, and that row wins.",
+          "items": {
+            "$ref": "#/$defs/DetailedSessionSummary"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -25319,7 +25844,7 @@
     "SessionMark": {
       "anyOf": [
         {
-          "description": "The person is finished with the session, as of `at`. The daemon\nmarks a session done itself when the last of the pull requests\nlinked to it merges: as it reads the merge, and, when the agent\nwatched that pull request, again at or after the last save of the\nturn that told it. A turn a prompt sent through session control\nstarted marks a finished session done again as it ends, while its\nlinked pull requests are all still merged.",
+          "description": "The person is finished with the session, as of `at`. The daemon saves\nnone itself, but shows a session whose work is over as done: all of\nthe pull requests linked to it merged with nothing it started still\nrunning, or it reported so to its starter. One in which something\nwaits, as a question for the person, is not.",
           "properties": {
             "at": {
               "format": "uint64",
@@ -25357,7 +25882,7 @@
           "type": "object"
         },
         {
-          "description": "Keep the session on top; pinned at `at`.",
+          "description": "Keep the session on top; pinned at `at`. The later its place among the\npinned sessions ([`super::DetailedSessionSummary::place`]), the\nhigher it stands.",
           "properties": {
             "at": {
               "format": "uint64",
@@ -25424,6 +25949,17 @@
           ],
           "description": "The mark to save in place of the session's own; absent clears it."
         },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to put the session among the pinned ones, with\n[`NewSessionMark::Pinned`] alone: with another mark or none the call\nis [`crate::ErrorCode::InvalidParams`]. Without it, the session is\npinned anew. With it, a pinned session keeps the time it was pinned.\nRequires [`super::DaemonFeature::CustomOrder`]: an earlier daemon\nignores it.\n\nIt is beside the mark because a new field in the public\n`Pinned` variants breaks semver.\n\nNEXT_MAJOR(rho-protocol): move the place into NewSessionMark::Pinned and SessionMark::Pinned, and remove it beside the mark."
+        },
         "session": {
           "$ref": "#/$defs/SessionId"
         }
@@ -25434,7 +25970,7 @@
       "type": "object"
     },
     "SessionMarkResponse": {
-      "description": "Result of [`SESSION_MARK`]: the mark is saved, on a session the daemon\nhas not loaded too, and clients attached to the session receive it as\n[`super::SessionEvent::MarkChanged`] if it changed. The session's\n[`super::SessionSummary::updated_at`] is as it was. A session nothing\nis saved under is [`crate::ErrorCode::SessionNotFound`].",
+      "description": "Result of [`SESSION_MARK`]: the mark is saved, on a session the daemon\nhas not loaded too, and clients attached to the session receive it as\n[`super::SessionEvent::MarkChanged`] if it or the session's place\nchanged. The session's\n[`super::SessionSummary::updated_at`] is as it was. A session nothing\nis saved under is [`crate::ErrorCode::SessionNotFound`].",
       "properties": {
         "mark": {
           "anyOf": [
@@ -26576,11 +27112,15 @@
           "description": "The client's name for this prompt, which makes sending it again\nsafe, as after a connection that closed before the answer came. A\nprompt whose key an earlier prompt on the session named starts no\nturn: it answers as the first one does, once that one's turn began,\nwith [`SessionPromptAnswer::sent_again`] set. The daemon compares\nonly the key, never the content. It knows a key as long as the\nsession keeps the user message its prompt saved, across restarts\ntoo, and the key of a prompt that saved none, such as `/compact`,\nwhile the daemon has the session loaded or the prompt's turn is the\nsession's latest. A turn that ended before it began ran nothing and\nfrees its key: sending the prompt again starts a turn. An empty key\nis [`crate::ErrorCode::InvalidParams`]. The daemon never shows a key\nto clients."
         },
         "queue": {
-          "description": "Keep the prompt when the session has a turn under way, instead of\nrefusing it with [`crate::ErrorCode::SessionBusy`]: the daemon saves\nit in the session's queue ([`super::SessionQueue`]) before it\nanswers, with [`super::SessionPromptAnswer::queued`] set. In a\nsession with no turn under way, nor a setting still to apply, its\nturn starts at once. A daemon that does not name\n[`super::DaemonFeature::PromptQueue`] ignores it.\n\nA prompt that starts with a [`super::CommandKind::Slash`] command the\nsession lists ([`super::SessionOptions::commands`]) is never kept:\nwhile a turn is under way it is refused with `SessionBusy` all the\nsame. Keep its text, and say that it can run once the turn ends.\n\nNEXT_MAJOR(rho-protocol): move SessionPromptQuery::queue into SessionPromptParams.",
+          "description": "Keep the prompt when the session has a turn under way, instead of\nrefusing it with [`crate::ErrorCode::SessionBusy`]: the daemon saves\nit in the session's queue ([`super::SessionQueue`]) before it\nanswers, with [`super::SessionPromptAnswer::queued`] set. In a\nsession with no turn under way, nor a setting still to apply, its\nturn starts at once. A daemon that does not name\n[`super::DaemonFeature::PromptQueue`] ignores it.\n\nA prompt that starts with a [`super::CommandKind::Slash`] command the\nsession lists ([`super::SessionOptions::commands`]) is never kept:\nwhile a turn is under way it is refused with `SessionBusy` all the\nsame. Keep its text, and say that it can run once the turn ends.\n\n[`Self::steer`] says what a major makes of both.",
           "type": "boolean"
         },
         "session": {
           "$ref": "#/$defs/SessionId"
+        },
+        "steer": {
+          "description": "Have the turn under way read the prompt at its next model request, as\na [`super::SESSION_STEER`] is, instead of leaving it for a turn of its\nown. Only with [`Self::queue`]. For agents this requires\n[`super::DaemonFeature::AgentPromptSteers`] and saves the prompt\nbefore opening even an idle session. The message is in\nthe session's queue ([`super::QueuedMessage::steer`]) until the turn\nread it, which shows as a user message with a steer id. A turn that\nends without reading it leaves it in the queue, before the messages\nsent without this. So does a session that takes no steers, or a prompt\nwith a [`super::ContentBlock::Context`] block. A daemon that does not\nname [`super::DaemonFeature::PromptSteers`] ignores it.\n\nNEXT_MAJOR(rho-protocol): replace SessionPromptQuery::queue and SessionPromptQuery::steer with one enum in SessionPromptParams that says what a busy session does with the prompt.",
+          "type": "boolean"
         },
         "timeout_ms": {
           "description": "How long the turn may run, in milliseconds from when the daemon\ntakes the prompt. A turn still running then is cancelled and ends\n[`crate::TurnOutcome::TimedOut`]. `None` sets no limit.",
@@ -27388,7 +27928,7 @@
       "description": "Result of [`SESSION_SEEN`]: the session's [`SessionSeen`] after the\ncall, which clients following finished jobs receive with its job in\n[`super::JOB_CHANGED`] if it changed. A session nothing is saved under,\nand no job of the daemon runs the turns of, is\n[`crate::ErrorCode::SessionNotFound`].",
       "properties": {
         "seen_at_ms": {
-          "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done leaves\nthis as it was: a turn under way when the person looks away is Done\nonce it ends.",
+          "description": "When a person last saw the session after its last turn ended\n([`SESSION_SEEN`]). Absent until one did, and again once the next\nturn starts or queues. Seeing a session that is not Done leaves\nthis as it was: a turn under way when the person looks away is Done\nonce it ends. The end of a turn of the bot's Rho chat that completed\nand told its person nothing counts as seen at once.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -27397,7 +27937,7 @@
           ]
         },
         "turn_ended_at_ms": {
-          "description": "When the session's last turn ended, however it ended, the daemon's\nstop or death included. Absent while a turn is under way or queued,\nbefore the first turn ends, and when the turn ended under a daemon\nthat predates this.",
+          "description": "When the session's last turn ended, however it ended, the daemon's\nstop or death included. Absent while a turn is under way or queued,\nbefore the first turn ends, and when the turn ended under a daemon\nthat predates this. A turn of the bot's Rho chat that completed and\ntold its person nothing leaves the time of an earlier end they have yet\nto see.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -32641,25 +33181,6 @@
     "UploadAbortResponse": {
       "type": "object"
     },
-    "UploadBeginParams": {
-      "additionalProperties": false,
-      "properties": {
-        "files": {
-          "items": {
-            "$ref": "#/$defs/UploadFile"
-          },
-          "type": "array"
-        },
-        "session": {
-          "$ref": "#/$defs/SessionId"
-        }
-      },
-      "required": [
-        "session",
-        "files"
-      ],
-      "type": "object"
-    },
     "UploadBeginResponse": {
       "properties": {
         "max_chunk_bytes": {
@@ -32680,27 +33201,6 @@
     "UploadDigest": {
       "description": "SHA-256 in lowercase hex, one per file, including empty files.",
       "type": "string"
-    },
-    "UploadFile": {
-      "additionalProperties": false,
-      "description": "An optional suffix, not a source or destination name.",
-      "properties": {
-        "bytes": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "extension": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "bytes"
-      ],
-      "type": "object"
     },
     "UploadFinishParams": {
       "additionalProperties": false,
@@ -34049,6 +34549,16 @@
         "measure": {
           "description": "Also measure the space each folder takes ([`WorktreeFolder::bytes`]),\nwhich walks every file in it.",
           "type": "boolean"
+        },
+        "names": {
+          "description": "Check and list only the folders of these names\n([`WorktreeFolder::name`]); absent, every one. A daemon that doesn't\nknow this lists every one.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -34057,7 +34567,7 @@
       "description": "Result of [`WORKTREE_LIST`].",
       "properties": {
         "folders": {
-          "description": "Every folder directly in the daemon's worktree directory, by name.",
+          "description": "Every folder directly in the daemon's worktree directory, or those of\n[`WorktreeListParams::names`] that are there, by name.",
           "items": {
             "$ref": "#/$defs/WorktreeFolder"
           },
@@ -35596,6 +36106,22 @@
         "$ref": "#/$defs/HostInfo"
       }
     },
+    "rho/host/shell/attach": {
+      "params": {
+        "$ref": "#/$defs/HostShellAttachParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostShellOpenResponse"
+      }
+    },
+    "rho/host/shell/end": {
+      "params": {
+        "$ref": "#/$defs/HostShellEndParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostShellEndResponse"
+      }
+    },
     "rho/host/shell/foreground": {
       "params": {
         "$ref": "#/$defs/HostShellForegroundParams"
@@ -35610,6 +36136,14 @@
       },
       "result": {
         "$ref": "#/$defs/HostShellInputResponse"
+      }
+    },
+    "rho/host/shell/list": {
+      "params": {
+        "$ref": "#/$defs/HostShellListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostShellListResponse"
       }
     },
     "rho/host/shell/open": {
@@ -35654,7 +36188,7 @@
     },
     "rho/host/upload/begin": {
       "params": {
-        "$ref": "#/$defs/UploadBeginParams"
+        "$ref": "#/$defs/NamedUploadBeginParams"
       },
       "result": {
         "$ref": "#/$defs/UploadBeginResponse"

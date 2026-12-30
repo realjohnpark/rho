@@ -39,13 +39,12 @@ use rho_protocol::{
 use rho_providers::credentials::CredentialStoreBackend;
 
 use crate::{
-    app::{
-        daemon_listen::NetworkNow,
-        mesh::identity::ThisMachine,
-        pull_requests::{unix_ms, ForgeRegistry},
-    },
-    daemon::{user_login::UserLogin, Ending, Shutdown},
+    app::{daemon_listen::NetworkNow, mesh::identity::ThisMachine},
+    daemon::{Ending, Shutdown},
 };
+use rho_host_process::user_login::UserLogin;
+use rho_pull_requests::ForgeRegistry;
+use rho_sessions::app::unix_ms;
 
 mod agents;
 mod agents_file;
@@ -54,6 +53,7 @@ mod bridge_calls;
 mod cliproxyapi;
 mod compression;
 mod configured;
+mod device_credential;
 mod devices;
 mod ending;
 mod features;
@@ -188,7 +188,9 @@ impl DaemonHost {
         store_environment: Option<CredentialStoreBackend>,
         this_machine: ThisMachine,
     ) -> Self {
-        let login = Arc::new(UserLogin::of_this_account());
+        let login = Arc::new(UserLogin::of_this_account(
+            rho_sessions::caller_context::SESSION_NAMES,
+        ));
         let forges = ForgeRegistry::for_daemon(Arc::clone(&login));
         let sessions = Sessions::new(Arc::clone(&jobs), rho_home, forges);
         let shared_setup = Arc::new(shared_setup::SharedStore::new(
@@ -198,7 +200,7 @@ impl DaemonHost {
         ));
         let uploads = sessions::uploads::Service::start(&sessions);
         machine_fs::lead_folders::serve(rho_home, sessions.made_folders());
-        sessions.resume_after_restart(interrupted_by_restart);
+        sessions.recover_restart(interrupted_by_restart);
         // Before a client can attach, which continues them.
         sessions.triggers().find_cut_off();
         sessions.note_restart_notices();
@@ -206,6 +208,7 @@ impl DaemonHost {
         let logins = Arc::new(Logins::new(shutdown.clone()));
         let upgrades = Arc::new(Upgrades::default());
         let work = Work {
+            shells: machine_shell::Shells::default(),
             jobs: Arc::clone(&jobs),
             logins: Arc::clone(&logins),
             sessions: Arc::clone(&sessions),
@@ -233,6 +236,7 @@ impl DaemonHost {
             monitor: Default::default(),
             job_feed: JobFeed::new(Arc::clone(&jobs), Arc::clone(&sessions)),
             machine: machine::Machine::new(rho_home, daemon, uploads, &sessions, login)
+                .with_shells(work.shells.clone())
                 .with_runtime_installs(Arc::clone(&work.installs))
                 .with_guest_installs(Arc::clone(&work.guest_installs))
                 .with_logins(Arc::clone(&logins))
@@ -330,24 +334,6 @@ impl DaemonHost {
     pub(super) async fn prune_worktrees_daily(&self) {
         self.sessions.prune_worktrees_daily().await;
     }
-
-    /// Stops the turns under way, waits for them to save, and records them
-    /// interrupted; that wait's budget runs from `stop_requested`, or from
-    /// this call for a restart. Waits too for the runtime install the stop
-    /// cut short to kill its npm, a guest pack's to end, and the sign-ins of
-    /// runtimes' agents to end theirs. Call once the transport stopped
-    /// serving, before releasing the daemon lock.
-    /// Returns whether all of it finished in time: a turn stuck past the
-    /// budget still holds processes only exiting ends.
-    pub(super) async fn stop_sessions(&self, stop_requested: tokio::time::Instant) -> bool {
-        let (drained, (), (), ()) = tokio::join!(
-            self.sessions.stop(self.shutdown.ending(), stop_requested),
-            self.work.installs.stopped(),
-            self.work.guest_installs.stopped(),
-            self.logins.agents_stopped()
-        );
-        drained
-    }
 }
 
 /// The commands a new daemon session in `cwd`, on the process config
@@ -356,10 +342,10 @@ impl DaemonHost {
 /// runtime. Reads the files, so not for a runtime thread.
 pub(crate) fn new_session_commands(
     cwd: &Path,
-    capabilities: Option<&crate::agent::AgentCapabilities>,
-    config: &crate::config::Config,
+    capabilities: Option<&rho_sessions::agent::AgentCapabilities>,
+    config: &rho_sessions::config::Config,
 ) -> Vec<rho_protocol::SessionCommand> {
-    crate::app::session_options::CommandMenu::new_session(cwd, capabilities, DAEMON_COMMANDS)
+    rho_sessions::app::session_options::CommandMenu::new_session(cwd, capabilities, DAEMON_COMMANDS)
         .list(config)
 }
 
@@ -455,6 +441,10 @@ impl Service for DaemonHost {
 
     async fn stop(&self) {
         tracing::info!("stop requested");
+        #[cfg(unix)]
+        self.sessions
+            .stop_helpers
+            .store(true, std::sync::atomic::Ordering::Release);
         self.begin_stop();
     }
 

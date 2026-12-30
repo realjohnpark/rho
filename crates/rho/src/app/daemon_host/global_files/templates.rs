@@ -15,12 +15,12 @@ use rho_protocol::{
 };
 
 use super::super::text_file::{self, invalid, unreadable};
-use crate::{
-    config_writer::{
-        edit_lock::{acquire_edit_lock, EditFileLock},
-        link_destination, move_to_free_path, remove_if_unchanged, replace_if_unchanged,
-        replace_regular_if_unchanged, ReplacedAccess, Replacement,
-    },
+use rho_atomic_file::{
+    link_destination, move_to_free_path, remove_if_unchanged, replace_if_unchanged,
+    replace_regular_if_unchanged, ReplacedAccess, Replacement,
+};
+use rho_sessions::{
+    edit_lock::{acquire_edit_lock, EditFileLock},
     prompt_templates::{
         file_template_name, validate_entry, Contents, Definition, Definitions, Origin,
         PromptTemplates, Standing,
@@ -34,7 +34,7 @@ pub(super) fn list(
     workspace: Option<&Path>,
     configured: PromptTemplates,
 ) -> Result<PromptTemplatesListResponse, RpcError> {
-    let folder = crate::paths::user_prompts_dir(home);
+    let folder = rho_sessions::paths::user_prompts_dir(home);
     let found = Definitions::find(workspace, Some(home), configured);
     if let Some(error) = &found.unread {
         return Err(unreadable(&folder, error));
@@ -44,7 +44,7 @@ pub(super) fn list(
         .filter_map(|(definition, standing)| listed(definition, standing))
         .collect();
     Ok(PromptTemplatesListResponse::new(
-        crate::paths::without_verbatim_prefix(folder),
+        rho_other_agents::paths::without_verbatim_prefix(folder),
         templates,
     ))
 }
@@ -59,7 +59,7 @@ fn listed(definition: &Definition, standing: Standing<'_>) -> Option<PromptTempl
     let source = match &definition.origin {
         Origin::Global(path) => PromptTemplateSource::File {
             file: text_file::name(path),
-            path: crate::paths::without_verbatim_prefix(path.clone()),
+            path: rho_other_agents::paths::without_verbatim_prefix(path.clone()),
             revision: text_file::revision(bytes),
         },
         Origin::Config => PromptTemplateSource::Config,
@@ -74,7 +74,7 @@ fn listed(definition: &Definition, standing: Standing<'_>) -> Option<PromptTempl
             by: match &winner.origin {
                 Origin::Config => PromptTemplateOverride::Config,
                 Origin::Project(path) => PromptTemplateOverride::Project {
-                    path: crate::paths::without_verbatim_prefix(path.clone()),
+                    path: rho_other_agents::paths::without_verbatim_prefix(path.clone()),
                 },
                 Origin::Global(path) => PromptTemplateOverride::File {
                     file: text_file::name(path),
@@ -100,7 +100,7 @@ pub(super) fn set(
         .replaces
         .map(|replaces| Ok::<_, RpcError>((FileName::parse(replaces.file)?, replaces.revision)))
         .transpose()?;
-    let folder = crate::paths::user_prompts_dir(home);
+    let folder = rho_sessions::paths::user_prompts_dir(home);
     let _locked = lock(&folder)?;
     let text = params.text.as_bytes();
     let file = match replaces {
@@ -149,7 +149,7 @@ pub(super) fn delete(
     params: PromptTemplatesFileDeleteParams,
 ) -> Result<PromptTemplatesFileDeleteResponse, RpcError> {
     let file = FileName::parse(params.file)?;
-    let folder = crate::paths::user_prompts_dir(home);
+    let folder = rho_sessions::paths::user_prompts_dir(home);
     let _locked = lock(&folder)?;
     let path = folder.join(&file.0);
     text_file::delete(&path, &params.revision)?;

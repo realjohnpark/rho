@@ -21,15 +21,16 @@ use super::{
     report::{DoctorCheck, DoctorCheckId, DoctorStatus},
     DoctorMcp,
 };
-use crate::{
+use crate::{clipboard::ClipboardDoctorReport, herdr::HerdrReporter};
+use rho_other_agents::{
     antigravity_runtime::auth::{AntigravityProbeError, AntigravityStatus},
     claude_runtime::auth::ClaudeProbeSnapshot,
-    clipboard::ClipboardDoctorReport,
-    config::{InternalAgentModelConfig, ModelKind, ProviderConfigs, RhoInternalAgentModel},
     devin_runtime::auth::{DevinProbeError, DevinStatus},
-    herdr::HerdrReporter,
     kiro_runtime::auth::{KiroStatus, SignIn},
     kiro_runtime::executable::KiroExecutableError,
+};
+use rho_sessions::{
+    config::{InternalAgentModelConfig, ModelKind, ProviderConfigs, RhoInternalAgentModel},
     plugins::{PluginLoadReport, PluginLoadSummary},
     prompt::model_prompts::{ModelPromptCatalog, NamedModel},
     tools::mcp::{McpLoadMode, McpSessionSummary},
@@ -40,11 +41,15 @@ pub(super) const CLAUDE_BINARY_LABEL: &str = "Claude Code binary";
 pub(super) const ANTIGRAVITY_LABEL: &str = "agy";
 /// The `/doctor` row's name for Devin, marked while it is a preview.
 pub(super) fn devin_label() -> String {
-    crate::agent::AgentRuntime::Devin.label().into_owned()
+    rho_other_agents::agent_runtime::AgentRuntime::Devin
+        .label()
+        .into_owned()
 }
 /// The `/doctor` row's name for Kiro, marked while it is a preview.
 pub(super) fn kiro_label() -> String {
-    crate::agent::AgentRuntime::Kiro.label().into_owned()
+    rho_other_agents::agent_runtime::AgentRuntime::Kiro
+        .label()
+        .into_owned()
 }
 pub(super) const RTK_LABEL: &str = "rtk";
 
@@ -387,9 +392,9 @@ pub(super) fn permission_screen_check(configured: &InternalAgentModelConfig) -> 
     let Some(selection) = configured.rho() else {
         return DoctorCheck::new(id, label, DoctorStatus::Ok, reference);
     };
-    let allow_percent = match crate::decision::entry_kind(selection) {
+    let allow_percent = match rho_sessions::decision::entry_kind(selection) {
         ModelKind::Decision => {
-            match crate::permission_classifier::screen_allow_percent(selection) {
+            match rho_sessions::permission_classifier::screen_allow_percent(selection) {
                 Ok(percent) => Some(percent),
                 Err(err) => {
                     return DoctorCheck::new(id, label, DoctorStatus::Fail, err.to_string())
@@ -399,7 +404,7 @@ pub(super) fn permission_screen_check(configured: &InternalAgentModelConfig) -> 
         }
         ModelKind::Text => None,
     };
-    if let Some(warning) = crate::permission_classifier::screen_warning(selection) {
+    if let Some(warning) = rho_sessions::permission_classifier::screen_warning(selection) {
         return DoctorCheck::new(id, label, DoctorStatus::Warn, warning).with_hint(hint);
     }
     let summary = match allow_percent {
@@ -648,7 +653,7 @@ pub(super) fn plugins_check(report: &PluginLoadReport) -> DoctorCheck {
         return DoctorCheck::new(id, label, DoctorStatus::Info, "none discovered").with_hint(
             format!(
                 "no Agent Plugins found in the explicit roots; supported: {}",
-                crate::plugins::SUPPORTED_COMPONENTS
+                rho_sessions::plugins::SUPPORTED_COMPONENTS
             ),
         );
     }
@@ -665,12 +670,12 @@ pub(super) fn plugins_check(report: &PluginLoadReport) -> DoctorCheck {
         plural_suffix(summary.mcp_servers),
         summary.agent_files,
         plural_suffix(summary.agent_files),
-        crate::plugins::SUPPORTED_COMPONENTS
+        rho_sessions::plugins::SUPPORTED_COMPONENTS
     );
     if summary.untrusted > 0 {
         hint.push_str(&format!(
             "; set {} to activate project plugins",
-            crate::plugins::TRUST_PROJECT_PLUGINS_ENV
+            rho_sessions::plugins::TRUST_PROJECT_PLUGINS_ENV
         ));
     }
     DoctorCheck::new(id, label, status, plugins_summary(&summary)).with_hint(hint)

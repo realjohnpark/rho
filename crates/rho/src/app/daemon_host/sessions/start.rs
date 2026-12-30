@@ -32,6 +32,7 @@ use super::{
     ended_early,
     engine::Engine,
     grant,
+    marks::Sender,
     prompt_keys::{row_key, KeyDigest, PromptMessage, SentBefore},
     queue::{busy, Brought, Message, Owner},
     reopen::parse_session,
@@ -39,10 +40,10 @@ use super::{
     stopping, FirstTurn, Hold, LoadedSession, OpenWith, PromptStart, Queued, SessionLimit,
     Sessions, TurnKind, TurnLimit, TurnSlot, TurnTask,
 };
-use crate::{
+use rho_sessions::{
     app::{
-        mesh::addressed::Addressed, peer_sessions::PeerInbox, prompt_content::Prompt,
-        pull_requests::unix_ms, session_runtime::CancelCause,
+        peer_sessions::PeerInbox, prompt_content::Prompt, session_address::Addressed,
+        session_runtime::CancelCause, unix_ms,
     },
     caller_context::SESSION_ID_ENV,
     session::tree::MessageKey,
@@ -120,7 +121,7 @@ pub(super) fn trust_mismatch(mismatch: &TrustMismatch) -> RpcError {
 }
 
 /// The answer to a prompt that waits in its session's queue.
-fn queued(turn: TurnId, sent_again: bool) -> SessionPromptAnswer {
+pub(super) fn queued(turn: TurnId, sent_again: bool) -> SessionPromptAnswer {
     let response = SessionPromptResponse { turn };
     let answer = match sent_again {
         true => SessionPromptAnswer::retry(response, /*message*/ None),
@@ -166,6 +167,7 @@ impl Sessions {
     ) -> Result<SessionPromptAnswer, RpcError> {
         let answers = query.from_frontend();
         let kept = query.queue;
+        let steers = query.steer;
         let from_person = query.from_person();
         let from = query.from;
         let unattended = query.unattended;
@@ -228,6 +230,9 @@ impl Sessions {
             Owner::Person => PromptedBy::Person,
             Owner::Session(_) | Owner::Machine(_) | Owner::Agent | Owner::Bot => PromptedBy::Agent,
         };
+        let save_first =
+            limit.is_none() && steers && kept && !with.grant.is_root() && for_bot.is_none();
+        let steers = steers && kept && owner == Owner::Person && prompt.context.is_empty();
         self.check_channel_sender(&params.session, prompted_by)?;
         if prompted_by == PromptedBy::Agent {
             self.limit_hooks_to(&parse_session(&params.session)?, &mut with);
@@ -261,16 +266,24 @@ impl Sessions {
             answers,
             unattended,
             kept: kept && !is_for_bot,
+            steers: steers && !is_for_bot,
             owed: key.as_ref().is_some_and(PeerInbox::may_claim),
             sent_ms: unix_ms(),
             brought: Some(Brought {
                 environment: with.environment.clone(),
                 hooks: with.hooks,
             }),
-            claim: key,
+            // A queued agent prompt owes by address, as after a restart:
+            // the sender drops its registration when it hears "queued".
+            claim: key.filter(|_| !save_first),
         };
         let agent = message.agent();
         message.triggered = agent.is_some_and(|agent| self.triggers.is_triggered(&agent));
+        if save_first {
+            let answer = self.save_prompt(&params.session, with, message).await?;
+            super::line::took_place(&params.session);
+            return Ok(answer);
+        }
         let message = Arc::new(message);
         let (sent, sent_again) = loop {
             let (session, entered) = self
@@ -340,6 +353,10 @@ impl Sessions {
                 }
                 Entered::Queued { turn, sent_again } => {
                     session.release_wake_for_prompt();
+                    if message.steers {
+                        // The job keeps that it is for the turn under way.
+                        self.jobs.wait_saved(&session.job);
+                    }
                     // Whatever kept it from starting may be over by now.
                     session.look_at_queue();
                     super::line::took_place(&params.session);
@@ -479,7 +496,7 @@ impl Sessions {
 
     /// `session` reads `message` now, as its triggers count it (see
     /// [`speaker`]).
-    fn message_spoke(&self, session: &LoadedSession, message: &Message) {
+    pub(super) fn message_spoke(&self, session: &LoadedSession, message: &Message) {
         let id = session_to_wire(session.id.clone());
         if message.triggered {
             self.triggers.reads_triggered(&id);
@@ -528,6 +545,7 @@ impl Sessions {
                 && client_takes_turns
                 && limit.is_none(),
             prompted_by,
+            written: message.is_some_and(|message| message.sender() == Sender::Person),
             ..match message {
                 Some(message) => TurnRecord {
                     waited_as: session.queue.names_of(&message.turn),
@@ -606,7 +624,6 @@ impl Sessions {
                 .replace(grant::carrying(&grant, &with.environment));
         }
         turn.active = Some(id.clone());
-        turn.end_settling();
         turn.cancel = CancellationToken::new();
         turn.stopped = false;
         turn.kind = TurnKind::Prompt;

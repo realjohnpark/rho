@@ -9,19 +9,18 @@ use rho_protocol::{methods::SESSION_PROMPT, ErrorCode, RpcError};
 use rho_sdk::SessionId;
 
 use super::{Message, Owner};
-use crate::app::{
-    bot::{Asker, BotSession},
-    daemon_host::{
-        jobs::{Delivered, SessionJob},
-        mesh::limit_now,
-        sessions::{
-            peer_wake::receipt_on, Entered, LoadedSession, SessionLimit, Sessions, TurnSlot,
-            TurnTask,
-        },
+use crate::app::daemon_host::{
+    jobs::{Delivered, SessionJob},
+    mesh::limit_now,
+    sessions::{
+        peer_wake::receipt_on, Entered, LoadedSession, SessionLimit, Sessions, TurnSlot, TurnTask,
     },
-    mesh::addressed::Addressed,
+};
+use rho_bot::{Asker, BotSession};
+use rho_sessions::app::{
     peer_sessions::{PeerTurnEnd, Receipt},
     prompt_content::Prompt,
+    session_address::Addressed,
 };
 
 /// What came of trying to start the next message.
@@ -40,6 +39,7 @@ impl LoadedSession {
     /// start. Call whenever what held it back may be over.
     pub(in crate::app::daemon_host::sessions) fn look_at_queue(self: &Arc<Self>) {
         self.queue.moved.notify_waiters();
+        self.join_turn();
         self.run_what_waits();
     }
 
@@ -82,8 +82,7 @@ impl Sessions {
             };
             match tried {
                 Tried::Entered(Entered::Started(turn)) => {
-                    // A waiting chat message can be attended for hooks, but
-                    // only a direct owner prompt may propose a Discord post.
+                    // A queued chat message does not get channel news.
                     let asker = match &session.bot {
                         Some(BotSession::Chat(_)) => Asker::Other,
                         Some(BotSession::Channel(_)) | None => {

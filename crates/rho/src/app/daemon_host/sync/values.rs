@@ -11,10 +11,10 @@ use rho_protocol::{
 use zeroize::Zeroizing;
 
 use super::{digest, invalid, keys::Stores, stored};
-use crate::{
+use rho_sessions::{
     app::credential_writes::{self, CredentialWriteError},
+    config::mcp::validate::{validate_identity, validate_secret_name},
     config::{mcp_secret, ConfigDocument},
-    tools::mcp::{validate_identity, validate_secret_name},
 };
 
 /// What [`saved_values`] found: the items that have a saved value, with

@@ -14,13 +14,11 @@ use super::super::{
     test_sessions::{load, prompts_shown, until, Load},
     Sessions,
 };
-use crate::app::{
-    daemon_host::{
-        jobs::{JobRegistry, JobStore},
-        wire::session_to_wire,
-    },
-    pull_requests::ScriptedForge,
+use crate::app::daemon_host::{
+    jobs::{JobRegistry, JobStore},
+    wire::session_to_wire,
 };
+use rho_pull_requests::ScriptedForge;
 
 /// Bounds each wait on an explicit signal; never the way the test syncs.
 const TEST_BUDGET: Duration = Duration::from_secs(5);
@@ -126,7 +124,8 @@ async fn a_prompt_read_after_a_change_runs_after_it_however_slow_the_change() {
     let engine = session.engine.lock().await;
     let runtime = engine.as_ref().unwrap().as_rho().unwrap();
     let stored =
-        crate::app::session_runtime::ChildChoice::saved_in(runtime.saved_file().unwrap()).unwrap();
+        rho_sessions::app::session_runtime::ChildChoice::saved_in(runtime.saved_file().unwrap())
+            .unwrap();
     assert_eq!(
         super::super::options::started_session_defaults(&stored.local()),
         start

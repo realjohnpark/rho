@@ -30,19 +30,16 @@ use super::{
     router::{MachineError, Reached, Routed, Sender, Target},
     Caller, ControlError, DaemonError, SessionControl,
 };
-use crate::agent::{session_agent_runtime, AgentRuntime};
-use crate::app::{
-    mesh::{
-        children::{ChildStarter, RemoteChild},
-        reach::MeshReach,
-    },
-    pull_requests::unix_ms,
-    session_options::OfferedModels,
+use crate::app::mesh::{
+    children::{ChildStarter, RemoteChild},
+    reach::MeshReach,
 };
-use crate::{
-    caller_context::{ModeCap, Scope},
-    permission::PermissionMode,
+use rho_other_agents::{
+    agent_runtime::AgentRuntime, grant_limits::ModeCap, permission::PermissionMode,
 };
+use rho_sessions::agent::session_agent_runtime;
+use rho_sessions::app::{session_options::OfferedModels, unix_ms};
+use rho_sessions::caller_context::Scope;
 
 /// What a session started on another machine names as its starter there.
 enum PeerStarter {
@@ -65,7 +62,7 @@ impl SessionControl {
         workspace: NewWorkspace,
     ) -> Result<NewResult, ControlError> {
         // What it may do there: its folders on that machine, there.
-        let caller = &*caller.on(&target);
+        let caller = &*target.caller(caller);
         let content = prompt_content(&params.prompt)?;
         // Refused before anything opens: such a session runs the agent's
         // own model.
@@ -94,7 +91,7 @@ impl SessionControl {
                 "`worktree` names no repository: name some, or use true or false".to_owned(),
             ));
         }
-        let _admitted = self.admit(caller, None).await?;
+        let admitted = self.admit(caller, &target, None).await?;
         let reached = self.reached(&target)?;
         for (feature, opens) in needed(&params) {
             requires(&reached, feature, &opens).await?;
@@ -203,7 +200,7 @@ impl SessionControl {
         };
         // Before the first turn, so nothing runs in a checkout the caller
         // asked to keep out of.
-        crate::worktree::require(params.worktree.wanted(), opened.worktree.as_ref())
+        rho_sessions::worktree::require(params.worktree.wanted(), opened.worktree.as_ref())
             .map_err(|error| ControlError::Invalid(error.to_string()))?;
         if let Some(wanted) = switch_to {
             let model = choose_model(&OfferedModels::new(&opened.options.model), wanted)?;
@@ -226,7 +223,10 @@ impl SessionControl {
         // conversation hops count as one it started.
         self.record_child(&at, &workspace, started_by.as_ref())
             .await;
-        self.start_turn(caller, &at, &reached, content).await?;
+        self.send_prompt(
+            caller, &at, &reached, content, admitted, /*queue*/ None,
+        )
+        .await?;
         Ok(NewResult {
             session: at.shown(),
             workspace,

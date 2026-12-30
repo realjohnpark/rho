@@ -18,7 +18,7 @@ use std::{
 };
 
 use super::LoadedSession;
-use crate::app::prompt_content::PromptContext;
+use rho_sessions::app::prompt_content::PromptContext;
 
 /// Where in the folder of a session another runtime's agent runs its context
 /// is kept.
@@ -86,7 +86,7 @@ impl Drop for UnsentContext {
     fn drop(&mut self) {
         // In the private chat, context belongs to that prompt alone. A
         // cancelled queued follow-up must not restrict the next direct turn.
-        if matches!(self.session.bot, Some(crate::app::bot::BotSession::Chat(_))) {
+        if matches!(self.session.bot, Some(rho_bot::BotSession::Chat(_))) {
             return;
         }
         if let Some(context) = self.context.take() {
@@ -114,7 +114,7 @@ fn read(file: &Path) -> std::io::Result<PromptContext> {
 }
 
 fn write(file: &Path, context: &PromptContext) -> std::io::Result<()> {
-    crate::config_writer::write_bytes_atomically(file, &serde_json::to_vec(context)?)
+    rho_atomic_file::write_bytes_atomically(file, &serde_json::to_vec(context)?)
 }
 
 fn remove(file: &Path) -> std::io::Result<()> {

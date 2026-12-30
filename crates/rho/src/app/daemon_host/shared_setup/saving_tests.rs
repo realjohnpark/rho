@@ -8,7 +8,7 @@ use super::{
     tests::{call, edit, get, held, restarted, sharing, store, timeout, writer, TIMEOUT},
     *,
 };
-use crate::settled_file::clock;
+use rho_sessions::settled_file::clock;
 
 const PREFIX: &str = "[web_search]\nmode = 'off'\n";
 const OUTPUT: &str = "output.max_output_bytes";
@@ -196,16 +196,16 @@ pub(in crate::app::daemon_host) fn replace(
     path: &Path,
     read: Option<&str>,
     text: &str,
-) -> Result<crate::config_writer::Replacement, crate::config_writer::ReplaceError> {
+) -> Result<rho_atomic_file::Replacement, rho_atomic_file::ReplaceError> {
     if STRAND.replace(false) {
         let kept = path.with_extension("backup");
         fs::rename(path, &kept).unwrap();
-        return Err(crate::config_writer::ReplaceError::Stranded {
+        return Err(rho_atomic_file::ReplaceError::Stranded {
             kept,
             error: std::io::Error::other("could not put it back"),
         });
     }
-    crate::settled_file::replace(path, read, text)
+    rho_sessions::settled_file::replace(path, read, text)
 }
 
 #[tokio::test]

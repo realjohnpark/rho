@@ -54,14 +54,17 @@ use super::{
     setup::{for_chat, Base, Setup},
     Owner,
 };
-use crate::{
-    agent::{AgentRuntime, DEFAULT_AGENT_ID},
+use rho_bot::paths::{BotPlace, BotRoot};
+use rho_other_agents::agent_runtime::AgentRuntime;
+use rho_other_agents::{ambient::Ambient, permission::PermissionMode};
+use rho_sessions::{
+    agent::DEFAULT_AGENT_ID,
     app::{
+        agent_binding::settlement::{settle_bound_config, ProviderRefreshStatus, SettledConfig},
         agent_binding::{root_host_tools, LaunchTools},
-        cli_config::{settle_bound_config, ProviderRefreshStatus, SettledConfig},
-        mesh::addressed::Addressed,
         peer_sessions::PeerInbox,
         prompt_content::PromptContext,
+        session_address::Addressed,
         session_assembly::SignIn,
         session_runtime::{
             ApprovalPolicy, BackgroundWait, CacheWarming, ChildAgents, HostCapabilities, IdleTurns,
@@ -75,10 +78,10 @@ use crate::{
     browser::SessionBrowser,
     config::Config,
     hooks::Presence,
-    paths::{BotPlace, BotRoot},
-    permission::PermissionMode,
+};
+use rho_sessions::{
     session::Session as StoredSession,
-    session_environment::{Ambient, SessionEnvironment},
+    session_environment::SessionEnvironment,
     session_temp_dir::{self, SessionTempDir},
     tools::mcp::McpAuthorizationMode,
     workspace::ProjectTrust,
@@ -103,7 +106,8 @@ impl Workspace {
         if !cwd.is_absolute() {
             return Err(invalid("not an absolute path".to_owned()));
         }
-        let path = crate::paths::canonicalize(cwd).map_err(|error| invalid(error.to_string()))?;
+        let path = rho_other_agents::paths::canonicalize(cwd)
+            .map_err(|error| invalid(error.to_string()))?;
         if !path.is_dir() {
             return Err(invalid("not a directory".to_owned()));
         }
@@ -202,7 +206,7 @@ async fn open_on_own_model(
     config: &mut Config,
     environment: &SessionEnvironment,
 ) -> anyhow::Result<()> {
-    use crate::{
+    use rho_sessions::{
         app::session_options::{available_auths, resolve_model, AuthPick},
         config::AuthOrigin,
     };
@@ -210,7 +214,7 @@ async fn open_on_own_model(
     let current = config
         .conversation_model
         .as_ref()
-        .map(crate::app::session_runtime::CurrentModel::from);
+        .map(rho_sessions::app::session_runtime::CurrentModel::from);
     let (model, auth, refusable) = match opening {
         Opening::New { model: None, .. } => return Ok(()),
         Opening::New {
@@ -232,7 +236,7 @@ async fn open_on_own_model(
             if config.conversation_model.is_some() {
                 return Ok(());
             }
-            if let Some(saved) = crate::app::session_runtime::saved_model(stored) {
+            if let Some(saved) = rho_sessions::app::session_runtime::saved_model(stored) {
                 config.set_conversation_model(
                     saved.provider,
                     saved.model,
@@ -406,7 +410,10 @@ pub(super) async fn open_session(
     };
     let mut setup = Setup::resolve(&requested, opening.cwd(), base)?;
     let mut environment = SessionEnvironment::new(with.environment.clone())
-        .with_hooks(with.hooks, ProjectTrust::of_hooks_setting(&global))
+        .with_hooks(
+            with.hooks,
+            ProjectTrust::of_hooks_setting(global.trust_project_hooks),
+        )
         .watched(with.watch.clone());
     if matches!(place, Some((_, BotPlace::Channel(_)))) {
         // Whoever opens it, the channel is answered next, and its people see
@@ -537,7 +544,8 @@ async fn open_runtime(
     // `config.toml` choose one from outside the daemon, as the way out of
     // an OS store it cannot reach. A store that cannot be opened fails the
     // credential reads below with the same error.
-    if let Err(error) = crate::credential_store::activate_from_config(&global, &config_path) {
+    if let Err(error) = rho_sessions::credential_store::activate_from_config(&global, &config_path)
+    {
         tracing::warn!(error = %format!("{error:#}"), "could not open the credential store");
     }
     let mut config = (*global).clone();
@@ -549,7 +557,7 @@ async fn open_runtime(
     let (opening, agent, starter) = {
         let (config, available_tools, environment) =
             (config.clone(), available_tools.clone(), environment.clone());
-        crate::credential_store::read_off_workers(move || -> anyhow::Result<_> {
+        rho_other_agents::read_worker::read_off_workers(move || -> anyhow::Result<_> {
             let starter = opening.starter()?;
             let cwd = opening.cwd();
             let agent = match &opening {
@@ -683,6 +691,7 @@ async fn open_runtime(
         mut config,
         diagnostics,
     } = settle_bound_config(
+        crate::usage::ledger(),
         config,
         &agent,
         environment.credentials(),
@@ -742,8 +751,10 @@ async fn open_runtime(
     // Every session the daemon runs may browse, whoever starts its turns:
     // the browser needs nothing to wake it.
     let browsers = services.filter(|_| !is_channel);
-    let browser =
-        crate::browser::Browsers::session(browsers.and_then(|services| services.browsers), &id);
+    let browser = rho_sessions::browser::Browsers::session(
+        browsers.and_then(|services| services.browsers),
+        &id,
+    );
     let model_slot = Arc::new(ModelSlot::default());
     let build = SessionBuild {
         launch: SessionLaunch {
@@ -755,6 +766,7 @@ async fn open_runtime(
             host_prompt,
         },
         host: HostCapabilities {
+            session_host: crate::tools::sessions::host(),
             session_secret_asks,
             questions,
             surfaces,

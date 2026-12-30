@@ -4,10 +4,10 @@ use tempfile::TempDir;
 use rho_protocol::PromptedBy;
 
 use super::*;
-use crate::{
-    app::daemon_host::jobs::{JobStore, StarterNotice, TurnEnd, TurnRecord, WordChange, WorkLeft},
-    caller_context::CallerContext,
+use crate::app::daemon_host::jobs::{
+    JobStore, StarterNotice, TurnEnd, TurnRecord, WordChange, WorkLeft,
 };
+use rho_sessions::caller_context::CallerContext;
 
 const NOW: u64 = 1_000_000;
 
@@ -417,7 +417,7 @@ fn a_later_daemon_knows_what_waits_and_what_push_is_due() {
     let due = last.end_grace(&job, /*send*/ true);
     assert_eq!(due.map(|due| due.question), Some("b".to_owned()));
 
-    last.forget_session(&session).unwrap();
+    last.forget_sessions(&[&session]).unwrap();
     assert_eq!(
         open().get(&job).unwrap().waiting,
         WaitingOnSurfaces::default()

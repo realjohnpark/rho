@@ -7,10 +7,12 @@ use std::{
     path::Path,
 };
 
+use rho_local_ipc::{current_uid, peer_is_owner};
 use tokio::net::{UnixListener, UnixStream};
 
-use super::files::{current_uid, verify_private_dir, DaemonPathError};
+use super::files::DaemonPathError;
 use crate::daemon::paths::{DaemonPaths, SocketFound};
+use rho_atomic_file::verify_private_dir;
 
 /// A connection between the daemon and one client.
 pub(crate) type Stream = UnixStream;
@@ -64,26 +66,6 @@ impl Listener {
             if peer_is_owner(&stream, self.uid) {
                 return Ok(stream);
             }
-        }
-    }
-}
-
-/// Only the user who owns the daemon may connect. The socket's 0600 mode
-/// already enforces this; the peer check keeps it true if the mode is ever
-/// loosened.
-pub(super) fn peer_is_owner(stream: &UnixStream, uid: u32) -> bool {
-    match stream.peer_cred() {
-        Ok(credentials) if credentials.uid() == uid => true,
-        Ok(credentials) => {
-            tracing::warn!(
-                peer_uid = credentials.uid(),
-                "rejected connection from another user"
-            );
-            false
-        }
-        Err(error) => {
-            tracing::warn!(%error, "rejected connection without peer credentials");
-            false
         }
     }
 }

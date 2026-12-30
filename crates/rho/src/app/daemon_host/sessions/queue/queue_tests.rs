@@ -4,10 +4,17 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    app::daemon_host::{
+        jobs::JobStore,
+        sessions::test_sessions::{until, TEST_BUDGET},
+    },
+    daemon::Ending,
+};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
     app::{
-        daemon_host::jobs::JobStore,
-        mesh::addressed::{here, Addressed},
-        pull_requests::unix_ms,
+        session_address::{here, Addressed},
+        unix_ms,
     },
     caller_context::CallerContext,
 };
@@ -29,6 +36,7 @@ pub(in crate::app::daemon_host::sessions) fn message(text: &str, owner: Owner) -
         answers: false,
         unattended: false,
         kept: true,
+        steers: false,
         owed: false,
         sent_ms: unix_ms(),
         brought: None,
@@ -67,27 +75,30 @@ pub(super) fn queue(queues: &Queues) -> Arc<Queue> {
     queues.of(&id, SessionPersistence::Saved)
 }
 
-// Covers: a held queue goes on only for a person, or for a session whose own
-// messages are all that waits, so no agent sets off what a person wrote.
+// Covers: agents resume an agent-only queue in send order. Only a person
+// can release a person's held message and put the new instruction first.
 // Owner: the queue's rules.
 #[test]
 fn who_sets_a_held_queue_going() {
     let mine = || Owner::Session(here("mine"));
     let cases = [
-        (vec![mine(), Owner::Person], Owner::Person, true),
-        (vec![mine(), mine()], mine(), true),
-        (vec![mine(), Owner::Person], mine(), false),
-        (vec![mine()], Owner::Session(here("other")), false),
-        (vec![Owner::Agent], Owner::Agent, false),
+        (vec![mine(), Owner::Person], Owner::Person, Some("new")),
+        (vec![mine()], mine(), Some("old")),
+        (vec![mine(), Owner::Person], mine(), None),
+        (vec![Owner::Person], Owner::Agent, None),
+        (vec![mine()], Owner::Session(here("other")), Some("old")),
+        (vec![Owner::Agent], Owner::Agent, Some("old")),
+        (vec![Owner::Agent], mine(), Some("old")),
     ];
-    for (held, sender, goes) in cases {
+    for (held, sender, first) in cases {
         let queue = Queue::detached();
         for owner in &held {
-            queue
-                .add(&message("held", owner.clone()), Place::Last)
-                .unwrap();
+            queue.add(&message("old", owner.clone())).unwrap();
         }
-        assert_eq!(queue.releases(&sender), goes, "{held:?} for {sender:?}");
+        queue.hold(/*problem*/ None);
+        queue.add(&message("new", sender.clone())).unwrap();
+        let next = queue.next().map(|message| message.listed().text);
+        assert_eq!(next.as_deref(), first, "{held:?} for {sender:?}");
     }
 }
 
@@ -112,7 +123,7 @@ fn who_reaches_a_message() {
     for (asker, owner, reaches) in cases {
         let queue = Queue::detached();
         let message = message("text", owner);
-        queue.add(&message, Place::Last).unwrap();
+        queue.add(&message).unwrap();
         assert_eq!(
             (
                 queue.read(&message.turn, &asker).is_some(),
@@ -143,8 +154,8 @@ fn each_change_outlives_the_daemon() {
 
     let queues = queues(&home);
     let queue = queue(&queues);
-    queue.add(&first, Place::Last).unwrap();
-    queue.add(&second, Place::Last).unwrap();
+    queue.add(&first).unwrap();
+    queue.add(&second).unwrap();
     assert_eq!(of_next_daemon(), (waits(&["first", "second"]), false));
 
     queues.leave_running();
@@ -155,7 +166,7 @@ fn each_change_outlives_the_daemon() {
     queues.leave_running();
     assert_eq!(of_next_daemon(), (waits(&["first", "second"]), false));
 
-    queue.starts(&first.turn);
+    queue.starts(&first);
     queue.left(&first.turn);
     assert_eq!(of_next_daemon(), (waits(&["second"]), false));
 
@@ -219,10 +230,8 @@ fn a_refused_message_leaves_only_for_good() {
     for (owner, error, meanwhile, expected) in cases {
         let queue = Queue::detached();
         let refused = message("a", owner);
-        queue.add(&refused, Place::Last).unwrap();
-        queue
-            .add(&message("b", Owner::Person), Place::Last)
-            .unwrap();
+        queue.add(&refused).unwrap();
+        queue.add(&message("b", Owner::Person)).unwrap();
         meanwhile(&queue, &refused.turn);
 
         let left = queue.refuse(&refused, &error);
@@ -284,7 +293,7 @@ fn a_forgotten_session_leaves_no_file() {
         }
         let queues = queues(&home);
         let first = message("first", Owner::Person);
-        queue(&queues).add(&first, Place::Last).unwrap();
+        queue(&queues).add(&first).unwrap();
         let files = || std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap());
         let mut kept: Vec<_> = files()
             .map(|file| std::fs::read_to_string(file.path()).unwrap())
@@ -315,7 +324,7 @@ fn a_forgotten_session_leaves_no_file() {
 fn a_cut_off_write_leaves_no_file() {
     let home = TempDir::new().unwrap();
     let first = message("first", Owner::Person);
-    queue(&queues(&home)).add(&first, Place::Last).unwrap();
+    queue(&queues(&home)).add(&first).unwrap();
     let dir = home.path().join("queues");
     let cut_off = format!(".rho-{}.tmp", uuid::Uuid::new_v4().simple());
     std::fs::write(dir.join(cut_off), "{ the text of").unwrap();
@@ -330,4 +339,131 @@ fn a_cut_off_write_leaves_no_file() {
         (files, texts(&queue(&queues).lock().messages)),
         (vec![format!("{SESSION}.json")], vec!["first".into()])
     );
+}
+
+// Covers: an unloaded target's queued starts count before its job starts,
+// and restart after acknowledgement keeps their order and identities.
+// Owner: the queue and the job list used for session admission.
+#[tokio::test]
+async fn starts_count_while_unloaded_and_run_in_order_after_restart() {
+    use crate::app::daemon_host::job_feed;
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (sessions, session) = super::next::tests::answered(&root, &home).await;
+    let id = &session.id;
+    sessions.loaded().remove(id);
+    let messages = [
+        message("first", Owner::Agent),
+        message("second", Owner::Agent),
+    ];
+    let queue = sessions.queues.of(id, SessionPersistence::Saved);
+    for sent in &messages {
+        queue.add(sent).unwrap();
+    }
+    let jobs = job_feed::list(&sessions.jobs, &sessions);
+    assert_eq!(jobs.jobs[0].state, rho_protocol::JobState::Queued);
+    sessions.queues.leave_running();
+    let restart = || Queues::open(&home.path().join("daemon"), &sessions.jobs, Weak::new());
+    let after = restart().of(id, SessionPersistence::Saved);
+    for sent in messages {
+        let next = after.next().unwrap();
+        assert_eq!(next.turn, sent.turn);
+        after.starts(&next);
+        after.left(&next.turn);
+    }
+    assert!(restart().of(id, SessionPersistence::Saved).is_empty());
+}
+
+// Covers: a restart that waits without a limit for a disk that does not answer,
+// or for prompts that wait for it, and what waited lost or out of order after it
+// Owner: the daemon's queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_waits_for_no_disk_past_its_time() {
+    let home = TempDir::new().unwrap();
+    let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
+    let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
+    let ids: Vec<_> = (0..100).map(|_| SessionId::new()).collect();
+    let queues: Vec<_> = ids
+        .iter()
+        .map(|id| sessions.queues.of(id, SessionPersistence::Saved))
+        .collect();
+    for queue in &queues {
+        queue.add(&message("saved", Owner::Agent)).unwrap();
+    }
+    let (disk, answers) = std::sync::mpsc::channel::<()>();
+    let (flushes, is_flushing) = std::sync::mpsc::channel();
+    let answers = Mutex::new(answers);
+    let writer = sessions.queues.writer.as_ref().unwrap();
+    writer.on_flush(move || {
+        let _ = flushes.send(());
+        let _ = answers.lock().unwrap().recv();
+    });
+    let add = |queue: &Arc<Queue>| {
+        let queue = Arc::clone(queue);
+        std::thread::spawn(move || queue.add(&message("saving", Owner::Agent)))
+    };
+    // The first is being flushed, and the rest wait for that.
+    let mut adding = vec![add(&queues[0])];
+    is_flushing.recv().unwrap();
+    adding.extend(queues[1..].iter().map(add));
+    let rest_waits = || {
+        let mut rest = ids[1..].iter();
+        rest.all(|id| writer.is_queued(&format!("{id}.json")))
+    };
+    until(rest_waits, "the other queues are not saved").await;
+
+    let long_ago = tokio::time::Instant::now() - std::time::Duration::from_secs(60);
+    let stop = tokio::spawn({
+        let sessions = Arc::clone(&sessions);
+        async move { sessions.stop(Ending::Replace, long_ago).await }
+    });
+    let stopped = tokio::time::timeout(TEST_BUDGET, stop).await;
+    if stopped.is_err() {
+        drop(disk);
+        panic!("the restart waits for the disk");
+    }
+    for added in adding {
+        added.join().unwrap().unwrap();
+    }
+    let next = Queues::open(&home.path().join("daemon"), &sessions.jobs, Weak::new());
+    drop(disk);
+    for id in ids {
+        let queue = next.of(&id, SessionPersistence::Saved);
+        assert_eq!(texts(&queue.lock().messages), ["saved", "saving"]);
+        assert!(queue.runs_on());
+    }
+}
+
+// Covers: a restart gives up on a disk that takes no write before it marked
+// what waits to run on, so accepted messages stay held after it
+// Owner: the daemon's queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_leaves_no_queue_unmarked() {
+    let long_ago = tokio::time::Instant::now() - std::time::Duration::from_secs(60);
+    for ending in [Ending::Restart, Ending::Replace] {
+        let home = TempDir::new().unwrap();
+        let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
+        let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
+        let id = SessionId::new();
+        let queue = sessions.queues.of(&id, SessionPersistence::Saved);
+        queue.add(&message("saved", Owner::Agent)).unwrap();
+        sessions.queues.writer.as_ref().unwrap().take_no_write();
+        sessions.limit_waits(long_ago);
+
+        sessions.stop(ending, long_ago).await;
+
+        let next = Queues::open(&home.path().join("daemon"), &sessions.jobs, Weak::new());
+        let queue = next.of(&id, SessionPersistence::Saved);
+        assert_eq!(texts(&queue.lock().messages), ["saved"], "{ending:?}");
+        assert!(queue.runs_on(), "{ending:?}");
+    }
+}
+
+// Covers: Stop must not put a message from an unnamed agent into a person's editor.
+// Owner: the daemon's queue listing.
+#[test]
+fn only_a_persons_message_lists_without_a_sender() {
+    for owner in [Owner::Person, Owner::Agent, Owner::Bot, there('a')] {
+        let listed = message("sent", owner.clone()).listed();
+        assert_eq!(listed.from.is_none(), owner == Owner::Person, "{owner:?}");
+    }
 }

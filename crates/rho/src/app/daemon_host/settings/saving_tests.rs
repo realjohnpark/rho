@@ -5,9 +5,9 @@ use std::{cell::Cell, fs, num::NonZeroUsize, path::PathBuf, rc::Rc};
 use pretty_assertions::assert_eq;
 
 use super::{ConfigStore, WireError};
-use crate::{
+use rho_other_agents::permission::PermissionMode;
+use rho_sessions::{
     app::agent_concurrency::{AgentConcurrency, ConcurrencyLimits},
-    permission::PermissionMode,
     settled_file::clock,
 };
 

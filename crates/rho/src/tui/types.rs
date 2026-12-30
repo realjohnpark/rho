@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use super::{
     approval::ApprovalComposer,
-    chat_media::ChatMedia,
     commands::{self, CommandSpec},
     doctor_overlay,
     feed_image::FeedImage,
@@ -180,7 +179,7 @@ pub(super) struct UsageUi {
     pub(in crate::tui) extra: ExtraCosts,
     /// The keep-warm counter the followed daemon session's host last
     /// reported: `None` while it warms nothing.
-    pub(in crate::tui) daemon_cache_warm: Option<crate::cache_warm::WarmProgress>,
+    pub(in crate::tui) daemon_cache_warm: Option<rho_sessions::cache_warm::WarmProgress>,
     /// The followed daemon session's whole spend as its host last reported
     /// it, pings included: `None` before any report, `Some(None)` while
     /// nothing had a price. The main cost is this less `extra.cache_warm`.
@@ -354,31 +353,12 @@ pub(super) struct PasteSegment {
     pub(in crate::tui) content: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct QueuedPrompt {
-    pub(in crate::tui) prompt: String,
-    pub(in crate::tui) display_prompt: String,
-    pub(in crate::tui) paste_segments: Vec<PasteSegment>,
-    pub(in crate::tui) media: Vec<ChatMedia>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InputDraft {
     pub(in crate::tui) input: String,
     pub(in crate::tui) paste_segments: Vec<PasteSegment>,
     pub(in crate::tui) submission_mode: InputSubmissionMode,
     pub(in crate::tui) shell_mode: Option<InlineShellMode>,
-}
-
-impl From<&str> for QueuedPrompt {
-    fn from(prompt: &str) -> Self {
-        Self {
-            prompt: prompt.to_string(),
-            display_prompt: prompt.to_string(),
-            paste_segments: Vec::new(),
-            media: Vec::new(),
-        }
-    }
 }
 
 impl PasteSegment {

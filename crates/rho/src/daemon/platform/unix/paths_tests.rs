@@ -9,7 +9,8 @@ use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
 use super::DaemonPathError;
-use crate::daemon::paths::{real_home, DaemonPaths};
+use crate::daemon::paths::DaemonPaths;
+use rho_host_process::child_env::real_home;
 
 fn resolve(
     rho_home: &Path,
@@ -17,7 +18,7 @@ fn resolve(
     daemon: Option<&str>,
 ) -> Result<DaemonPaths, DaemonPathError> {
     DaemonPaths::resolve(rho_home, |name| match name {
-        DaemonPaths::RUNTIME_ENV => daemon.map(OsString::from),
+        rho_host_process::child_env::DAEMON_RUNTIME_ENV => daemon.map(OsString::from),
         "XDG_RUNTIME_DIR" => xdg_runtime_dir.map(OsString::from),
         other => panic!("unexpected env lookup {other}"),
     })

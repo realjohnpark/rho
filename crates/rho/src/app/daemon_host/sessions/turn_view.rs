@@ -13,12 +13,12 @@ use super::{
         inputs::{Asker, Inputs},
         options::available_auths,
         prompt_keys::PromptMessage,
-        queue::{Message, Owner},
+        queue::{Message, Owner, ReadUpTo},
         titling, LoadedSession,
     },
     failed, PromptStart, UNEXPECTED_STOP,
 };
-use crate::{
+use rho_sessions::{
     app::{
         session_commands,
         session_events::FeedEvent,
@@ -118,6 +118,20 @@ impl DaemonView {
         }
     }
 
+    /// Shows `events`, of an agent of another runtime. The run holds only so
+    /// many steers, so one it took makes way for the next.
+    pub(in crate::app::daemon_host::sessions) fn publish(
+        &self,
+        mut events: Vec<wire::SessionEvent>,
+    ) {
+        let shown = self.session.name_queued(&mut events);
+        self.session.feed.publish(events);
+        if !shown.is_empty() {
+            self.session.queued_shown(&self.turn, shown);
+            self.session.join_turn();
+        }
+    }
+
     /// Tells whoever waits for the turn to begin that it began as `start`,
     /// unless they were told already.
     fn tell_start(&self, start: PromptStart) {
@@ -192,7 +206,13 @@ impl DaemonView {
         }
         match start {
             Some(PromptStart::Began) => self.began(),
-            Some(start @ PromptStart::Ended(_)) => self.tell_start(start),
+            Some(start @ PromptStart::Ended(_)) => {
+                // Told here, its sender is owed no notice: a later daemon is to know.
+                if *self.start.borrow() == PromptStart::Pending {
+                    self.session.jobs.wait_saved(&self.session.job);
+                }
+                self.tell_start(start);
+            }
             Some(PromptStart::Pending) | None => {}
         }
         self.session.look_at_queue();
@@ -235,6 +255,9 @@ impl DaemonView {
     /// until the turn told it how that went, or it would send a saved prompt
     /// again.
     pub(in crate::app::daemon_host::sessions) fn may_save_prompt(&self) -> bool {
+        // The turn's start is on disk before its message, or the wait for its
+        // begin takes in that save too, with the message unread meanwhile.
+        self.session.jobs.wait_saved(&self.session.job);
         // In this order, so a request that sees the stop sees the save too.
         self.message.saves();
         !self.stopping.is_cancelled()
@@ -292,16 +315,31 @@ impl DaemonView {
         }
     }
 
+    /// Until the previous writer finishes, even a cancelled prompt cannot
+    /// be recorded in the journal. Keep it in the saved queue instead.
+    pub(in crate::app::daemon_host::sessions) fn accept_while_saving(
+        &mut self,
+    ) -> Result<(), NotAccepted> {
+        if let Some(message) = &mut self.prompt {
+            Arc::make_mut(message).kept = true;
+        }
+        self.accept()
+    }
+
     /// Tells the request that sent the prompt that the turn began, though
     /// it only waits for capacity: it has run nothing, so the job does not
     /// record it begun until it does ([`Self::began`]), and its prompt waits
     /// in the session's queue, saved before the request hears yes. Once
     /// accepted, it stays so.
     ///
+    /// The session that sent it is owed the turn's end, which only the job's
+    /// record says: on disk before the yes too.
+    ///
     /// Decided under the turn lock, so a stop either came first, and the
     /// prompt is refused, or finds it in the queue and holds it; and under
     /// the watch's lock, so the request and the turn agree on the answer.
     pub(in crate::app::daemon_host::sessions) fn accept(&mut self) -> Result<(), NotAccepted> {
+        self.session.jobs.wait_saved(&self.session.job);
         let turn = self.session.turn();
         if *self.start.borrow() == PromptStart::Began {
             return Ok(());
@@ -373,11 +411,12 @@ impl DaemonView {
                 }
                 wire
             };
-            let wire = cost.priced(&event, wire, &self.session.id).await;
+            let mut wire = cost.priced(&event, wire, &self.session.id).await;
             let inserted = matches!(event, SessionEvent::MessageInserted(_));
             if inserted {
                 self.inserted(wire.iter().map(|shown| &shown.event));
             }
+            let shown = (self.session).name_queued(wire.iter_mut().map(|shown| &mut shown.event));
             if inserted
                 || matches!(
                     event,
@@ -387,6 +426,16 @@ impl DaemonView {
                 self.session.feed.publish_conversation(wire);
             } else {
                 self.session.feed.publish(wire);
+            }
+            self.session.queued_shown(&self.turn, shown);
+            match event {
+                SessionEvent::RunStarted { .. } => self.session.join_turn(),
+                // Another run of the turn may follow, as once a plan is
+                // approved.
+                SessionEvent::RunFinished { .. } => {
+                    self.session.turn_reads_no_more(ReadUpTo::ItsRun);
+                }
+                _ => {}
             }
             if let Some(keep) = &self.session.cache_warm {
                 match &event {

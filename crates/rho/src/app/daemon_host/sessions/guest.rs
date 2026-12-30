@@ -10,7 +10,6 @@ use rho_protocol::{
 };
 use rho_sdk::CancellationToken;
 use std::{
-    path::PathBuf,
     sync::{Arc, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -23,15 +22,10 @@ use super::{
     reopen::parse_session,
     Entered, KeyDigest, LoadedSession, OpenWith, Sessions, TurnTask,
 };
-use crate::app::{
-    bot::Asker,
-    daemon_http::{bridge_store, tokens::DaemonTokenSet},
-    http_guard::sha256_hex,
-    prompt_content::Prompt,
-    pull_requests::unix_ms,
-};
 pub(in crate::app::daemon_host) use install::GuestInstalls;
 use pack::Pack;
+use rho_bot::Asker;
+use rho_sessions::app::{prompt_content::Prompt, unix_ms};
 
 const ADDRESS: &str = "127.0.0.1:8788";
 const LIFETIME: Duration = Duration::from_hours(1);
@@ -59,28 +53,7 @@ struct Grant {
     expires: SystemTime,
 }
 
-struct Device {
-    home: PathBuf,
-    name: String,
-    generation: String,
-}
-
-impl Device {
-    async fn valid(self: &Arc<Self>) -> bool {
-        let device = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            let Ok(Some(store)) = bridge_store::open_recorded(&device.home) else {
-                return false;
-            };
-            DaemonTokenSet::load(store.as_ref()).is_ok_and(|set| {
-                set.secret_hash(&device.name)
-                    .is_some_and(|hash| sha256_hex(hash) == device.generation)
-            })
-        })
-        .await
-        .unwrap_or(false)
-    }
-}
+use super::super::device_credential::Device;
 
 /// Where a guest link listens: [`ADDRESS`]. A debug build listens on
 /// `RHO_TUI_TEST_GUEST_ADDRESS` instead when it is set, so test runs at the
@@ -167,7 +140,7 @@ impl Sessions {
         let mut turn = target
             .enter()
             .ok_or_else(|| refused("Session unloaded while starting guest sharing"))?;
-        if target.runtime != crate::agent::AgentRuntime::Rho {
+        if target.runtime != rho_other_agents::agent_runtime::AgentRuntime::Rho {
             return Err(refused("Only a native Rho session has verified guest text"));
         }
         if access == GuestAccess::Prompt {
@@ -316,6 +289,7 @@ impl Grant {
                 answers: false,
                 unattended: false,
                 kept: false,
+                steers: false,
                 owed: false,
                 sent_ms: unix_ms(),
                 brought: None,

@@ -36,16 +36,16 @@ use super::{
 };
 use crate::{
     app::{
-        bot::asked_by_bot,
         daemon_cli::{self, Reach},
         mesh::{
             routes::{Busy, Route},
             supervisor::PeerLink,
         },
-        session_runtime::IMPLEMENT_PLAN,
     },
     daemon::{ConnectAs, Connection},
 };
+use rho_bot::asked_by_bot;
+use rho_sessions::app::session_runtime::IMPLEMENT_PLAN;
 
 /// Which daemon a follow connects to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

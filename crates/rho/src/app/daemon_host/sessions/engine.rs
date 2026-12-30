@@ -15,9 +15,9 @@ use rho_sdk::SessionId;
 
 use super::{acp_turns::AcpTurns, capabilities};
 use crate::app::daemon_host::jobs::JobAgent;
-use crate::{
+use rho_other_agents::agent_runtime::AgentRuntime;
+use rho_sessions::{
     added_dirs::AddedDirs,
-    agent::AgentRuntime,
     app::{background_delivery::CountedWork, session_runtime::SessionRuntime},
     session::SessionPersistence,
 };

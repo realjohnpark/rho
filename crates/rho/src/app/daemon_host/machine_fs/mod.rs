@@ -28,13 +28,10 @@ use rho_protocol::{
     Caller, ErrorCode, FsService, RpcError,
 };
 
-use super::machine::{
-    blocking, failed, host_path, log_call, log_call_counted, spawn_stream, Machine,
-};
-use crate::{
-    paths::{is_plain_windows_name, without_verbatim_prefix, without_verbatim_unc},
-    session::Workspace,
-};
+use super::machine::{failed, host_path, log_call, log_call_counted, spawn_stream, Machine};
+use rho_other_agents::{paths::is_plain_windows_name, paths::without_verbatim_prefix};
+use rho_sessions::blocking::host_work as blocking;
+use rho_sessions::{paths::without_verbatim_unc, session::Workspace};
 
 mod files;
 mod folders;
@@ -146,7 +143,7 @@ fn not_a_folder(folder: &HostPath) -> RpcError {
 /// Windows verbatim prefix, a share's included, as a client canonicalizes
 /// its own paths to compare them with these.
 pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
-    crate::paths::canonicalize(path).map(without_verbatim_unc)
+    rho_other_agents::paths::canonicalize(path).map(without_verbatim_unc)
 }
 
 /// Makes `folder` with its parents, answering it with its symlinks

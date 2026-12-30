@@ -17,10 +17,9 @@ use super::{
     router::{elsewhere, permit_peer, qualified, MachineError, Reached, Target},
     workspaces_of, Caller, ControlError, SessionControl,
 };
-use crate::app::{bot::is_saved_chat, mesh::reach::MeshReach};
-
-/// What `list` and a history search name every machine with.
-pub(crate) const EVERY_MACHINE: &str = "*";
+use crate::app::mesh::reach::MeshReach;
+use rho_bot::is_saved_chat;
+use rho_sessions::session::handles::EVERY_MACHINE;
 
 /// The linked machines a caller asks when it asks every one.
 pub(super) struct LinkedMachines {
@@ -61,7 +60,7 @@ impl SessionControl {
         };
         let listed = join_all(targets.iter().map(|target| async {
             let named = target.machine_name().unwrap_or("this machine").to_owned();
-            self.list_on(&caller.on(target), target, &params, limit)
+            self.list_on(&target.caller(caller), target, &params, limit)
                 .await
                 .map_err(|error| (named, error))
         }))
@@ -107,7 +106,7 @@ impl SessionControl {
         };
         // A caller learns no name of a machine its grant does not reach.
         for machine in reach.links.machines() {
-            if !caller.grant.names(&machine) {
+            if !super::router::names(&caller.grant, &machine) {
                 continue;
             }
             let name = machine.name.clone();
@@ -158,7 +157,7 @@ impl SessionControl {
                 workspace.as_ref().is_none_or(|only| {
                     workspaces_of(job)
                         .into_iter()
-                        .any(|place| crate::paths::same(place, only))
+                        .any(|place| rho_other_agents::paths::same(place, only))
                 })
             })
             .filter(|job| params.keeps(job))

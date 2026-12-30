@@ -15,8 +15,9 @@ use rho_protocol::{
 use serde::Deserialize;
 
 use super::super::text_file::{self, invalid, shown};
-use crate::{
-    config_writer::{edit_lock::EditFileLock, link_destination},
+use rho_atomic_file::link_destination;
+use rho_sessions::{
+    edit_lock::EditFileLock,
     frontmatter,
     prompt::{
         model_prompt_edit::{available_path, compose, lock_catalog},
@@ -36,7 +37,7 @@ pub(super) fn list(home: &Path) -> Result<ModelPromptsListResponse, RpcError> {
         .map(|file| listed(&catalog, file))
         .collect();
     Ok(ModelPromptsListResponse::new(
-        crate::paths::without_verbatim_prefix(directory(home)),
+        rho_other_agents::paths::without_verbatim_prefix(directory(home)),
         prompts,
     ))
 }

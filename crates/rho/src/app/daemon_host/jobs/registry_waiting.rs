@@ -20,13 +20,11 @@ use rho_protocol::JobWaiting;
 use serde::{Deserialize, Serialize};
 
 use super::{persist, JobRegistry};
-use crate::{
-    app::{
-        daemon_host::jobs::{unix_now_ms, JobId, JobRecord},
-        push::Reach,
-    },
-    tools::ui::{Found, WaitingItem, WaitingItemId},
+use crate::app::{
+    daemon_host::jobs::{unix_now_ms, JobId, JobRecord},
+    push::Reach,
 };
+use rho_sessions::tools::ui::{Found, WaitingItem, WaitingItemId};
 
 /// How many items a job remembers, those that wait now and those that did.
 ///
@@ -176,7 +174,7 @@ impl WaitingOnSurfaces {
         let due = new.into_iter().map(|item| DueItem {
             id: item.id.clone(),
             waits: true,
-            title: item.title.as_deref().and_then(crate::title::label),
+            title: item.title.as_deref().and_then(rho_sessions::title::label),
         });
         match (&mut self.push, pushes) {
             (ItemsPush::Due(joined), _) | (ItemsPush::Sending { joined, .. }, Pushes::On) => {
@@ -306,10 +304,19 @@ impl JobRegistry {
         found: Found,
         pushes: Pushes,
     ) -> Grace {
-        self.change_waiting(id, |record| {
-            record.waiting.update(waiting, found, pushes, unix_now_ms())
-        })
-        .unwrap_or(Grace::No)
+        let Some((grace, more_waits)) = self.change_waiting(id, |record| {
+            let before = (record.waiting.count, record.waiting.newest_at_ms);
+            let grace = record.waiting.update(waiting, found, pushes, unix_now_ms());
+            let now = (record.waiting.count, record.waiting.newest_at_ms);
+            (grace, now.0 > before.0 || now.1 > before.1)
+        }) else {
+            return Grace::No;
+        };
+        // Lost, a later daemon could show the session as done while it waits.
+        if more_waits {
+            self.wait_saved(id);
+        }
+        grace
     }
 
     /// Ends the grace period of job `id`'s items and gives the push to send,
@@ -320,14 +327,17 @@ impl JobRegistry {
         id: &JobId,
         send: bool,
     ) -> Option<ItemsDue> {
-        self.change_waiting(id, |record| {
+        let due = self.change_waiting(id, |record| {
             let session = record.subject.session()?.clone();
             Some(ItemsDue {
                 session,
                 title: record.title.clone(),
                 question: record.waiting.end_grace(send)?,
             })
-        })?
+        })?;
+        // Before the push goes: a later daemon sends none it finds as sending.
+        self.wait_saved(id);
+        due
     }
 
     /// The push [`Self::end_grace`] gave for job `id` ended with `reach`.
@@ -367,6 +377,7 @@ impl JobRegistry {
         }
         if record.waiting.wire() != before.wire() {
             self.changed.notify_waiters();
+            self.work_moved(id);
         }
         Some(changed)
     }

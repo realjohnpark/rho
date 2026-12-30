@@ -25,19 +25,20 @@ impl App {
         }
 
         let path = if global {
-            let Some(home) = crate::paths::home_dir() else {
+            let Some(home) = rho_other_agents::paths::home_dir() else {
                 self.insert_entry(&Entry::Error(
                     "could not remember instruction: home directory unavailable".into(),
                 ));
                 self.set_status("remember failed");
                 return Ok(());
             };
-            crate::paths::user_agents_md(&home)
+            rho_sessions::paths::user_agents_md(&home)
         } else {
             // This is the first project AGENTS.md loaded by prompt discovery:
             // Git root when present, otherwise the current working directory.
             // One written where another folder's applies would never be read.
-            let Some(root) = crate::workspace::known_project_root(&self.info.runtime.cwd) else {
+            let Some(root) = rho_sessions::workspace::known_project_root(&self.info.runtime.cwd)
+            else {
                 self.insert_entry(&Entry::Error(
                     "could not remember instruction: these are worktrees of another folder, whose AGENTS.md applies here; add it there".into(),
                 ));
@@ -47,8 +48,8 @@ impl App {
             root.join("AGENTS.md")
         };
         let display_path = compact_cwd(&path);
-        let saved = crate::paths::rho_dir().and_then(|rho_dir| {
-            crate::prompt::agents_md::append_instruction(&path, &rho_dir.join("locks"), text)
+        let saved = rho_other_agents::paths::rho_dir().and_then(|rho_dir| {
+            rho_sessions::prompt::agents_md::append_instruction(&path, &rho_dir.join("locks"), text)
         });
         if let Err(error) = saved {
             self.insert_entry(&Entry::Error(format!(
@@ -61,7 +62,7 @@ impl App {
         let display = format!("remembered in {display_path}");
         let context = format!(
             "The user added this standing instruction to {}. Apply it in this session:\n- {text}",
-            crate::paths::prompt_data(&path),
+            rho_sessions::paths::prompt_data(&path),
         );
         self.insert_entry(&Entry::Notice(display.clone()));
         // The daemon adds it to the session between turns and reports a

@@ -37,18 +37,22 @@ use super::{
     worktree_repos::{self, needs_programs, NotOpened, ReadOn},
     Admission, JobId, JobRecord, Keeping, SessionJob, SessionJobRecord, Sessions,
 };
-use crate::{
-    agent::{AgentRuntime, SessionAge},
+use crate::app::{
+    daemon_host::{runtimes, wire::session_to_wire},
+    daemon_http::device_pair::machine_name,
+};
+use rho_bot::paths::BotPlace;
+use rho_other_agents::{agent_runtime::AgentRuntime, permission::PermissionMode};
+use rho_sessions::{
+    agent::SessionAge,
     app::{
         agent_binding::{root_host_tools, AgentBinder, ExternalAgent, LaunchTools},
-        daemon_host::{runtimes, wire::session_to_wire},
-        daemon_http::device_pair::machine_name,
-        mesh::addressed::Addressed,
+        session_address::Addressed,
         session_runtime::StartedSessionDefaults,
     },
     display_transcript::NotificationRow,
-    paths::BotPlace,
-    permission::PermissionMode,
+};
+use rho_sessions::{
     session::{Session as StoredSession, SessionTarget},
     session_environment::SessionEnvironment,
     workspace::{HooksSaid, ProjectTrust},
@@ -68,7 +72,7 @@ fn runtime_agent(
     let invalid = |message: String| RpcError::new(ErrorCode::InvalidParams, message);
     let named = agent
         .as_deref()
-        .and_then(crate::agent::session_agent_runtime);
+        .and_then(rho_sessions::agent::session_agent_runtime);
     let Some(runtime) = runtime else {
         return Ok((agent, named.unwrap_or(AgentRuntime::Rho)));
     };
@@ -92,7 +96,7 @@ async fn worktree_external(
     agent: Option<&str>,
     runtime: AgentRuntime,
     workspace: &Path,
-    global: &crate::config::Config,
+    global: &rho_sessions::config::Config,
     with: &OpenWith,
 ) -> anyhow::Result<ExternalAgent> {
     let id = match agent {
@@ -101,7 +105,7 @@ async fn worktree_external(
     };
     let (workspace, config) = (workspace.to_path_buf(), global.clone());
     let environment = SessionEnvironment::new(with.environment.clone());
-    crate::credential_store::read_off_workers(move || {
+    rho_other_agents::read_worker::read_off_workers(move || {
         bind_external(&workspace, &config, &id, runtime, &environment)
     })
     .await?
@@ -111,19 +115,19 @@ async fn worktree_external(
 /// reads plugin manifests from a checkout the session won't run in.
 fn worktree_agent(
     runtime: AgentRuntime,
-    config: &crate::config::Config,
+    config: &rho_sessions::config::Config,
     with: &OpenWith,
 ) -> anyhow::Result<ExternalAgent> {
     let definition = runtime
         .session_agent()
-        .and_then(crate::agent::builtin_definition)
+        .and_then(rho_sessions::agent::builtin_definition)
         .context("missing built-in session agent")?;
     AgentBinder::bind_session(
         definition.into(),
         (runtime, SessionAge::New),
         root_host_tools(config, LaunchTools::All),
         config,
-        with.environment.credentials().as_ref(),
+        rho_sessions::credential_store::credentials(&with.environment).as_ref(),
     )?
     .into_external()
     .map_err(|_| anyhow::anyhow!("{runtime}'s session agent runs on rho's own loop"))
@@ -194,7 +198,7 @@ pub(in crate::app::daemon_host) enum Opener {
     /// private chat the work is started from, which trusts no project.
     ApprovedWork,
     /// The machine's bot, for the session that talks in this place.
-    Bot(crate::paths::BotRoot, BotPlace),
+    Bot(rho_bot::paths::BotRoot, BotPlace),
 }
 
 impl Opener {
@@ -227,11 +231,11 @@ enum AskedMode {
     /// it.
     Unasked,
     /// It opens in this one, as its client may change its mode.
-    OpensIn(crate::permission::PermissionMode),
+    OpensIn(rho_other_agents::permission::PermissionMode),
     /// It opens as unasked, then is put in this one, which may be no more
     /// permissive than that ([`Sessions::hold_to_asked`]), as a linked
     /// machine changes no session's mode.
-    HeldTo(crate::permission::PermissionMode),
+    HeldTo(rho_other_agents::permission::PermissionMode),
 }
 
 /// What on a linked machine starts a session it opens here.
@@ -351,7 +355,8 @@ impl Sessions {
             )
             .into());
         }
-        let runtime_options = crate::runtime_options::RuntimeOptions::from(runtime_options);
+        let runtime_options =
+            rho_other_agents::runtime_options::RuntimeOptions::from(runtime_options);
         let permission_mode = permission_mode.map(parse_permission_mode).transpose()?;
         let asked = match (permission_mode, &opener) {
             (None, _) => AskedMode::Unasked,
@@ -431,7 +436,7 @@ impl Sessions {
                 let request = StartRequest {
                     workspace: workspace.path(),
                     agent: agent.as_deref(),
-                    trust: with.environment.project_trusts(),
+                    trust: rho_sessions::workspace::ProjectTrusts::from_ambient(&with.environment),
                     choosing: &choosing.id,
                     chosen: chosen.runtime,
                     names: match (&with.setup.model, &runtime) {
@@ -509,11 +514,11 @@ impl Sessions {
                             .map(|(owner, choice)| (&owner.id, choice.permission_mode)),
                     )?;
                 }
-                let start = crate::worktree::Start::of(&global);
+                let start = rho_sessions::worktree::Start::of(global.worktree_from_remote);
                 let allowed = match persons_own {
                     true => Allowed::All,
                     false => {
-                        let trust = ProjectTrust::of_hooks_setting(&global);
+                        let trust = ProjectTrust::of_hooks_setting(global.trust_project_hooks);
                         let mode = match &opener {
                             // The one the yes was for, whatever the chat
                             // it was said in runs in by now.
@@ -527,7 +532,10 @@ impl Sessions {
                                 parent.as_ref().and_then(|id| self.loaded_mode(id))
                             }
                         };
-                        Allowed::to_session(with.hooks.decide(trust), mode)
+                        rho_sessions::permission_policy::worktree_programs(
+                            with.hooks.decide(trust),
+                            mode,
+                        )
                     }
                 };
                 let found = self
@@ -572,6 +580,10 @@ impl Sessions {
             Some(_) => Some(self.choices.opening.read().await),
             None => None,
         };
+        // Once opened it would be refused all the same, and hold the stop.
+        if let Err(stopping) = self.refuse_when_stopping() {
+            return Err(worktree_repos::undo(stopping, made.as_ref()).await.into());
+        }
         let opened = open_session(
             Opening::New {
                 workspace,
@@ -648,7 +660,7 @@ impl Sessions {
             if persons_own
                 && with.hooks == HooksSaid::Nothing
                 && opened.global.trust_project_hooks.is_none()
-                && crate::hooks::project_may_have_hooks(runtime.cwd())
+                && rho_sessions::hooks::project_may_have_hooks(runtime.cwd())
             {
                 runtime.card_with_next_turn(hooks_off_card());
             }
@@ -661,8 +673,8 @@ impl Sessions {
             parent_address: started_by,
             started_by_machine,
             keeping: match opened.engine.persistence() {
-                crate::session::SessionPersistence::Saved => Keeping::Stored,
-                crate::session::SessionPersistence::Ephemeral => Keeping::MemoryOnly,
+                rho_sessions::session::SessionPersistence::Saved => Keeping::Stored,
+                rho_sessions::session::SessionPersistence::Ephemeral => Keeping::MemoryOnly,
             },
             // A session that opens under a limit keeps it: no later
             // prompt widens it (#1796).
@@ -894,8 +906,8 @@ fn owning_session(parent: SessionId) -> anyhow::Result<Choosing> {
 fn open_with(
     turns: &mut super::acp_turns::AcpTurns,
     model: Option<&wire::ModelRef>,
-    options: crate::runtime_options::RuntimeOptions,
-    asked: Option<crate::permission::PermissionMode>,
+    options: rho_other_agents::runtime_options::RuntimeOptions,
+    asked: Option<rho_other_agents::permission::PermissionMode>,
 ) -> Result<(), RpcError> {
     let on_model = match model {
         Some(model) => turns.set_model(model.model.clone()),

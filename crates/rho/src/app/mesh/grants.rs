@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rho_protocol::{LinkGrant, LinkGrantFolders, MeshGrantUpdateParams};
 
-use crate::permission::PermissionMode;
+use rho_other_agents::permission::PermissionMode;
 
 /// Why a grant names no folder: as for `set` and `update`, so for a kept
 /// grant this rho could not read, which allows no folder, once a change
@@ -79,7 +79,7 @@ fn canonical_folder(folder: &Path) -> Result<PathBuf, String> {
             folder.display()
         ));
     }
-    let canonical = crate::paths::canonicalize(folder).map_err(|_| not_a_folder())?;
+    let canonical = rho_other_agents::paths::canonicalize(folder).map_err(|_| not_a_folder())?;
     canonical
         .is_dir()
         .then_some(canonical)

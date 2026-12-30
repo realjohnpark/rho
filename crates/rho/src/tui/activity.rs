@@ -12,8 +12,10 @@ use super::{
     running_calls::RunningCalls,
     theme::Theme,
 };
-use crate::presentation::{compaction::compaction_call_id, view_model_event::ViewModelEvent};
-use crate::title::{THINKING, WRITING};
+use rho_sessions::presentation::{
+    compaction::compaction_call_id, view_model_event::ViewModelEvent,
+};
+use rho_sessions::title::{THINKING, WRITING};
 
 /// Rows occupied by the spinner/jump activity rail.
 pub(super) const ACTIVITY_RAIL_ROWS: usize = 1;
@@ -235,8 +237,6 @@ impl ActivityPhase {
             ViewModelEvent::OutputDelta(_) => Some(Self::Responding),
             ViewModelEvent::ReasoningDelta(_) => Some(Self::Thinking),
             ViewModelEvent::LiveOutputText(_)
-            | ViewModelEvent::SteeringApplied(_)
-            | ViewModelEvent::SteeringDelivered(_)
             | ViewModelEvent::ContextUsage(_)
             | ViewModelEvent::Usage(_)
             | ViewModelEvent::ModelCallCompleted(_) => None,
@@ -305,7 +305,7 @@ impl ProviderRetryHint {
         let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
         let retrying = format!(
             "retrying in {}",
-            crate::subagent::format_elapsed_secs(seconds)
+            rho_other_agents::subagent::format_elapsed_secs(seconds)
         );
         match self.reason {
             ProviderStreamResetReason::RetryableFailure {

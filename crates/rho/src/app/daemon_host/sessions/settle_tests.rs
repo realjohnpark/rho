@@ -12,18 +12,18 @@ use super::super::{
     test_sessions::{load, load_waiting_on, seen, until, Load, Seen, TEST_BUDGET},
     Entered, LoadedSession, OpenWith, Sessions,
 };
-use crate::{
+use crate::app::daemon_host::jobs::{JobRegistry, JobStore, TurnEnd};
+use rho_other_agents::subagent::{RunState, RunStatus};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
     app::{
         agent_executor::AgentRunHandle,
-        daemon_host::jobs::{JobRegistry, JobStore, TurnEnd},
         lost_processes::{LostEnd, LostKind, LostProcess},
         lost_work::{LostInbox, LostWork},
-        pull_requests::ScriptedForge,
         session_runtime::BackgroundWait,
         subagent_manager::SubagentManager,
         subagent_pool::SubagentPool,
     },
-    subagent::{RunState, RunStatus},
     tools::{
         process::{KeepWarm, ProcessLimits, ProcessManager, ProcessRole},
         workflow_tracker::WorkflowRunTracker,
@@ -115,7 +115,8 @@ impl Fixture {
         );
         let processes = ProcessManager::new(ProcessLimits::default());
         let subagents = SubagentManager::new(
-            crate::config::Config::default(),
+            crate::tools::sessions::host(),
+            rho_sessions::config::Config::default(),
             home.path().join("config.toml"),
             home.path().to_path_buf(),
             SubagentPool::Own,

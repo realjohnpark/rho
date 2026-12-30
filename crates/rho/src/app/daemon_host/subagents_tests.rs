@@ -7,14 +7,12 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 
 use super::{next_event, workflow_end, Subagents};
-use crate::{
-    app::{
-        agent_binding::CapacityClass,
-        agent_concurrency::{Budget, QueuePlace, QueueWatch},
-        daemon_host::jobs::{JobEvent, JobId, JobRegistry, JobState, JobStore, TurnEnd},
-        subagent_pool::{RunSession, RunStarter, StartedSubagent, SubagentPool},
-    },
-    subagent::{RunState, RunStatus},
+use crate::app::daemon_host::jobs::{JobEvent, JobId, JobRegistry, JobState, JobStore, TurnEnd};
+use rho_other_agents::subagent::{RunState, RunStatus};
+use rho_sessions::app::{
+    agent_binding::CapacityClass,
+    agent_concurrency::{Budget, QueuePlace, QueueWatch},
+    subagent_pool::{RunSession, RunStarter, StartedSubagent, SubagentPool},
 };
 
 fn status(state: RunState) -> RunStatus {
@@ -301,10 +299,10 @@ async fn a_followed_run_lists_its_model_and_title() {
     let unopened = subagents.feeds().live(&session);
 
     events
-        .send(crate::app::subagent_pool::ChildEvent::Opened {
+        .send(rho_sessions::app::subagent_pool::ChildEvent::Opened {
             options: Box::new(options),
             agent: "worker".into(),
-            runtime: crate::agent::AgentRuntime::Rho,
+            runtime: rho_other_agents::agent_runtime::AgentRuntime::Rho,
             hooks: None,
         })
         .unwrap();

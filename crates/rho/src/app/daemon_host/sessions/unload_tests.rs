@@ -13,26 +13,23 @@ use rho_protocol::{
 use tempfile::TempDir;
 
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobId, JobRecord, JobRegistry, JobStore},
-            machine::Machine,
-            machine_test_support::{caller, host},
-            sessions::{
-                engine::Engine,
-                feed::ResumeFrom,
-                pull_request_wake::watch_for_tests,
-                test_sessions::{load, load_in, Load},
-                LoadedSession, Sessions,
-            },
-            wire::session_to_wire,
+    app::daemon_host::{
+        jobs::{JobId, JobRecord, JobRegistry, JobStore},
+        machine::Machine,
+        machine_test_support::{caller, host},
+        sessions::{
+            engine::Engine,
+            feed::ResumeFrom,
+            pull_request_wake::watch_for_tests,
+            test_sessions::{load, load_in, Load},
+            LoadedSession, Sessions,
         },
-        pull_requests::ScriptedForge,
-        triggers::By,
+        wire::session_to_wire,
     },
     daemon::Ending,
-    tools::workflow_tracker::WorkflowFinishedSnapshot,
 };
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{app::triggers::By, tools::workflow_tracker::WorkflowFinishedSnapshot};
 
 const GRACE: Duration = Duration::from_secs(60);
 
@@ -102,6 +99,37 @@ async fn a_session_idle_for_the_grace_leaves_and_no_other() {
             ids(sessions.jobs.list()),
         ),
         (everything, kept, vec![(true, true); 2], recorded)
+    );
+}
+
+// Covers: a session something else works on, as a delete that waits for the
+// disk, holds up no other session's unload, and leaves at a later sweep once
+// it is free.
+// Owner: daemon idle session unload.
+#[tokio::test]
+async fn a_session_locked_by_other_work_holds_up_no_other_unload() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
+    let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
+    let locked = load(&sessions, &root, Load::Saved).await;
+    load(&sessions, &root, Load::Saved).await;
+    sessions.sweep(GRACE).await;
+    tokio::time::pause();
+    tokio::time::advance(GRACE).await;
+    tokio::time::resume();
+
+    let deleting = sessions.reopening.lock(&locked.id).await;
+    // A failure bound: a sweep that waits for the lock never ends.
+    tokio::time::timeout(Duration::from_secs(30), sessions.sweep(GRACE))
+        .await
+        .expect("the sweep waits for no session's lock");
+    let while_locked = jobs_of(sessions.loaded().values());
+    drop(deleting);
+    sessions.sweep(GRACE).await;
+
+    assert_eq!(
+        (while_locked, sessions.loaded().len()),
+        (jobs_of([&locked]), 0)
     );
 }
 
@@ -191,7 +219,7 @@ async fn a_result_the_wake_gave_up_on_holds_neither_the_session_nor_an_upgrade()
             "wf-1",
             WorkflowFinishedSnapshot {
                 lifecycle: "completed".into(),
-                outcome: Some("success".into()),
+                outcome: Some(rho_workflow::WorkflowOutcome::Success),
                 nodes: Vec::new(),
                 error: None,
                 outputs: Vec::new(),
@@ -325,7 +353,7 @@ fn waiting_in(folder: &Path) -> std::process::Child {
 async fn a_session_dropped_unsaved_takes_only_the_empty_folder_made_for_it() {
     for drops in [Drops::IdleSweep, Drops::Stop] {
         let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-        let home = crate::paths::canonicalize(home.path()).unwrap();
+        let home = rho_other_agents::paths::canonicalize(home.path()).unwrap();
         let jobs = Arc::new(JobRegistry::open(JobStore::open(&home).unwrap()));
         let sessions = Sessions::new(jobs, &home, ScriptedForge::new());
         let machine = Machine::hosting(&home, &sessions);
@@ -396,8 +424,8 @@ async fn a_session_dropped_unsaved_takes_only_the_empty_folder_made_for_it() {
         let other = JobRecord::new_session(JobId::generate(), shared, rho_sdk::SessionId::new());
         sessions.jobs.register(other).unwrap();
         // As a rho outside the daemon saves one, which no job names.
-        let saved_in = crate::session::session_root_in(&home)
-            .join(crate::session::workspace_key(&saved_outside));
+        let saved_in = rho_sessions::session::session_root_in(&home)
+            .join(rho_sessions::session::workspace_key(&saved_outside));
         std::fs::create_dir_all(&saved_in).unwrap();
         std::fs::write(saved_in.join("session.jsonl"), "").unwrap();
         let (_, _opening) = sessions.workspace_to_open(&opening).unwrap();
@@ -436,7 +464,7 @@ async fn a_dropped_session_never_takes_a_folder_through_a_symlink() {
         TempDir::new().unwrap(),
         TempDir::new().unwrap(),
     );
-    let home = crate::paths::canonicalize(home.path()).unwrap();
+    let home = rho_other_agents::paths::canonicalize(home.path()).unwrap();
     symlink(outside.path(), home.join("leads")).unwrap();
     let jobs = Arc::new(JobRegistry::open(JobStore::open(&home).unwrap()));
     let sessions = Sessions::new(jobs, &home, ScriptedForge::new());

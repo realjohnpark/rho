@@ -9,33 +9,35 @@ use rho_sdk::CancellationToken;
 
 use super::*;
 use crate::{
-    app::{
-        agent_binding::CapacityClass,
-        bot::test_support::{Fake, CHANNEL, JOHN, OWNER},
-        daemon_host::{
-            jobs::{JobRegistry, JobStore, TurnRecord},
-            sessions::{
-                feed::ResumeFrom,
-                limit::SessionLimit,
-                new::RemoteStarter,
-                prompt_keys::KeyDigest,
-                pull_request_wake::watch_for_tests,
-                queue::{tests::message, Owner},
-                test_connection::connect_person,
-                test_sessions::{
-                    isolated_delete_home, load, load_budgeted, load_on, prompts_shown, until, Load,
-                    TEST_BUDGET,
-                },
-                turn::PromptStart,
+    app::daemon_host::{
+        jobs::{JobRegistry, JobStore, TurnRecord},
+        sessions::{
+            feed::ResumeFrom,
+            limit::SessionLimit,
+            new::RemoteStarter,
+            prompt_keys::KeyDigest,
+            pull_request_wake::watch_for_tests,
+            queue::{tests::message, Owner},
+            test_connection::connect_person,
+            test_sessions::{
+                isolated_delete_home, load, load_budgeted, load_on, prompts_shown, until, Load,
+                TEST_BUDGET,
             },
+            turn::PromptStart,
         },
-        pull_requests::ScriptedForge,
-        session_runtime::HangUntilCancel,
-        triggers::By,
     },
-    caller_context::{CallerContext, ModeCap, Workspaces},
     git::test_git::git,
-    permission::PermissionMode,
+};
+use rho_bot::test_support::{Fake, CHANNEL, JOHN, OWNER};
+use rho_other_agents::grant_limits::{ModeCap, Workspaces};
+use rho_other_agents::permission::PermissionMode;
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::app::agent_binding::CapacityClass;
+use rho_sessions::{
+    app::{session_runtime::HangUntilCancel, triggers::By},
+    caller_context::CallerContext,
+};
+use rho_sessions::{
     session::Session as StoredSession,
     tools::process::{KeepWarm, ProcessRole},
 };
@@ -87,7 +89,7 @@ fn only_a_whole_answer_is_one() {
 /// Work in a project of its own, approved, that session `id` is to do.
 async fn approved_work(fake: &Fake, bots: &Bots, id: &str) -> tempfile::TempDir {
     let code = tempfile::tempdir().unwrap();
-    let shop = crate::paths::canonicalize(code.path()).unwrap();
+    let shop = rho_other_agents::paths::canonicalize(code.path()).unwrap();
     git(&shop, &["init", "--quiet"]);
     bots.set_can_read(CHANNEL, &shop, /*allowed*/ true).unwrap();
     let work = BotLevel::Work;
@@ -149,7 +151,7 @@ async fn approved_work_begins_whatever_is_set_afterwards() {
                 assert!(line.starts_with("3 asked for work"), "{line}");
             }
             Then::NoFolder => {
-                let shop = crate::paths::canonicalize(code.path()).unwrap();
+                let shop = rho_other_agents::paths::canonicalize(code.path()).unwrap();
                 bots.set_can_read(CHANNEL, &shop, /*allowed*/ false)
                     .unwrap();
             }
@@ -490,7 +492,7 @@ async fn work_approved_as_rho_ends_starts_once_with_the_next() {
     let Some(home) = isolated_delete_home() else {
         return;
     };
-    let home = crate::paths::canonicalize(&home).unwrap();
+    let home = rho_other_agents::paths::canonicalize(&home).unwrap();
     std::fs::create_dir_all(home.join("sessions")).unwrap();
     std::fs::write(
         home.join("config.toml"),
@@ -505,7 +507,7 @@ async fn work_approved_as_rho_ends_starts_once_with_the_next() {
     )
     .unwrap();
     let code = tempfile::tempdir().unwrap();
-    let shop = crate::paths::canonicalize(code.path())
+    let shop = rho_other_agents::paths::canonicalize(code.path())
         .unwrap()
         .join("shop");
     std::fs::create_dir(&shop).unwrap();
@@ -578,10 +580,10 @@ async fn work_runs_a_folders_programs_only_as_it_was_approved() {
     let Some(home) = isolated_delete_home() else {
         return;
     };
-    let home = crate::paths::canonicalize(&home).unwrap();
+    let home = rho_other_agents::paths::canonicalize(&home).unwrap();
     std::fs::create_dir_all(home.join("sessions")).unwrap();
     let code = tempfile::tempdir().unwrap();
-    let shop = crate::paths::canonicalize(code.path())
+    let shop = rho_other_agents::paths::canonicalize(code.path())
         .unwrap()
         .join("shop");
     std::fs::create_dir(&shop).unwrap();
@@ -724,7 +726,7 @@ async fn work_runs_in_auto_and_asks_its_person_only_without_a_classifier() {
     "#;
     configure(classifier);
     let code = tempfile::tempdir().unwrap();
-    let shop = crate::paths::canonicalize(code.path()).unwrap();
+    let shop = rho_other_agents::paths::canonicalize(code.path()).unwrap();
     git(&shop, &["init", "--quiet", "--initial-branch=main"]);
     git(&shop, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
     let fake = Fake::start_in(home.clone()).await;
@@ -751,7 +753,10 @@ async fn work_runs_in_auto_and_asks_its_person_only_without_a_classifier() {
         let args = serde_json::json!({"folder":shop,"task":"Write a note"});
         let modes = Box::pin(sessions.modes_of_work(&bots)).await.unwrap();
         let request = "Please write a note in the shop project";
-        Box::pin(fake.work_request(&bots, JOHN, id, request, args, modes)).await;
+        Box::pin(crate::app::bot_tests::work_request(
+            &fake, &bots, JOHN, id, request, args, modes,
+        ))
+        .await;
         let asked = bots.open_approvals();
         assert_eq!(asked.len(), usize::from(required));
         for (_, approval) in asked {
@@ -779,7 +784,7 @@ async fn work_runs_in_auto_and_asks_its_person_only_without_a_classifier() {
             .into_iter()
             .find(|work| !before.contains(work))
             .expect("no new worker");
-        let first = crate::app::bot::AskedTurn::from(bots.first_message(&work).unwrap());
+        let first = rho_bot::AskedTurn::from(bots.first_message(&work).unwrap());
         assert!(
             matches!(first.origin,wire::MessageOrigin::Discord{approved,..} if approved==required)
         );
@@ -907,7 +912,7 @@ async fn work_runs_in_its_channels_mode_and_in_bypass_for_the_owner_alone() {
     };
     configure(/*has_classifier*/ true);
     let code = tempfile::tempdir().unwrap();
-    let shop = crate::paths::canonicalize(code.path()).unwrap();
+    let shop = rho_other_agents::paths::canonicalize(code.path()).unwrap();
     git(&shop, &["init", "--quiet", "--initial-branch=main"]);
     git(&shop, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
     let fake = Fake::start_in(home.clone()).await;
@@ -924,7 +929,10 @@ async fn work_runs_in_its_channels_mode_and_in_bypass_for_the_owner_alone() {
         let args = serde_json::json!({"folder": shop, "task": "Write a note"});
         let modes = Box::pin(sessions.modes_of_work(&bots)).await.unwrap();
         let request = "Please write a note in the shop project";
-        Box::pin(fake.work_request(&bots, who, id, request, args, modes)).await;
+        Box::pin(crate::app::bot_tests::work_request(
+            &fake, &bots, who, id, request, args, modes,
+        ))
+        .await;
         let asked = bots.open_approvals();
         let [(_, approval)] = &asked[..] else {
             panic!("{asked:?}");

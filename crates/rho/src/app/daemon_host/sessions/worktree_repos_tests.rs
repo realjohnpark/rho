@@ -1,24 +1,26 @@
 use std::sync::Arc;
 
 use pretty_assertions::assert_eq;
-use rho_protocol::{WorktreeDeletion, WorktreeToDelete};
+use rho_protocol::{
+    DetachReason, SessionNewParams, SessionNewQuery, WorktreeDeletion, WorktreeToDelete,
+};
 use rho_sdk::CancellationToken;
 use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobId, JobRecord, JobRegistry, JobStore},
-            sessions::{
-                open::Workspace,
-                worktree::{Restore, Restored},
-                Pass, Prune, Sessions,
-            },
+    app::daemon_host::{
+        jobs::{JobId, JobRecord, JobRegistry, JobStore},
+        sessions::{
+            open::Workspace,
+            worktree::{Restore, Restored},
+            Pass, Prune, Sessions,
         },
-        pull_requests::ScriptedForge,
     },
     git::test_git::git,
+};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
     workspace::ProjectTrust,
     worktree::{Allowed, Start},
 };
@@ -126,7 +128,7 @@ fn folder_of_repositories(home: &TempDir, folders: &[&str]) -> (PathBuf, Arc<Ses
         git(&repository, &["add", "."]);
         git(&repository, &["commit", "--quiet", "-m", "base"]);
     }
-    let workspace = crate::paths::canonicalize(&workspace).unwrap();
+    let workspace = rho_other_agents::paths::canonicalize(&workspace).unwrap();
     let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
     let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
     (workspace, sessions)
@@ -395,7 +397,9 @@ async fn a_folder_made_for_a_session_is_removed_deleted_and_brought_back() {
     let mut ends = Vec::new();
     for deletes in [false, true] {
         if deletes {
-            let listed = sessions.list_worktree_folders(/*measure*/ false).await;
+            let listed = sessions
+                .list_worktree_folders(/*measure*/ false, /*names*/ None)
+                .await;
             let deletion = listed.unwrap().remove(0).deletion;
             let WorktreeDeletion::Allowed { seen, .. } = deletion else {
                 panic!("{deletion:?}");
@@ -421,4 +425,53 @@ async fn a_folder_made_for_a_session_is_removed_deleted_and_brought_back() {
 
     let end = (true, Restored::OnBranch, [branch.clone(), branch]);
     assert_eq!(ends, [end.clone(), end]);
+}
+
+// Covers: a session asked for in a worktree whose repository's remote never
+// answers is refused as the daemon stops, with no worktree and no branch
+// left. Otherwise the stop waits up to 30 seconds for the fetch, then for a
+// checkout nobody gets.
+// Owner: daemon session new (a worktree of one repository).
+#[tokio::test]
+async fn a_stop_ends_the_fetch_of_a_new_sessions_worktree() {
+    let home = TempDir::new().unwrap();
+    let (workspace, sessions) = folder_of_repositories(&home, &["api"]);
+    let repository = workspace.join("api");
+    let remote = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let origin = format!("git://{}/api", remote.local_addr().unwrap());
+    git(&repository, &["remote", "add", "origin", &origin]);
+    let query = SessionNewQuery::new(
+        SessionNewParams {
+            cwd: repository.clone(),
+            environment: Default::default(),
+            agent: None,
+            setup: Default::default(),
+            parent: None,
+            grant: None,
+            worktree: true,
+        },
+        /*runtime*/ None,
+    );
+
+    let tripwire = std::time::Duration::from_secs(20);
+    let opening = tokio::time::timeout(tripwire, sessions.open_new(query));
+    let (opened, _asked) = tokio::join!(opening, async {
+        // Held open, so git waits for its answer.
+        let asked = remote.accept().await.unwrap();
+        sessions.begin_stop(DetachReason::DaemonStopping);
+        asked
+    });
+
+    let root = &sessions.worktrees.root;
+    let left = std::fs::read_dir(root).map_or(0, Iterator::count);
+    assert_eq!(
+        (
+            opened.expect("it waited for the remote").map(drop),
+            left,
+            git(&repository, &["branch", "--list", "rho/*"]),
+        ),
+        (Err(errors::stopping()), 0, String::new())
+    );
 }

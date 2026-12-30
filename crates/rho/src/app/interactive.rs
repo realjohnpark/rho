@@ -2,16 +2,18 @@ use std::path::PathBuf;
 
 use crate::{
     cli::Cli,
-    config::Config,
     herdr::HerdrReporter,
-    session::{Session, SessionSummary, SessionTarget},
     tui::{self, ApplicationServices, RuntimeModelView, SessionBootstrap, TuiBootstrap},
 };
+use rho_sessions::{
+    config::Config,
+    session::{Session, SessionSummary, SessionTarget},
+};
 
-use super::config_repository::ConfigRepository;
+use rho_sessions::app::config_repository::ConfigRepository;
 
 pub(super) struct Startup<'a> {
-    pub(super) keyring_notice: crate::credential_store::StartupKeyringNotice,
+    pub(super) keyring_notice: rho_sessions::credential_store::StartupKeyringNotice,
     pub(super) cli: &'a Cli,
     pub(super) config: Config,
     /// The `tui` client settings, theme, and chords.
@@ -22,13 +24,14 @@ pub(super) struct Startup<'a> {
     pub(super) missing_auth_error: Option<String>,
     pub(super) pending_update_notice: Option<tokio::task::JoinHandle<Option<String>>>,
     pub(super) pending_custom_models: Option<tokio::task::JoinHandle<()>>,
-    pub(super) pending_prompt_history: Option<crate::prompt_history::PromptHistoryLoadHandle>,
-    pub(super) diagnostics: crate::diagnostics::RuntimeDiagnostics,
+    pub(super) pending_prompt_history:
+        Option<rho_sessions::prompt_history::PromptHistoryLoadHandle>,
+    pub(super) diagnostics: rho_sessions::diagnostics::RuntimeDiagnostics,
     pub(super) herdr: HerdrReporter,
-    pub(super) agent: super::agent_binding::BoundAgent,
+    pub(super) agent: rho_sessions::app::agent_binding::BoundAgent,
     pub(super) reasoning_source: rho_providers::model::ReasoningRequestSource,
     /// `--add-dir` directories, granted to every session this process opens.
-    pub(super) added_dirs: crate::added_dirs::AddedDirs,
+    pub(super) added_dirs: rho_sessions::added_dirs::AddedDirs,
 }
 
 // The daemon session an interactive launch follows.
@@ -105,7 +108,7 @@ async fn run_inner(startup: Startup<'_>) -> anyhow::Result<()> {
     // in. A short (8.3) Windows path otherwise names another workspace, and
     // `--resume` falls back to the all-workspace index, which can miss a
     // session whose turn the daemon is finishing (#1915).
-    let cwd = crate::paths::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = rho_other_agents::paths::canonicalize(&cwd).unwrap_or(cwd);
     let startup_session = StartupSession::from_cli(cli, &cwd)?;
     // Before the daemon builds the session's options from the cache.
     #[cfg(debug_assertions)]
@@ -130,9 +133,9 @@ async fn run_inner(startup: Startup<'_>) -> anyhow::Result<()> {
     // Taken after this process's own upgrade and `daemon::open`, so an
     // upgrade this or any earlier rho process did (a daemon, `rho acp`)
     // shows here. An unknown home only means no note.
-    let config_upgrade_note = crate::paths::rho_dir()
+    let config_upgrade_note = rho_other_agents::paths::rho_dir()
         .ok()
-        .and_then(|rho_dir| crate::config::take_upgrade_note(&rho_dir));
+        .and_then(|rho_dir| rho_sessions::config::take_upgrade_note(&rho_dir));
     // The TUI names no model, with empty strings, until its setup or the
     // daemon's session names one.
     let (provider, model, auth) = config
@@ -169,7 +172,7 @@ async fn run_inner(startup: Startup<'_>) -> anyhow::Result<()> {
             icon_screen: crate::tui::IconScreen::FontDependent,
             keybindings: settings.keybindings.clone(),
             config_prompt_templates: config.prompt_templates,
-            prompt_template_home: crate::paths::home_dir(),
+            prompt_template_home: rho_other_agents::paths::home_dir(),
         },
         session: SessionBootstrap {
             no_save: cli.no_save,

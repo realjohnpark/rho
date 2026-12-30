@@ -63,10 +63,13 @@ use super::{
     reopen::FirstTurn,
     writing, LoadedSession, SessionLimit, Sessions,
 };
-use crate::{
-    app::{mesh::addressed::Addressed, session_options, session_runtime::CurrentModel},
-    caller_context::{CallerContext, ModeCap},
-    permission::PermissionMode,
+use rho_other_agents::grant_limits::ModeCap;
+use rho_other_agents::permission::PermissionMode;
+use rho_sessions::{
+    app::{session_address::Addressed, session_options, session_runtime::CurrentModel},
+    caller_context::CallerContext,
+};
+use rho_sessions::{
     workspace::{ProjectTrust, ProjectTrusts},
     worktree::Allowed,
 };
@@ -261,7 +264,7 @@ impl SavedOpening {
         workspace: &Path,
     ) -> Result<Self, NotUnattended> {
         let may_define_hooks =
-            || !workspace.is_dir() || crate::hooks::project_may_have_hooks(workspace);
+            || !workspace.is_dir() || rho_sessions::hooks::project_may_have_hooks(workspace);
         let mut opening = self.clone();
         match setting {
             Some(true) => {}
@@ -281,7 +284,7 @@ impl SavedOpening {
     /// Who lets git start what its repository names, for a worktree of the
     /// session that rho adds back while it trusts hooks as `trust` says.
     pub(super) fn allowed(&self, trust: ProjectTrust) -> Allowed {
-        Allowed::to_session(trust, Some(self.permission_mode.0))
+        rho_sessions::permission_policy::worktree_programs(trust, Some(self.permission_mode.0))
     }
 
     /// The mode the session was last in.
@@ -326,6 +329,20 @@ impl SavedOpening {
 }
 
 impl Sessions {
+    /// A plain prompt or attach brings no setup for future turns. Keep the
+    /// previous one, but always record this opening's trust and mode.
+    pub(super) fn opening_to_save(&self, session: &LoadedSession) -> SavedOpening {
+        if session.setup == SessionSetup::default() {
+            SavedOpening::of_setup(
+                &self.last_setup(&session.id),
+                session.environment.project_trust(),
+                mode_of(&session.feed.options()),
+            )
+        } else {
+            SavedOpening::of(session)
+        }
+    }
+
     /// The mode session `id` is in, while it is loaded here.
     pub(super) fn loaded_mode(&self, id: &SessionId) -> Option<PermissionMode> {
         let session = self.loaded().get(id).cloned()?;

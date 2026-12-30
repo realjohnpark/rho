@@ -45,9 +45,10 @@ use super::{
     reopen::{parse_session, saved_session, SavedFor},
     Admission, JobId, JobRecord, Keeping, Opener, SessionJobRecord, Sessions,
 };
-use crate::{
-    agent::AgentRuntime,
-    app::{daemon_host::wire::session_to_wire, prompt_content::PromptContext},
+use crate::app::daemon_host::wire::session_to_wire;
+use rho_other_agents::agent_runtime::AgentRuntime;
+use rho_sessions::{
+    app::prompt_content::PromptContext,
     session::{Session as StoredSession, SessionOrigin},
 };
 
@@ -102,7 +103,7 @@ impl Sessions {
         let global = config_for_new(&self.settings).await?;
         let job = JobId::generate();
         // Until its job names the folder.
-        let _opening = crate::worktree::opening(stored.cwd());
+        let _opening = rho_sessions::worktree::opening(stored.cwd());
         let choice = self.fork_choice(source.clone()).await?;
         let mut opened = open_session(
             Opening::Fork(stored),
@@ -130,8 +131,8 @@ impl Sessions {
         let record = JobRecord {
             admission: Admission::Immediate,
             keeping: match opened.engine.persistence() {
-                crate::session::SessionPersistence::Saved => Keeping::Stored,
-                crate::session::SessionPersistence::Ephemeral => Keeping::MemoryOnly,
+                rho_sessions::session::SessionPersistence::Saved => Keeping::Stored,
+                rho_sessions::session::SessionPersistence::Ephemeral => Keeping::MemoryOnly,
             },
             grant_limit: (!with.grant.is_root()).then(|| with.grant.clone()),
             grant: with.grant,

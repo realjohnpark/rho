@@ -37,7 +37,7 @@ async fn an_edit_saved_meanwhile_is_a_conflict_and_stays() {
         let path = store.user.clone();
         fs::write(&path, "# old\n").unwrap();
         let saved_to = path.clone();
-        crate::config_writer::meanwhile::before_next(move || {
+        rho_atomic_file::meanwhile::before_next(move || {
             fs::write(saved_to, "# theirs\n").unwrap();
         });
 
@@ -67,7 +67,7 @@ async fn only_the_users_hooks_are_written_through_a_link() {
     assert!(store.user.is_symlink());
     assert_eq!(fs::read_to_string(&kept).unwrap(), "version = 1 # mine\n");
 
-    let path = crate::hooks::project_hooks_path(project.path());
+    let path = rho_sessions::hooks::project_hooks_path(project.path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&kept, &path).unwrap();
     let target = HooksTarget::Project {
@@ -87,4 +87,52 @@ async fn only_the_users_hooks_are_written_through_a_link() {
         Ok(())
     );
     assert!(!store.user.is_symlink());
+}
+
+// Covers: a session that starts while the hooks file is saved finds no hooks,
+// and so runs without the one that blocks a tool.
+// Owner: hooks store on Windows
+#[cfg(windows)]
+#[test]
+fn hooks_are_there_while_their_file_is_saved() {
+    use rho_atomic_file::{replace_if_unchanged, ReplacedAccess, Replacement};
+    use rho_sessions::{hooks::HookCatalog, workspace::ProjectTrust};
+    use std::process::Command;
+
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("hooks.toml");
+    let texts = ["1s", "10s"].map(|timeout| {
+        format!(
+            "version = 1\n[[hook]]\nid = \"guard\"\non = \"before_tool_use\"\ntools = [\"bash\"]\ncommand = [\"git\"]\ntimeout = \"{timeout}\"\n"
+        )
+    });
+    fs::write(&path, &texts[0]).unwrap();
+    // A new file has neither attribute.
+    let marked = Command::new("attrib")
+        .args(["+h", "+i"])
+        .arg(&path)
+        .status();
+    assert!(marked.unwrap().success());
+
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for save in 0..200 {
+                let (old, new) = (&texts[save % 2], &texts[(save + 1) % 2]);
+                let replaced = replace_if_unchanged(
+                    &path,
+                    Some(old.as_bytes()),
+                    new.as_bytes(),
+                    ReplacedAccess::KeptOrPrivate,
+                );
+                assert_eq!(replaced.unwrap(), Replacement::Done);
+            }
+        });
+        while !writer.is_finished() {
+            let hooks = HookCatalog::discover(Some(home.path()), None, ProjectTrust::Trusted);
+            assert_eq!(
+                (hooks.has_blocking_hooks(), hooks.problems()),
+                (true, &[][..])
+            );
+        }
+    });
 }

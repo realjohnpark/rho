@@ -57,18 +57,16 @@ use rho_protocol::{
 };
 
 use super::{load_links, Mesh};
-use crate::{
-    app::{
-        bot::FirstMessage,
-        daemon_host::{
-            auth::off_workers,
-            sessions::{Asker, Opener, RemoteStarter, SessionLimit, Sessions, Workspace},
-        },
-        mesh::addressed::Addressed,
-    },
-    caller_context::{CallerContext, ModeCap, Workspaces},
+use crate::app::daemon_host::{
+    auth::off_workers,
+    sessions::{Asker, Opener, RemoteStarter, SessionLimit, Sessions, Workspace},
+};
+use rho_bot::FirstMessage;
+use rho_other_agents::{
+    grant_limits::{ModeCap, Workspaces},
     permission::PermissionMode,
 };
+use rho_sessions::{app::session_address::Addressed, caller_context::CallerContext};
 
 /// What a linked machine may do with the sessions here.
 pub(super) enum Allowed {
@@ -356,7 +354,9 @@ impl LinkedService for Mesh {
         let (sessions, limit) = self.driving(peer, SESSION_QUEUE_REMOVE).await?;
         sessions.reached_by(&params.session, &limit).await?;
         let asker = Asker::Machine(peer.id.clone());
-        sessions.remove_queued(&params.session, &params.turn, &asker)
+        sessions
+            .remove_queued(&params.session, &params.turn, &asker)
+            .await
     }
 
     async fn steer(

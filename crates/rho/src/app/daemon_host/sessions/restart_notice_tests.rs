@@ -8,15 +8,15 @@ use super::super::{
     test_sessions::{load, Load},
     SavedOpening, Sessions,
 };
-use crate::{
+use crate::app::daemon_host::jobs::{
+    JobId, JobRecord, JobRegistry, JobStore, StarterNotice, TurnEnd, TurnRecord, WordChange,
+    WorkLeft,
+};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
     app::{
-        daemon_host::jobs::{
-            JobId, JobRecord, JobRegistry, JobStore, StarterNotice, TurnEnd, TurnRecord,
-            WordChange, WorkLeft,
-        },
-        mesh::addressed::Addressed,
         peer_sessions::{PeerEvent, PeerNotice},
-        pull_requests::ScriptedForge,
+        session_address::Addressed,
     },
     caller_context::CallerContext,
 };

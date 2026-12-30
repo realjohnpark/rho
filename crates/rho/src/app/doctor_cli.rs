@@ -11,16 +11,18 @@ use std::{sync::Arc, time::Duration};
 use rho_providers::credentials::{available_auth_modes, CredentialStore};
 use serde::Serialize;
 
-use super::config_repository::ConfigRepository;
 use crate::{
     cli::Cli,
-    credential_store::AppCredentialStore,
     doctor::{
         build_report, plan_probes, probe_checks, run_probe, text_report, DoctorInputs, DoctorMcp,
         DoctorProbeGate, DoctorProbeId, DoctorProbeOutcome, DoctorReport, DoctorSection,
         DoctorSummary, HerdrProbe,
     },
     herdr::HerdrReporter,
+};
+use rho_sessions::app::config_repository::ConfigRepository;
+use rho_sessions::{
+    credential_store::AppCredentialStore,
     plugins,
     tools::mcp::{McpLoadMode, McpSessionReport},
 };
@@ -38,7 +40,9 @@ pub(super) async fn run(json: bool, cli: &Cli) -> anyhow::Result<()> {
     let config_path = config_repository.absolute_path()?;
     // The store defaults to the OS backend when unset. A store that cannot be
     // opened is reported by the authentication rows instead of aborting.
-    if let Err(error) = crate::credential_store::initialize_from_config(&mut config, &config_path) {
+    if let Err(error) =
+        rho_sessions::credential_store::initialize_from_config(&mut config, &config_path)
+    {
         eprintln!("warning: credential store not initialized: {error:#}");
     }
     let store: Arc<dyn CredentialStore> = Arc::new(AppCredentialStore);
@@ -61,15 +65,15 @@ pub(super) async fn run(json: bool, cli: &Cli) -> anyhow::Result<()> {
     };
 
     let cwd = std::env::current_dir()?;
-    let home = crate::paths::home_dir();
-    let rho_home = crate::paths::rho_dir()?;
+    let home = rho_other_agents::paths::home_dir();
+    let rho_home = rho_other_agents::paths::rho_dir()?;
     // One discovery feeds both the MCP inventory and the plugin row so the
     // report matches what a session would load.
     let discovery = plugins::discover_with_trust(
         &cwd,
         home.as_deref(),
         Some(&rho_home),
-        crate::workspace::ProjectTrusts::of_this_process().plugins,
+        rho_sessions::workspace::ProjectTrusts::of_this_process().plugins,
     );
     plugins::log(&discovery.report);
     let mut mcp_config = config.mcp.clone();
@@ -93,10 +97,10 @@ pub(super) async fn run(json: bool, cli: &Cli) -> anyhow::Result<()> {
         mcp: DoctorMcp::Summary(mcp_report.summary()),
         plugins_report: &discovery.report,
         permission_classifier: config
-            .internal_agent_model(crate::agent::PERMISSION_CLASSIFIER_AGENT_ID)
-            .and_then(crate::config::InternalAgentModelConfig::rho),
+            .internal_agent_model(rho_sessions::config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID)
+            .and_then(rho_sessions::config::InternalAgentModelConfig::rho),
         permission_screen: config
-            .internal_agent_model(crate::permission_classifier::DECISION_SCREEN_ID),
+            .internal_agent_model(rho_sessions::config::agent_keys::DECISION_SCREEN_ID),
         rtk_enabled: config.rtk,
         probes: &probes,
     });
@@ -133,13 +137,13 @@ pub(super) async fn run(json: bool, cli: &Cli) -> anyhow::Result<()> {
 /// when the target host has no cached models. Persistence stays with `--save`
 /// in `prepare_startup`; doctor never writes.
 fn apply_doctor_overrides(
-    config: &mut crate::config::Config,
+    config: &mut rho_sessions::config::Config,
     cli: &Cli,
     store: &dyn CredentialStore,
 ) -> anyhow::Result<Option<super::cli_config::ProviderWithoutModel>> {
     let without_model =
         super::cli_config::apply_overrides_allowing_empty_cache(config, cli, store)?;
-    super::cli_config::normalize_reasoning(
+    rho_sessions::app::agent_binding::settlement::normalize_reasoning(
         config,
         if cli.reasoning.is_some() {
             rho_providers::model::ReasoningRequestSource::Explicit

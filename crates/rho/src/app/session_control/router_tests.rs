@@ -4,12 +4,14 @@ use pretty_assertions::assert_eq;
 use rho_protocol::{ControlFailureKind, DaemonId, DaemonIdentity, SessionAddress, SessionId};
 
 use super::{MachineError, Routed, Target, PEER_TIMEOUT};
-use crate::{
-    app::{
-        mesh::{addressed::Addressed, supervisor::LinkUnavailable},
-        session_control::{ControlError, Grant, Holder, MachineReach},
-    },
-    caller_context::{Access, Scope, Workspaces},
+use crate::app::{
+    mesh::supervisor::LinkUnavailable,
+    session_control::{ControlError, Grant, Holder, MachineReach},
+};
+use rho_other_agents::grant_limits::Workspaces;
+use rho_sessions::{
+    app::session_address::Addressed,
+    caller_context::{Access, Scope},
 };
 
 // Covers: a session of another machine is shown qualified by that machine's
@@ -94,8 +96,8 @@ fn a_grant_reaches_the_machines_its_reach_names() {
         .map(|grant| {
             [&mac, &lab].map(|peer| {
                 (
-                    grant.names(peer),
-                    grant.folders_on(peer).map_err(|error| error.to_string()),
+                    super::names(grant, peer),
+                    super::folders_on(grant, peer).map_err(|error| error.to_string()),
                 )
             })
         })

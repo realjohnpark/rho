@@ -10,16 +10,13 @@ use super::super::{
     test_sessions::{opened_unadded, Load},
     Sessions,
 };
-use crate::{
-    app::{
-        daemon_host::jobs::{
-            JobRegistry, JobStore, QuestionState, SavedQuestion, StarterNotice, TurnEnd,
-            TurnRecord, Word, WordChange, WorkLeft,
-        },
-        mesh::addressed::Addressed,
-        pull_requests::ScriptedForge,
-        session_runtime::HangUntilCancel,
-    },
+use crate::app::daemon_host::jobs::{
+    JobRegistry, JobStore, QuestionState, SavedQuestion, StarterNotice, TurnEnd, TurnRecord, Word,
+    WordChange, WorkLeft,
+};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
+    app::{session_address::Addressed, session_runtime::HangUntilCancel},
     caller_context::CallerContext,
 };
 

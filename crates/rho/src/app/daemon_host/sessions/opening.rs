@@ -22,9 +22,9 @@ use super::{
     t3_wake::{T3Wake, WakeDir},
     JobId, JobRecord,
 };
-use crate::{
+use crate::app::daemon_host::wire::state_event;
+use rho_sessions::{
     app::{
-        daemon_host::wire::state_event,
         session_commands::CommandScope,
         session_events::{LiveEvents, SavedTurn},
         session_mcp::SessionMcp,
@@ -217,7 +217,7 @@ impl EngineParts {
 /// What `runtime`'s command menu is listed again from, with the process
 /// config `config`.
 pub(super) fn command_menu(runtime: &SessionRuntime, config: &Config) -> CommandMenu {
-    let home = crate::paths::home_dir();
+    let home = rho_other_agents::paths::home_dir();
     CommandMenu::of(
         &CommandScope::of(runtime, home.as_deref(), config),
         super::turn::DAEMON_COMMANDS,

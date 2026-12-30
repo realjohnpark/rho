@@ -8,9 +8,11 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::presentation::label::{format_updated_ago, short_id};
-use crate::subagent::{self, RunState, RunStatus, RunningRun};
-use crate::title::activity_label;
+use rho_other_agents::presentation::format_updated_ago;
+use rho_other_agents::subagent::{self, RunState, RunStatus};
+use rho_sessions::presentation::label::short_id;
+use rho_sessions::subagent_storage::{self, RunningRun};
+use rho_sessions::title::activity_label;
 
 use super::{
     agent_rail::{ChildTarget, RailState, StartedSession, SubagentAttachTarget},
@@ -19,7 +21,7 @@ use super::{
     App, ComposerMode, DefaultTerminal, PickerBadge, PickerBadgeTone, PickerItem, PickerLayout,
     UiPicker,
 };
-use crate::presentation::number::format_token_count;
+use rho_sessions::presentation::number::format_token_count;
 
 const RUNNING_ONLY_KEYS_HINT: &str = "↑↓ agents · Ctrl-R show finished";
 const ALL_RUNS_KEYS_HINT: &str = "↑↓ agents · Ctrl-R running only";
@@ -92,7 +94,7 @@ pub(super) fn visible_candidates(
 }
 
 fn workspace_candidates(cwd: &Path) -> anyhow::Result<Vec<AttachCandidate>> {
-    Ok(subagent::list_workspace_runs(cwd)?
+    Ok(subagent_storage::list_workspace_runs(cwd)?
         .into_iter()
         .map(AttachCandidate::from)
         .collect())
@@ -147,12 +149,12 @@ pub(super) fn retire_departed_live_runs(
 }
 
 fn journal_prompt(run_id: &str) -> Option<String> {
-    let directory = subagent::resolve_run_directory(run_id).ok()?;
-    crate::run_artifacts::read_prompt(&directory)
+    let directory = subagent_storage::resolve_run_directory(run_id).ok()?;
+    rho_other_agents::run_artifacts::read_prompt(&directory)
 }
 
 fn finished_run_status(run_id: &str) -> Option<RunStatus> {
-    let directory = subagent::resolve_run_directory(run_id).ok()?;
+    let directory = subagent_storage::resolve_run_directory(run_id).ok()?;
     subagent::read_status(&directory.join(subagent::RESULT_FILE_NAME))
         .filter(|status| status.state.is_terminal())
 }

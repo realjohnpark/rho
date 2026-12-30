@@ -5,16 +5,14 @@
 //! into the transcript. Expand/collapse of truncated tool output lives in
 //! `tool_output_ui`. Stream finalization that must happen before recording a
 //! lifecycle event is classified exhaustively via
-//! [`should_finish_streams_before_recording`]. `SteeringApplied` is the
-//! exception: it finalizes inside [`App::record_applied_steering`] so the
-//! retraction path shares the same flush-then-insert order, and only when a
-//! matching accepted steer is still queued.
+//! [`should_finish_streams_before_recording`].
 
 use std::time::Instant;
 
 use ratatui::{backend::Backend, Terminal};
 
-use crate::{presentation::view_model_event::ViewModelEvent, tui::DefaultTerminal};
+use crate::tui::DefaultTerminal;
+use rho_sessions::presentation::view_model_event::ViewModelEvent;
 
 use super::{
     activity::{ActivityPhase, ProviderRetryHint},
@@ -34,8 +32,6 @@ fn should_finish_streams_before_recording(event: &ViewModelEvent) -> bool {
         | ViewModelEvent::ToolFinished { .. }
         | ViewModelEvent::ToolDetached { .. } => true,
         ViewModelEvent::RunStarted
-        | ViewModelEvent::SteeringApplied(_)
-        | ViewModelEvent::SteeringDelivered(_)
         | ViewModelEvent::ProviderStreamReset(_)
         | ViewModelEvent::ProviderRetry
         | ViewModelEvent::OutputDelta(_)
@@ -235,14 +231,6 @@ impl App {
                 self.turn.clear_tool_calls();
                 self.turn.start_loading_if_needed();
                 self.set_status(format!("running step {step}"));
-                None
-            }
-            ViewModelEvent::SteeringApplied(ids) => {
-                self.record_applied_steering(&ids);
-                None
-            }
-            ViewModelEvent::SteeringDelivered(id) => {
-                self.record_delivered_steering(&id);
                 None
             }
             ViewModelEvent::ToolStarted { call_id, card } => {

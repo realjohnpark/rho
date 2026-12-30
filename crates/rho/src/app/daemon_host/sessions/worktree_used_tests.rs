@@ -9,19 +9,19 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobId, JobRegistry, JobStore},
-            sessions::{
-                unattended::SavedOpening,
-                worktree::{Act, Pass, Prune, Restore, Restored},
-                worktree_delete::Step,
-            },
+    app::daemon_host::{
+        jobs::{JobId, JobRegistry, JobStore},
+        sessions::{
+            unattended::SavedOpening,
+            worktree::{Act, Pass, Prune, Restore, Restored},
+            worktree_delete::Step,
         },
-        pull_requests::ScriptedForge,
     },
     git::test_git::git,
-    permission::PermissionMode,
+};
+use rho_other_agents::permission::PermissionMode;
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
     workspace::{ProjectTrust, ProjectTrusts},
     worktree::Start,
 };
@@ -45,7 +45,7 @@ impl Fixture {
         std::fs::create_dir_all(home.path().join("sessions/elsewhere")).unwrap();
         let repository = home.path().join("repo");
         std::fs::create_dir(&repository).unwrap();
-        let repository = crate::paths::canonicalize(&repository).unwrap();
+        let repository = rho_other_agents::paths::canonicalize(&repository).unwrap();
         git(&repository, &["init", "--quiet", "--initial-branch=main"]);
         git(&repository, &["config", "core.autocrlf", "false"]);
         std::fs::write(repository.join(".gitignore"), "ignored.txt\n").unwrap();
@@ -53,11 +53,11 @@ impl Fixture {
         git(&repository, &["commit", "--quiet", "-m", "base"]);
         let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
         let sessions = Sessions::new(jobs, home.path(), ScriptedForge::new());
-        let added = crate::worktree::add(
+        let added = rho_sessions::worktree::add(
             &sessions.worktrees.root,
             &repository,
             Start::Head,
-            crate::worktree::Allowed::Nothing,
+            rho_sessions::worktree::Allowed::Nothing,
         )
         .await
         .unwrap();
@@ -98,7 +98,7 @@ impl Fixture {
         let below = self.path.join("below");
         // Git does not see an empty folder.
         std::fs::create_dir_all(&below).unwrap();
-        let below = crate::paths::canonicalize(&below).unwrap();
+        let below = rho_other_agents::paths::canonicalize(&below).unwrap();
         let root = self.home.path().join("sessions");
         let saved = StoredSession::create_in_root(&root, &below).unwrap();
         let path = saved.path().to_owned();
@@ -267,7 +267,7 @@ async fn a_checkout_for_a_read_stays_with_another_session_in_it() {
         let (path, opening) = (fixture.path.clone(), std::sync::Mutex::new(None));
         *fixture.sessions.worktrees.at_delete_step.lock().unwrap() = Some(Box::new(move |step| {
             if step == Step::Checked {
-                *opening.lock().unwrap() = Some(crate::worktree::opening(&path));
+                *opening.lock().unwrap() = Some(rho_sessions::worktree::opening(&path));
             }
         }));
     };
@@ -369,7 +369,7 @@ async fn a_half_added_worktree_with_a_session_open_in_it_is_left_alone() {
         .unwrap()
         .modified()
         .unwrap();
-    let opening = crate::worktree::opening(&fixture.path);
+    let opening = rho_sessions::worktree::opening(&fixture.path);
 
     let sessions = &fixture.sessions;
     let opened = sessions

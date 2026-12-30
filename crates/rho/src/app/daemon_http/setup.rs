@@ -39,7 +39,6 @@ use super::{
 };
 use crate::{
     app::{
-        config_repository::ConfigRepository,
         daemon_listen::record::{self, ListenAddress, ListenRecord, Serves},
         http_guard::{is_private, validate_name, AllowedHost},
         mcp_server::token_store,
@@ -49,6 +48,7 @@ use crate::{
         find_services, DaemonPaths, ServiceFiles, ServiceManager, LAUNCHD_LABEL, SYSTEMD_UNIT,
     },
 };
+use rho_sessions::app::config_repository::ConfigRepository;
 
 /// The bridge's port when setup picks its address: the one `docs/daemon.md`
 /// gives the bridge, beside `rho mcp serve --http`'s 8765.
@@ -191,7 +191,8 @@ pub(super) fn installed_rho() -> anyhow::Result<PathBuf> {
     {
         return Ok(found);
     }
-    let running = crate::daemon::started_path().context("could not find the rho executable")?;
+    let running = rho_other_agents::executable::started_path()
+        .context("could not find the rho executable")?;
     // A daemon of a Scoop install runs a copy of rho, which no update
     // replaces and a later daemon may delete; the service runs the rho
     // Scoop runs, as setup from a terminal would.
@@ -231,7 +232,8 @@ fn service_environment() -> Vec<(String, String)> {
 /// The service on this OS, saved or not, and the home it is in.
 pub(super) fn bridge_service() -> anyhow::Result<(ServiceFiles, PathBuf)> {
     let manager = this_manager()?;
-    let home = crate::paths::home_dir().context("could not determine the home directory")?;
+    let home =
+        rho_other_agents::paths::home_dir().context("could not determine the home directory")?;
     let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let service = ServiceFiles::daemon_http(manager, &home, xdg_config_home.as_deref());
     Ok((service, home))
@@ -306,7 +308,7 @@ pub(super) fn keep_running_after_logout(service: &ServiceFiles) -> Linger {
 /// connection.
 pub(super) fn keyring_warning(service: &ServiceFiles) -> anyhow::Result<Option<&'static str>> {
     Ok((service.manager == ServiceManager::Systemd
-        && crate::credential_store::configured_backend()? == CredentialStoreBackend::Os)
+        && rho_sessions::credential_store::configured_backend()? == CredentialStoreBackend::Os)
         .then_some(
             "the bridge's tokens are in the OS keyring, which stays locked after a reboot until you log in to the desktop; for a bridge that answers from boot, run `rho credential-store set file` and set it up again",
         ))
@@ -466,7 +468,8 @@ pub(crate) async fn store_to_name(
         "the running daemon is rho {running}; run `rho daemon restart`, which interrupts running turns and then continues them, and then this again"
     );
     let status = daemon.client.request::<StatusAnswered>(&StatusParams {});
-    let own = crate::credential_store::wire::backend(status.await?.status.credential_store.store);
+    let own =
+        rho_sessions::credential_store::wire::backend(status.await?.status.credential_store.store);
     Ok(store.filter(|_| store != own))
 }
 
@@ -656,7 +659,7 @@ pub(crate) async fn service(command: DaemonServiceCommand) -> anyhow::Result<()>
 /// person saved: rho leaves it alone.
 pub(crate) fn mcp_service_note() -> Option<String> {
     let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let services = find_services(&crate::paths::home_dir()?, xdg_config_home);
+    let services = find_services(&rho_other_agents::paths::home_dir()?, xdg_config_home);
     let mut services = services.into_iter();
     let service = services.find(|service| [SYSTEMD_UNIT, LAUNCHD_LABEL].contains(&service.unit))?;
     let (unit, file) = (service.unit, service.definition.display());
