@@ -1896,7 +1896,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5094,7 +5094,7 @@ dependencies = [
 
 [[package]]
 name = "rho-agent-tools"
-version = "2.37.0"
+version = "2.38.1"
 dependencies = [
  "base64 0.23.1",
  "calamine",
@@ -5126,8 +5126,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-atomic-file"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pretty_assertions",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rho-browser"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -5148,7 +5162,7 @@ dependencies = [
 
 [[package]]
 name = "rho-coding-agent"
-version = "3.37.0"
+version = "3.39.0"
 dependencies = [
  "agent-client-protocol",
  "anstream",
@@ -5193,11 +5207,19 @@ dependencies = [
  "reqwest",
  "rho-a2ui",
  "rho-agent-tools",
+ "rho-atomic-file",
  "rho-browser",
+ "rho-daemon-records",
+ "rho-gateways",
+ "rho-git",
+ "rho-host-process",
+ "rho-local-ipc",
+ "rho-other-agents",
  "rho-protocol",
  "rho-providers",
  "rho-sdk",
  "rho-tui-pty",
+ "rho-workflow",
  "ring",
  "rmcp",
  "rusqlite",
@@ -5226,6 +5248,8 @@ dependencies = [
  "tracing-subscriber",
  "two-face",
  "txm",
+ "unicase",
+ "unicode-normalization",
  "unicode-segmentation",
  "unicode-width 0.2.3",
  "url",
@@ -5239,8 +5263,125 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-daemon-records"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "rho-atomic-file",
+ "rho-sdk",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rho-gateways"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "pretty_assertions",
+ "rand 0.10.5",
+ "reqwest",
+ "rho-protocol",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "rho-git"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libc",
+ "pretty_assertions",
+ "rho-agent-tools",
+ "rho-protocol",
+ "rho-tui-pty",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rho-host-process"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pretty_assertions",
+ "rho-agent-tools",
+ "rho-atomic-file",
+ "rho-other-agents",
+ "rho-protocol",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rho-local-ipc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "pretty_assertions",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rho-other-agents"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "hex",
+ "libc",
+ "pretty_assertions",
+ "rand 0.10.5",
+ "rho-agent-tools",
+ "rho-atomic-file",
+ "rho-git",
+ "rho-local-ipc",
+ "rho-protocol",
+ "rho-providers",
+ "rho-sdk",
+ "rho-tui-pty",
+ "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "shell-words",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "rho-protocol"
-version = "1.38.0"
+version = "1.39.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -5265,7 +5406,7 @@ dependencies = [
 
 [[package]]
 name = "rho-providers"
-version = "3.23.0"
+version = "3.23.1"
 dependencies = [
  "anyhow",
  "async-io",
@@ -5308,7 +5449,7 @@ dependencies = [
 
 [[package]]
 name = "rho-sdk"
-version = "6.13.0"
+version = "6.13.1"
 dependencies = [
  "chrono",
  "pretty_assertions",
@@ -5338,6 +5479,30 @@ dependencies = [
  "tempfile",
  "unicode-width 0.2.3",
  "vt100",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rho-workflow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "digest-io",
+ "fs2",
+ "hex",
+ "libc",
+ "pretty_assertions",
+ "rho-agent-tools",
+ "rho-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "starlark",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -5471,7 +5636,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8203,9 +8368,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -8249,9 +8414,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "6dc816465340e04d4ee24d162b2884cc783a034fa2ab235a7542a6cc6250abdb"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

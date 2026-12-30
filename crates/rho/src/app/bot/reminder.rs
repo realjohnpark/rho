@@ -1,6 +1,7 @@
-//! What tells a model, once in a turn, that nobody has its answer yet. The
-//! daemon's log keeps how often that was needed and how often it didn't
-//! help, for the private chat and for channels, with no word of anyone's.
+//! What tells a model, once in a turn, that nobody has its answer yet. In the
+//! private chat it may then decide that none is needed. The daemon's log keeps
+//! how often that was needed and, for channels, how often it didn't help, with
+//! no word of anyone's.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,15 +36,24 @@ impl Reminder {
 /// Since Rho started.
 #[derive(Debug, Default)]
 pub(super) struct Tallies {
-    pub(super) chat: Tally,
+    /// The reminders given in the private chat.
+    pub(super) chat: AtomicU64,
     pub(super) channels: Tally,
+}
+
+impl Tallies {
+    pub(super) fn count_chat(&self) {
+        let needed = self.chat.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::info!(needed, "reminded the bot in its Rho chat");
+    }
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Tally {
-    /// The turns that were reminded.
+    /// The reminders given.
     pub(super) needed: AtomicU64,
-    /// Those of them that then ended without an answer all the same.
+    /// Those of them after which the turn ended without an answer all the
+    /// same.
     pub(super) failed: AtomicU64,
 }
 

@@ -10,18 +10,32 @@
 //! skipped: one bad file never hides the others or stops the daemon.
 
 use std::{
+    collections::HashMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::Instant,
 };
 
-use super::{JobId, JobRecord};
-use crate::config_writer::{write_bytes_atomically_with_durability, WriteDurability};
+use tokio::sync::Notify;
 
-/// The directory of job records.
-#[derive(Clone, Debug)]
+use super::{JobId, JobRecord};
+use rho_daemon_records::RecordWriter;
+
+/// The job records on disk. A change is queued for the thread that writes them
+/// ([`RecordWriter`]); who promises that one is saved waits for it with
+/// [`Self::saved`].
+#[derive(Clone)]
 pub(in crate::app::daemon_host) struct JobStore {
-    dir: PathBuf,
+    pub(super) writer: RecordWriter,
+    followers: Arc<Mutex<HashMap<JobId, Weak<Notify>>>>,
+    /// Told of each wait for a job's file.
+    #[cfg(test)]
+    pub(super) waits: Arc<Mutex<Option<OnWait>>>,
 }
+
+#[cfg(test)]
+pub(super) type OnWait = Box<dyn Fn(&JobId) + Send>;
 
 /// The suffix of a record file. The atomic writer's temp files end in
 /// `.tmp`, so a crash mid-write leaves nothing the loader reads.
@@ -33,39 +47,93 @@ impl JobStore {
     /// because the store sits inside the state dir, which taking the daemon
     /// lock checked is private.
     pub(in crate::app::daemon_host) fn open(state_dir: &Path) -> io::Result<Self> {
-        let dir = state_dir.join("jobs");
-        crate::daemon::create_private_dir(&dir)?;
-        Ok(Self { dir })
+        Ok(Self {
+            writer: RecordWriter::open(state_dir.join("jobs"), "job-records")?,
+            followers: Arc::default(),
+            #[cfg(test)]
+            waits: Arc::default(),
+        })
     }
 
-    /// Replaces `record`'s file. The file is flushed before the rename and
-    /// the directory after it: a later daemon trusts the record to say what
-    /// this one ran.
-    pub(in crate::app::daemon_host) fn write(&self, record: &JobRecord) -> io::Result<()> {
-        let mut contents = serde_json::to_vec_pretty(record)?;
-        contents.push(b'\n');
-        write_bytes_atomically_with_durability(
-            &self.path_of(&record.id),
-            &contents,
-            WriteDurability::Durable,
-        )?;
-        crate::daemon::sync_dir(&self.dir)
+    /// Woken by [`Self::tell`] for job `id` and each it started.
+    pub(super) fn follow(&self, id: &JobId) -> Arc<Notify> {
+        let mut followers = self.followers();
+        followers.retain(|_, follower| follower.strong_count() > 0);
+        let follower = followers.get(id).and_then(Weak::upgrade);
+        let follower = follower.unwrap_or_default();
+        followers.insert(id.clone(), Arc::downgrade(&follower));
+        follower
     }
 
-    /// Deletes `id`'s file, if it has one, and flushes the directory, so a
-    /// later daemon does not list the job.
-    pub(in crate::app::daemon_host) fn remove(&self, id: &JobId) -> io::Result<()> {
-        match fs::remove_file(self.path_of(id)) {
-            Ok(()) => crate::daemon::sync_dir(&self.dir),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
+    /// Wakes who follows `record`'s job or the one that started it. Every
+    /// change passes here, under the lock its follower then reads it under.
+    pub(super) fn tell(&self, record: &JobRecord) {
+        let followers = self.followers();
+        for id in std::iter::once(&record.id).chain(&record.parent) {
+            if let Some(follower) = followers.get(id).and_then(Weak::upgrade) {
+                follower.notify_waiters();
+            }
         }
+    }
+
+    fn followers(&self) -> MutexGuard<'_, HashMap<JobId, Weak<Notify>>> {
+        self.followers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has `record` written over its job's file.
+    pub(in crate::app::daemon_host) fn change(&self, record: &JobRecord) {
+        let (name, record) = (name_of(&record.id), record.clone());
+        let contents = move || {
+            let mut contents = serde_json::to_vec_pretty(&record)?;
+            contents.push(b'\n');
+            Ok(contents)
+        };
+        self.writer.queue(name, Some(Arc::new(contents)));
+    }
+
+    /// [`Self::change`], and waits until the disk has it.
+    pub(in crate::app::daemon_host) fn write(&self, record: &JobRecord) -> io::Result<()> {
+        self.change(record);
+        self.saved(&record.id)
+    }
+
+    /// Has `id`'s file deleted, if it has one, so a later daemon does not
+    /// list the job.
+    pub(in crate::app::daemon_host) fn remove(&self, id: &JobId) {
+        self.writer.queue(name_of(id), None);
+    }
+
+    /// Waits until the disk has the last change of job `id`. Call without a
+    /// lock that others need.
+    ///
+    /// # Errors
+    ///
+    /// When that write failed.
+    pub(in crate::app::daemon_host) fn saved(&self, id: &JobId) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(waits) = &*self.waits.lock().unwrap() {
+            waits(id);
+        }
+        self.writer.saved(&name_of(id))
+    }
+
+    /// See [`RecordWriter::all_saved`].
+    pub(in crate::app::daemon_host) fn all_saved(&self) {
+        self.writer.all_saved();
+    }
+
+    /// See [`RecordWriter::limit_waits`].
+    pub(in crate::app::daemon_host) fn limit_waits(&self, until: Instant) {
+        self.writer.limit_waits(until);
     }
 
     /// Every record in the store, in no particular order.
     pub(in crate::app::daemon_host) fn load(&self) -> io::Result<Vec<JobRecord>> {
+        self.all_saved();
         let mut records = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
+        for entry in fs::read_dir(self.writer.dir())? {
             let path = entry?.path();
             let Some(stem) = path
                 .file_name()
@@ -83,10 +151,10 @@ impl JobStore {
         }
         Ok(records)
     }
+}
 
-    fn path_of(&self, id: &JobId) -> PathBuf {
-        self.dir.join(format!("{}{RECORD_SUFFIX}", id.as_str()))
-    }
+fn name_of(id: &JobId) -> String {
+    format!("{}{RECORD_SUFFIX}", id.as_str())
 }
 
 /// Why a record file was skipped.

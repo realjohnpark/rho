@@ -1,8 +1,8 @@
 //! The transcript row for what the user answered on surfaces.
 
 use rho_protocol::display::{
-    NotificationCard, NotificationDelivery, NotificationOutcome, NotificationPreview,
-    NotificationSubject, NotificationTone, NotificationVisibility,
+    NotificationAnswer, NotificationCard, NotificationDelivery, NotificationOutcome,
+    NotificationPreview, NotificationSubject, NotificationTone, NotificationVisibility,
 };
 
 use super::{SurfaceAction, SurfaceAnswer};
@@ -40,8 +40,15 @@ pub(crate) fn answered_row(actions: &[SurfaceAction]) -> NotificationRow {
     };
     NotificationRow::single(
         card,
-        NotificationSubject::Other,
+        NotificationSubject::Answer,
         NotificationOutcome::Update,
+    )
+    .with_answers(
+        answers
+            .iter()
+            .map(|answer| NotificationAnswer::new(answer.question.clone(), &answer.reply))
+            .collect(),
+        /*resolution*/ None,
     )
 }
 
@@ -87,7 +94,7 @@ fn listed(answer: &SurfaceAnswer) -> String {
 }
 
 /// `line` as Markdown that shows its characters.
-fn escaped(line: &str) -> String {
+pub(crate) fn escaped(line: &str) -> String {
     let mut markdown = String::with_capacity(line.len());
     // These start a list, a heading or a quote, but only at a line's start,
     // a list's number before its mark.

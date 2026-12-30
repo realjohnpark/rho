@@ -40,6 +40,7 @@ impl LoadedSession {
     /// start. Call whenever what held it back may be over.
     pub(in crate::app::daemon_host::sessions) fn look_at_queue(self: &Arc<Self>) {
         self.queue.moved.notify_waiters();
+        self.join_turn();
         self.run_what_waits();
     }
 
@@ -82,8 +83,7 @@ impl Sessions {
             };
             match tried {
                 Tried::Entered(Entered::Started(turn)) => {
-                    // A waiting chat message can be attended for hooks, but
-                    // only a direct owner prompt may propose a Discord post.
+                    // A queued chat message does not get channel news.
                     let asker = match &session.bot {
                         Some(BotSession::Chat(_)) => Asker::Other,
                         Some(BotSession::Channel(_)) | None => {

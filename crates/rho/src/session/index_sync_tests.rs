@@ -599,7 +599,7 @@ fn a_listing_reads_the_runtime_an_older_rho_left_out_of_a_row() {
         &cwd,
         "lead",
         crate::session::SavedAgent::named("lead", "fingerprint"),
-        crate::agent::AgentRuntime::ClaudeCli,
+        rho_other_agents::agent_runtime::AgentRuntime::ClaudeCli,
         SessionOrigin::Daemon.into(),
         rho_protocol::PermissionMode::Bypass,
     )
@@ -628,6 +628,49 @@ fn a_listing_reads_the_runtime_an_older_rho_left_out_of_a_row() {
 
     let claude = Some(rho_protocol::AgentRuntime::ClaudeCli);
     assert_eq!((created, runs_on()), (claude, claude));
+}
+
+// Covers: a session whose row an older Rho gave a checklist restatement as its
+// last user message keeps showing it in lists, as its file never changes again;
+// or one whose person sent that text is read again at every list.
+// Owner: session index reconciliation
+#[test]
+fn a_listing_reads_a_row_that_ends_in_a_checklist_restatement_once() {
+    let Message::User(blocks) = crate::tools::todo::restated_for_tests("task") else {
+        panic!("a restatement is a user message");
+    };
+    let rho_providers::model::ContentBlock::Text(header) = &blocks[0] else {
+        panic!("a restatement begins with text");
+    };
+    let pasted = format!("{header} what is this?");
+    for sent in ["prompt", &pasted] {
+        let root = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let session = crate::session::Session::create_in_root(root.path(), cwd.path()).unwrap();
+        session.append_message(&Message::user_text(sent)).unwrap();
+        let index = open_index(root.path()).unwrap();
+        let set_last = |older: &str| {
+            index
+                .lock()
+                .unwrap()
+                .execute(
+                    &format!("update sessions set last_user_message = ?1{older}"),
+                    [format!("{header}\n{{}}")],
+                )
+                .unwrap();
+        };
+        let listed = || {
+            list_workspace_sessions(root.path(), cwd.path()).unwrap()[0]
+                .last_user_message
+                .clone()
+        };
+
+        set_last(", agent_starter = json_remove(agent_starter, '$.knows_restatements')");
+        assert_eq!(listed().as_deref(), Some(sent));
+        // The row is this build's now, so a list takes what it holds.
+        set_last("");
+        assert_eq!(listed(), Some(format!("{header}\n{{}}")));
+    }
 }
 
 /// Each session `list_workspace_sessions` lists: its agent and starter.

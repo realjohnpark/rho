@@ -12,7 +12,6 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    agent::AgentRuntime,
     app::{
         daemon_host::{
             jobs::{
@@ -21,6 +20,7 @@ use crate::{
             },
             sessions::{
                 acp_turns::{settings::tests::claude_code, AcpTurns},
+                job_record::SessionJobRecord,
                 pull_request_wake::watch_for_tests,
                 test_sessions::{isolated_delete_home, load, opened_unadded, Load},
             },
@@ -30,10 +30,12 @@ use crate::{
         pull_requests::ScriptedForge,
         session_runtime::HangUntilCancel,
     },
-    caller_context::{Access, Scope, Workspaces},
+    caller_context::{Access, Scope},
+    grant_limits::Workspaces,
     session::{SavedAgent, Session, SessionOrigin, SessionProvenance},
     workspace::{HooksSaid, ProjectTrust},
 };
+use rho_other_agents::agent_runtime::AgentRuntime;
 
 fn environment(variables: &[(&str, &str)]) -> ClientEnvironment {
     variables
@@ -107,7 +109,7 @@ fn a_saved_session_opens_with_the_rights_it_had() {
     assert_eq!(
         (
             with.hooks,
-            environment.project_trusts(),
+            crate::workspace::ProjectTrusts::from_ambient(environment),
             CallerContext::from_env(|name| environment.read_os(name)).unwrap(),
             environment.read("PATH"),
             with.grant,
@@ -483,6 +485,45 @@ async fn a_changed_mode_is_the_one_the_session_opens_in_next() {
             ..opened_with
         }
     );
+}
+
+// Covers: a session is reopened before the disk has what it opened with. A
+// daemon killed right then has the next one open it in the looser mode, or
+// with the trust, it had before.
+// Owner: daemon opening of a session with no client.
+#[tokio::test]
+async fn a_reopen_waits_until_what_it_opened_with_is_saved() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let sessions = Sessions::new(
+        Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap())),
+        home.path(),
+        ScriptedForge::new(),
+    );
+    let provider = Arc::new(HangUntilCancel);
+    let (record, opened) = opened_unadded(
+        &sessions,
+        &root,
+        Load::Saved,
+        provider,
+        /*parent*/ None,
+    )
+    .await;
+    let id = record.id.clone();
+    sessions.jobs.register(record).unwrap();
+    let reused = SessionJobRecord::Reuse(sessions.jobs.get(&id).unwrap());
+    let (told, waited) = std::sync::mpsc::channel();
+    let jobs = Arc::downgrade(&sessions.jobs);
+    sessions.jobs.on_wait(move |id| {
+        let job = jobs.upgrade().and_then(|jobs| jobs.get(id));
+        let _ = told.send(job.is_some_and(|job| job.opening.is_some()));
+    });
+
+    sessions
+        .add(reused, opened, FirstTurn::Daemon)
+        .await
+        .unwrap();
+
+    assert!(waited.try_iter().any(|has_opening| has_opening));
 }
 
 // Covers: a session the daemon cannot open shows why as a turn that failed,
