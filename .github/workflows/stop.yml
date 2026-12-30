@@ -1,0 +1,37 @@
+name: stop of a large daemon
+on: {push: {branches: ['try/**']}}
+permissions: {contents: read, actions: read}
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{n: main, ref: 2956269ba4652d926f2678784896db996aaffbcc}, {n: keep, ref: 4091c40514af38f36b50f61280763fc7a743cd06}]
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+        with: {ref: "${{ matrix.ref }}"}
+      - run: |
+          (sudo apt-get update -q && sudo apt-get install -yq libdbus-1-dev pkg-config libasound2-dev) >/dev/null
+          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release -p rho-coding-agent --bin rho; mkdir out; cp target/release/rho out/
+      - uses: actions/upload-artifact@v4
+        with: {name: "rho-${{ matrix.n }}", path: out/rho}
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: {how: [1, 0], order: ["main keep f9g", "f9g keep main"]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          set -eu; mkdir -p b/f9g b/main b/keep
+          gh run download 52466812188 -R realjohnpark/rho -n rho -D d; mv d/rho b/f9g/rho
+          for n in main keep; do gh run download ${{ github.run_id }} -R realjohnpark/rho -n rho-$n -D b/$n; done; chmod 755 b/*/rho
+          cd drain; gcc -O2 -o mcp mcp.c; gcc -O2 -shared -fPIC -o slowflush.so slowflush.c -ldl; nproc; free -g | sed -n 2p; df -h / /mnt
+      - run: |
+          set +e; ulimit -Sn 65536; ulimit -c 0; sudo mkdir -p /mnt/d; sudo chown "$USER" /mnt/d; B=$PWD/b; cd drain
+          for b in ${{ matrix.order }}; do t=$b-${{ matrix.how }}; echo "#### $t"; timeout -k 5 1300 python3 drain.py /mnt/d/$t $B/$b/rho $t awake=220 kb=8000 parts=40000 mmap=1 how=${{ matrix.how }} 2>&1 | cut -c1-420; grep -hE 'gave up|did not' /mnt/d/$t/s/s-home/logs/daemon.log | tail -3 | cut -c1-250; sudo dmesg | grep -i 'out of memory' | tail -1; pkill -KILL -f "^$B/"; sudo rm -rf /mnt/d/$t; done
