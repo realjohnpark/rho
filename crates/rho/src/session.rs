@@ -44,6 +44,7 @@ mod search_evidence;
 pub(crate) mod search_index;
 mod search_journal;
 pub(crate) mod search_page;
+pub(crate) mod search_refresh;
 mod search_scope;
 mod search_window;
 pub(crate) mod seen_files;
@@ -88,8 +89,9 @@ pub(crate) use engine_change::{HandedOff, TurnEngine};
 pub(crate) use id_match::SavedInManyWorkspaces;
 pub(crate) use lease::{is_held_alone, InUseBy, SessionInUse};
 use lease::{LeasePurpose, SessionLease};
-pub(crate) use mark::{MarkChange, NewMark, SessionMark};
+pub(crate) use mark::{NewMark, SessionMark};
 pub(crate) use persistence::{discord_line, discord_writer, NoSessionFound};
+pub(crate) use snapshot_delta::SnapshotReplay;
 pub(crate) use title::TitleRejected;
 pub(crate) use transcript::SnapshotError;
 pub(crate) use tree_reader::{read_saved_tree, KeptByAgent, TreeReader};
@@ -410,6 +412,7 @@ impl Session {
             &resolved.id,
             LeasePurpose::Open,
         )?;
+        let stamp = append_cursor::CacheStamp::of(&resolved.path);
         let tree = tree::SessionTree::load(&resolved.path)?;
         let history = loaded_history::history_from_tree(&tree)?;
         let session = Self::from_parts_with_lease(
@@ -419,7 +422,7 @@ impl Session {
             resolved.path,
             active_lease,
         );
-        session.cache_loaded_tree(tree);
+        session.cache_loaded_tree(tree, stamp);
         Ok((session, history))
     }
 
@@ -591,7 +594,7 @@ impl Session {
     ) -> anyhow::Result<CleanupOutcome> {
         delete::cleanup_missing_targets_in_roots(
             &session_root()?,
-            &crate::paths::rho_dir()?.join("subagents"),
+            &rho_other_agents::paths::rho_dir()?.join("subagents"),
             targets,
             &options,
         )
@@ -644,7 +647,7 @@ impl Session {
     ) -> anyhow::Result<DeleteOutcome> {
         delete::delete_target_in_roots(
             &session_root()?,
-            &crate::paths::rho_dir()?.join("subagents"),
+            &rho_other_agents::paths::rho_dir()?.join("subagents"),
             target,
             &options,
         )
@@ -656,7 +659,7 @@ impl Session {
     ) -> anyhow::Result<BatchDeleteOutcome> {
         delete::delete_targets_in_roots(
             &session_root()?,
-            &crate::paths::rho_dir()?.join("subagents"),
+            &rho_other_agents::paths::rho_dir()?.join("subagents"),
             targets,
             &options,
         )
@@ -924,13 +927,15 @@ impl Session {
         path: PathBuf,
         lease: SessionLease,
     ) -> Self {
+        let write_lock = Arc::new(Mutex::new(AppendCursor::default()));
+        tree_reader::opened(&path, &write_lock);
         Self {
             workspace_key: workspace_key(&cwd),
             id,
             path,
             session_root: session_root.to_path_buf(),
             cwd,
-            write_lock: Arc::new(Mutex::new(AppendCursor::default())),
+            write_lock,
             prepared_instructions: Default::default(),
             lease,
         }

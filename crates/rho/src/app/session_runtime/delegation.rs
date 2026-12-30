@@ -42,6 +42,10 @@
 
 use std::time::Instant;
 
+use rho_protocol::display::{
+    NotificationCard, NotificationDelivery, NotificationOutcome, NotificationPreview,
+    NotificationSubject, NotificationTone, NotificationVisibility,
+};
 use rho_sdk::{BoundaryInputRequest, InputBoundary, Session, UserInput};
 use tokio::sync::mpsc;
 
@@ -52,7 +56,7 @@ use crate::{
         boundary_sources::BoundarySource,
         starter_report::StarterReport,
     },
-    display_transcript::{DisplayRow, DisplayTranscript},
+    display_transcript::{DisplayRow, DisplayTranscript, NotificationRow},
     session::SessionPersistence,
 };
 
@@ -145,7 +149,7 @@ impl Delegation {
     }
 
     /// Reminds the prompt, before it ends, of an answer it owes as `bot`, and
-    /// lets its model end without a word once it did something for that.
+    /// lets its model end without a word where [`BotSession::may_end`] says.
     pub(super) fn answering(mut self, bot: Option<BotSession>) -> Self {
         self.bot = bot;
         self
@@ -204,13 +208,19 @@ impl Delegation {
             return None;
         }
         if boundary == InputBoundary::BeforeCompletion {
-            let owing = self.bot.as_ref();
-            let owing = owing.and_then(|bot| Some((bot, bot.reminder()?)));
-            if let Some((bot, reminder)) = owing {
-                let input = UserInput::text(reminder);
+            let owing = self.bot.clone();
+            let owing = owing.and_then(|bot| Some((bot.reminder()?, bot)));
+            // In the chat a result that is ready goes first: it may be what the
+            // owner did on a surface. Asked after `reminder`, so that nothing
+            // they do in between counts as reminded of.
+            let owing = owing.filter(|(_, bot)| match bot {
+                BotSession::Chat(_) => !self.delivery.has_results(),
+                BotSession::Channel(_) => true,
+            });
+            if let Some((text, bot)) = owing {
+                let input = UserInput::text(text);
                 if let Some(sink) = &self.displays {
-                    let shown =
-                        DisplayRow::Notice("Reminded to answer with message_channel".to_owned());
+                    let shown = DisplayRow::Notification(Box::new(reminder_card()));
                     let _ = sink.send((input.clone(), DisplayTranscript(vec![shown])));
                 }
                 if request.respond(Some(input)).await {
@@ -223,9 +233,10 @@ impl Delegation {
             // Subscribe before collecting so a finish between the snapshot
             // and the wait below still wakes it.
             let arrived = self.delivery.arrivals();
+            let runs = self.delivery.take_runs();
             {
                 let delivery = crate::app::notification_delivery::lock();
-                let batch = self.delivery.collect(&delivery);
+                let batch = self.delivery.collect(runs, &delivery);
                 let due = batch.has_results()
                     || self.delivery.action_requested()
                     || boundary == InputBoundary::BeforeProvider;
@@ -345,6 +356,29 @@ impl OfferedDisplays {
         }
         None
     }
+}
+
+/// What clients are told of a reminder, by whose subject they know it.
+fn reminder_card() -> NotificationRow {
+    let card = NotificationCard {
+        title: "Reminded about message_channel".to_owned(),
+        sender: "rho".to_owned(),
+        recipient: "bot".to_owned(),
+        delivery: NotificationDelivery::Queued,
+        tone: NotificationTone::Neutral,
+        preview: NotificationPreview::Truncated,
+        visibility: NotificationVisibility::Activity,
+        reference: None,
+        subtitle: None,
+        body: String::new(),
+        output: None,
+        details: Vec::new(),
+    };
+    NotificationRow::single(
+        card,
+        NotificationSubject::Reminder,
+        NotificationOutcome::Update,
+    )
 }
 
 #[cfg(test)]

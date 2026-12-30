@@ -4,7 +4,8 @@
 //! A run goes the way every result of a session's background work does (see
 //! `app::boundary_sources`): the turn under way takes it at its next step,
 //! and an idle session gets a turn started for it. It leaves the state file
-//! once a turn read it, so a crash before then delivers it again.
+//! once its session is saved with it, so a crash before then delivers it
+//! again.
 
 use std::{fmt, future::Future};
 
@@ -21,7 +22,7 @@ use super::{
     wording::ran_at,
     Triggers,
 };
-use crate::{app::prompt_content::fence_context, display_transcript::NotificationRow};
+use crate::{context_fence::fence_context, display_transcript::NotificationRow};
 
 /// One session's side of the triggers. Cheap to clone.
 #[derive(Clone)]
@@ -71,7 +72,8 @@ impl TriggerInbox {
         self.triggers.arrived(self.session.clone())
     }
 
-    /// Takes the runs that wait, for a turn to read.
+    /// Takes the runs that wait, for a turn to read. Waits for the disk: call
+    /// without the delivery lock.
     pub(crate) fn take(&self) -> RunBatch {
         RunBatch(self.triggers.take(&self.session))
     }
@@ -84,12 +86,25 @@ impl TriggerInbox {
         }
     }
 
+    /// A turn is about to be offered the runs, which it may read, and its
+    /// session be saved with, before [`Self::commit`].
+    pub(crate) fn offered(&self, batch: &RunBatch) {
+        if !batch.is_empty() {
+            self.triggers.offered(&self.session);
+        }
+    }
+
     /// A turn read the runs.
     pub(crate) fn commit(&self, batch: &mut RunBatch) {
         if !batch.is_empty() {
             self.triggers
-                .taken(&self.session, &std::mem::take(&mut batch.0));
+                .read(&self.session, std::mem::take(&mut batch.0));
         }
+    }
+
+    /// The session was saved with all its turn read so far.
+    pub(crate) fn conversation_saved(&self) {
+        self.triggers.session_saved(&self.session);
     }
 
     /// The session's turn ended.

@@ -35,8 +35,9 @@ use crate::{
             unsaved_unattended_runtime_on, HangUntilCancel, QuestionSupport,
         },
     },
-    caller_context::{Access, CallerContext, Scope, Workspaces},
+    caller_context::{Access, CallerContext, Scope},
     config::Config,
+    grant_limits::Workspaces,
     session::{SessionOrigin, SessionProvenance},
     session_environment::SessionEnvironment,
 };
@@ -48,7 +49,7 @@ pub(super) fn isolated_delete_home() -> Option<PathBuf> {
     let thread = std::thread::current();
     let name = thread.name().expect("named test thread");
     if std::env::var(CHILD).as_deref() == Ok(name) {
-        return Some(crate::paths::rho_dir().unwrap());
+        return Some(rho_other_agents::paths::rho_dir().unwrap());
     }
     let home = TempDir::new().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
@@ -217,9 +218,17 @@ pub(super) async fn load_started(
 /// A saved session loaded in `sessions` as [`load`] loads it, whose turns
 /// wait for a slot in the daemon-wide budget.
 pub(super) async fn load_budgeted(sessions: &Sessions, root: &TempDir) -> Arc<LoadedSession> {
+    load_budgeted_as(sessions, root, Load::Saved).await
+}
+
+/// As [`load_budgeted`], loaded as `load` says.
+pub(super) async fn load_budgeted_as(
+    sessions: &Sessions,
+    root: &TempDir,
+    load: Load,
+) -> Arc<LoadedSession> {
     let provider = Arc::new(HangUntilCancel);
-    let (record, opened) =
-        opened_unadded(sessions, root, Load::Saved, provider, /*parent*/ None).await;
+    let (record, opened) = opened_unadded(sessions, root, load, provider, /*parent*/ None).await;
     let job = record.id.clone();
     let record = JobRecord {
         admission: Admission::SharedBudget,

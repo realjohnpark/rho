@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use pretty_assertions::assert_eq;
 use rho_protocol::{
     self as wire, CommandKind, CompactionStatus, CompactionTrigger, ContentBlock, QueueRemoval,
@@ -13,7 +15,7 @@ use tempfile::TempDir;
 use super::{
     super::{
         tests::{message, texts},
-        Asker, CutOff, Place,
+        Asker, CutOff,
     },
     *,
 };
@@ -118,6 +120,107 @@ async fn a_message_sent_after_a_stop_runs_before_the_stopped_one() {
     assert_eq!(shown(&session), ["sent after", "stopped"]);
 }
 
+// Covers: a prompt that waits for a slot is accepted before the disk has its
+// turn's record, which says whom to tell of the end. A daemon killed right then
+// keeps the message, and its sender never hears of it.
+// Owner: daemon session turn.
+#[tokio::test]
+async fn a_prompt_is_accepted_once_its_turns_record_is_saved() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (sessions, session) = answered(&root, &home).await;
+    let sent = message("sent", Owner::Person);
+    let Entered::Started(started) = take(&sessions, &session, &sent) else {
+        panic!("an idle session starts the turn");
+    };
+    let answer = started.start.subscribe();
+    let mut view = view_of(&session, started, sent);
+    let waited = Arc::new(Mutex::new(Vec::new()));
+    let (seen, read) = (Arc::clone(&waited), answer.clone());
+    let told = move |_: &JobId| seen.lock().unwrap().push(read.borrow().clone());
+    sessions.jobs.on_wait(told);
+
+    assert!(view.accept().is_ok());
+
+    assert_eq!(*waited.lock().unwrap(), [PromptStart::Pending]);
+    assert_eq!(*answer.borrow(), PromptStart::Began);
+    view.end(Some(TurnOutcome::Cancelled), TurnEnd::Cancelled);
+}
+
+// Covers: a request hears that its turn ended before it began while the disk
+// still says its sender is owed that end. A daemon killed right then has the
+// next one tell the sender again.
+// Owner: daemon session turn.
+#[tokio::test]
+async fn a_prompt_is_refused_once_its_turns_end_is_saved() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (sessions, session) = answered(&root, &home).await;
+    let sent = message("sent", Owner::Person);
+    let Entered::Started(started) = take(&sessions, &session, &sent) else {
+        panic!("an idle session starts the turn");
+    };
+    let answer = started.start.subscribe();
+    let view = view_of(&session, started, sent);
+    let waited = Arc::new(Mutex::new(Vec::new()));
+    let (seen, read) = (Arc::clone(&waited), answer.clone());
+    let told = move |_: &JobId| seen.lock().unwrap().push(read.borrow().clone());
+    sessions.jobs.on_wait(told);
+
+    view.end(Some(TurnOutcome::Cancelled), TurnEnd::Cancelled);
+
+    assert_eq!(*waited.lock().unwrap(), [PromptStart::Pending]);
+    assert_eq!(*answer.borrow(), PromptStart::Ended(TurnOutcome::Cancelled));
+}
+
+// Covers: a message is still in the queue as the daemon waits for the disk to
+// say that its turn started, before it is saved, and that it began, also
+// before a workflow launches. Launched before, a daemon killed right then
+// launches it again when it is sent again.
+// Owner: daemon session queue.
+#[tokio::test]
+async fn a_message_leaves_the_queue_once_its_turns_begin_is_saved() {
+    let begins: [fn(&mut DaemonView); 2] = [DaemonView::began, |view| view.runs_from_now()];
+    for begin in begins {
+        let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let (sessions, session) = answered(&root, &home).await;
+        let sent = message("sent", Owner::Person);
+        let turn = sent.turn.clone();
+        let Entered::Started(started) = take(&sessions, &session, &sent) else {
+            panic!("an idle session starts the turn");
+        };
+        let mut view = view_of(&session, started, sent);
+        assert!(view.accept().is_ok());
+        let waited_with_it = Arc::new(Mutex::new(Vec::new()));
+        let (seen, queue, waits_for) = (
+            Arc::clone(&waited_with_it),
+            Arc::clone(&session.queue),
+            turn.clone(),
+        );
+        let told = move |_: &JobId| seen.lock().unwrap().push(queue.holds(&waits_for));
+        sessions.jobs.on_wait(told);
+
+        assert!(view.may_save_prompt());
+        begin(&mut view);
+
+        assert_eq!(*waited_with_it.lock().unwrap(), [true, true]);
+        assert!(!session.queue.holds(&turn));
+        view.end(Some(TurnOutcome::Cancelled), TurnEnd::Cancelled);
+    }
+}
+
+// Covers: while a change of the queue is on its way to disk, what the job list
+// and the daemon's status read of the session answers. Under the change's
+// lock, a slow disk would stop both.
+// Owner: daemon session queue.
+#[tokio::test]
+async fn a_queue_being_saved_keeps_no_list_waiting() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (_sessions, session) = answered(&root, &home).await;
+    let read = session.change_queue(|queue| {
+        queue.edit(|_| (session.feed.live().inputs, session.queue.runs_on()))
+    });
+    assert_eq!(read, (Vec::new(), false));
+}
+
 // Covers: a message whose turn was stopped before it began, and that ran
 // under another, reads as started to a client that knew it by either turn,
 // also once later turns ran and in a daemon that did not load the session;
@@ -167,12 +270,13 @@ async fn a_message_that_ran_reads_as_started_under_each_of_its_turns() {
     );
     let id = session_to_wire(session.id.clone());
     for daemon in [&sessions, &next_daemon] {
-        let removal = |turn: &TurnId| {
-            let removed = daemon.remove_queued(&id, turn, &Asker::Person);
-            removed.unwrap().outcome
-        };
+        let mut removals = Vec::new();
+        for turn in [&first, &second, &third, &TurnId::new("no")] {
+            let removed = daemon.remove_queued(&id, turn, &Asker::Person).await;
+            removals.push(removed.unwrap().outcome);
+        }
         assert_eq!(
-            [&first, &second, &third, &TurnId::new("no")].map(removal),
+            removals,
             [
                 QueueRemoval::Started,
                 QueueRemoval::Started,
@@ -195,7 +299,7 @@ async fn a_held_message_sent_again_runs_first() {
     let agents = message("agent's", Owner::Agent);
     let again = message("again", Owner::Person);
     for waits in [&agents, &message("waits", Owner::Person), &again] {
-        session.queue.add(waits, Place::Last).unwrap();
+        session.queue.add(waits).unwrap();
     }
     session.hold_queue();
     let send_again = |message| {
@@ -258,7 +362,7 @@ async fn a_prompt_does_not_wait_for_an_interrupted_turn() {
         let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let (sessions, session) = answered(&root, &home).await;
         let waits = message("waits", Owner::Person);
-        session.queue.add(&waits, Place::Last).unwrap();
+        session.queue.add(&waits).unwrap();
         if interrupted {
             sessions.resume_after_restart(vec![session.id.clone()]);
         }
@@ -271,6 +375,70 @@ async fn a_prompt_does_not_wait_for_an_interrupted_turn() {
             (usize::from(!interrupted), interrupted),
         );
     }
+}
+
+// Covers: an agent cannot bypass a person's Stop, even over a planned restart.
+// Owner: daemon session queue.
+#[tokio::test]
+async fn a_prompt_waits_with_a_persons_held_message_across_restart() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (sessions, target) = answered(&root, &home).await;
+    let sender = load(&sessions, &root, Load::Waking).await;
+    let inbox = sender.peer_wake.inbox().unwrap();
+    let held = message("later", Owner::Person);
+    target.queue.add(&held).unwrap();
+    stop(&sessions, &target).await;
+    let mut sent = message("follow-up", Owner::Session(sender.address()));
+    Arc::get_mut(&mut sent).unwrap().owed = true;
+    target.queue_message(&sent).unwrap();
+    assert!(!inbox.expecting());
+    let notice = inbox.take();
+    assert_eq!(notice.notices.len(), 1);
+    assert!(notice
+        .prompt()
+        .contains("until the person writes there again"));
+    sessions.queues.leave_running();
+    let after = super::super::Queues::open(
+        &home.path().join("daemon"),
+        &sessions.jobs,
+        std::sync::Weak::new(),
+    );
+    let queue = after.of(&target.id, SessionPersistence::Saved);
+    assert!(queue.next().is_none());
+    assert_eq!(queue.listed().messages, vec![held.listed(), sent.listed()]);
+}
+
+// Covers: only a sender owed a result hears that its message waits, and
+// the notice says why when the queue could not run.
+// Owner: daemon session queue.
+#[tokio::test]
+async fn a_sender_hears_why_its_message_is_held() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (sessions, target) = answered(&root, &home).await;
+    let sender = load(&sessions, &root, Load::Waking).await;
+    let inbox = sender.peer_wake.inbox().unwrap();
+    let sent = |text| message(text, Owner::Session(sender.address()));
+    target.queue.add(&sent("quiet")).unwrap();
+    stop(&sessions, &target).await;
+    assert!(!inbox.has_notices());
+
+    let mut waits = sent("tell me");
+    Arc::get_mut(&mut waits).unwrap().owed = true;
+    target.queue_message(&waits).unwrap();
+    assert!(target.queue.runs_on());
+    assert!(!inbox.has_notices());
+    assert!(inbox.expecting(), "the sender waits before a turn starts");
+    stop(&sessions, &target).await;
+    assert!(!inbox.expecting(), "a held message cannot wake its sender");
+    let batch = inbox.take();
+    assert_eq!(batch.notices.len(), 1);
+    assert_eq!(batch.notices[0].session, target.address());
+    assert!(batch
+        .prompt()
+        .contains("until the person writes there again"));
+
+    stop(&sessions, &target).await;
+    assert!(!inbox.has_notices(), "a second stop owes no second notice");
 }
 
 // Covers: a session whose call sent a message that was to run on after a
@@ -305,7 +473,7 @@ async fn a_sender_hears_that_its_message_does_not_run_on() {
     )
     .unwrap();
     let queue = sessions.queues.of(&id, SessionPersistence::Saved);
-    queue.add(&cut_off, Place::Last).unwrap();
+    queue.add(&cut_off).unwrap();
     queue.lock().cut_off = Some(cut_off.key.clone());
     assert_eq!(sessions.queues.cut_off(&id), Some(CutOff::RunsOn));
 
@@ -379,7 +547,7 @@ async fn a_command_that_waited_runs_as_a_command() {
         let (sessions, session) = answered(&root, &home).await;
         let command = message("/compact", Owner::Person);
         for waits in [&message("hello", Owner::Person), &command] {
-            session.queue.add(waits, Place::Last).unwrap();
+            session.queue.add(waits).unwrap();
         }
         if held {
             session.hold_queue();
@@ -430,7 +598,7 @@ async fn a_listed_command_never_waits() {
         if turn_runs {
             take(&sessions, &session, &before);
         } else {
-            session.queue.add(&before, Place::Last).unwrap();
+            session.queue.add(&before).unwrap();
         }
         let waits = |text: &str| {
             let mut turn = session.enter().unwrap();
@@ -466,7 +634,7 @@ async fn a_message_that_waited_still_goes_back_to_a_triggers_run() {
     let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let (sessions, session) = answered(&root, &home).await;
     let person = message("person's", Owner::Person);
-    session.queue.add(&person, Place::Last).unwrap();
+    session.queue.add(&person).unwrap();
     let from = wire::SessionId::new(uuid::Uuid::new_v4().to_string());
     sessions.triggers.reads_triggered(&from);
     let id = session_to_wire(session.id.clone());

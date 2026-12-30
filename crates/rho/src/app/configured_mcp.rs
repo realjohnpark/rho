@@ -5,10 +5,9 @@ use std::path::Path;
 
 use rho_protocol::{ConfiguredMcpServer, McpServerSource, McpTransport};
 
+use crate::config::mcp::McpConfig;
 use crate::{
-    tools::mcp::{
-        config::McpConfig, McpLoadMode, McpSessionReport, McpSightings, McpTransportSummary,
-    },
+    tools::mcp::{McpLoadMode, McpSessionReport, McpSightings, McpTransportSummary},
     workspace::ProjectTrusts,
 };
 
@@ -25,8 +24,11 @@ impl ConfiguredMcp {
     pub(crate) fn discover(config: &McpConfig, cwd: Option<&Path>, trust: ProjectTrusts) -> Self {
         let plugins = cwd
             .map(|cwd| {
-                let discovery =
-                    crate::plugins::discover_mcp(cwd, crate::paths::home_dir().as_deref(), trust);
+                let discovery = crate::plugins::discover_mcp(
+                    cwd,
+                    rho_other_agents::paths::home_dir().as_deref(),
+                    trust,
+                );
                 crate::plugins::log(&discovery.report);
                 discovery.mcp
             })

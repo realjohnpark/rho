@@ -75,6 +75,13 @@ use crate::{
         session_runtime::BackgroundWait,
         starter_report::StarterReport,
     },
+    display_transcript::{DisplayRow, DisplayTranscript},
+    tools::{
+        sdk_registry::{AppToolSet, IdleDelivery},
+        workflow_tracker::WorkflowRunTracker,
+    },
+};
+use rho_other_agents::{
     cli_runtime::{
         parent_messages::{
             message_channel, DeliveryReceipt, ParentMessage, ParentMessageHandle,
@@ -82,12 +89,7 @@ use crate::{
         },
         PromptKind,
     },
-    display_transcript::{DisplayRow, DisplayTranscript},
     run_artifacts::AttachmentEvent,
-    tools::{
-        sdk_registry::{AppToolSet, IdleDelivery},
-        workflow_tracker::WorkflowRunTracker,
-    },
 };
 
 use super::{
@@ -405,8 +407,9 @@ impl TurnDelivery {
     /// The results due at `moment`, reserved and rendered as the message
     /// that delivers them; `None`, reserving nothing, when none are.
     fn due(&mut self, moment: Moment) -> Option<(ParentMessage, InFlight)> {
+        let runs = self.delivery.take_runs();
         let lock = notification_delivery::lock();
-        let batch = self.delivery.collect(&lock);
+        let batch = self.delivery.collect(runs, &lock);
         let due = batch.has_results()
             || match moment {
                 Moment::TurnStart => self.delivery.has_notices(),
@@ -428,6 +431,9 @@ impl TurnDelivery {
     /// each delivery offers them all.
     fn commit(&mut self, in_flight: InFlight) {
         self.delivery.commit(in_flight.batch, Notices::Offered);
+        // Its turn may do a run's task for hours, which a Rho killed meanwhile
+        // must not start again.
+        self.delivery.agent_has_runs();
     }
 }
 

@@ -14,7 +14,7 @@ use rho_sdk::SessionId;
 use serde::{Deserialize, Serialize};
 
 use super::{aside, Message};
-use crate::config_writer::{is_staged, write_bytes_atomically_with_durability, WriteDurability};
+use rho_atomic_file::{is_staged, write_bytes_atomically_with_durability, WriteDurability};
 
 /// A queue as its file holds it.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -51,15 +51,15 @@ impl QueueFile {
         let dir = self.dir();
         if saved.messages.is_empty() {
             return match fs::remove_file(&self.path) {
-                Ok(()) => crate::daemon::sync_dir(dir),
+                Ok(()) => rho_atomic_file::sync_dir(dir),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
             };
         }
-        crate::daemon::create_private_dir(dir)?;
+        rho_atomic_file::create_private_dir(dir)?;
         let contents = serde_json::to_vec(saved)?;
         write_bytes_atomically_with_durability(&self.path, &contents, WriteDurability::Durable)?;
-        crate::daemon::sync_dir(dir)
+        rho_atomic_file::sync_dir(dir)
     }
 
     fn dir(&self) -> &Path {
@@ -84,7 +84,7 @@ impl QueueFile {
             }
         }
         match deleted {
-            true => crate::daemon::sync_dir(self.dir()),
+            true => rho_atomic_file::sync_dir(self.dir()),
             false => Ok(()),
         }
     }
