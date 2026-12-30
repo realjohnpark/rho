@@ -26,10 +26,8 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{
-    app::mcp_server::{token_store::Accounts, tokens::TokenSet},
-    config_writer::{write_bytes_atomically_with_durability, WriteDurability},
-};
+use crate::app::mcp_server::{token_store::Accounts, tokens::TokenSet};
+use rho_atomic_file::{write_bytes_atomically_with_durability, WriteDurability};
 
 const FILE: &str = "token-uses.json";
 const LOCK: &str = "token-uses.lock";
@@ -141,7 +139,7 @@ pub(crate) fn last_client(dir: &Path, token: &str) -> Option<UsedBy> {
 
 /// Changes the file in `dir` with `change`, under its lock.
 fn update(dir: &Path, change: impl FnOnce(&mut TokenUses)) -> anyhow::Result<()> {
-    crate::daemon::create_private_dir(dir)
+    rho_atomic_file::create_private_dir(dir)
         .with_context(|| format!("could not create {}", dir.display()))?;
     let lock_path = dir.join(LOCK);
     let lock = OpenOptions::new()

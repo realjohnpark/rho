@@ -5,10 +5,11 @@ use std::{
 
 use {
     crate::agent::{AgentCapabilities, AgentDefinition},
+    crate::config::mcp::McpConfig,
     crate::config::{AuthOrigin, Config, ConversationModel},
     crate::session::SessionPersistence,
-    crate::subagent::{self, RunState, RunStatus},
-    crate::tools::mcp::config::McpConfig,
+    rho_other_agents::claude_runtime::session::SessionPersistence as ClaudePersistence,
+    rho_other_agents::subagent::{self, RunState, RunStatus},
     rho_tools::cancellation::RunCancellation,
 };
 
@@ -90,7 +91,7 @@ pub(crate) enum ChildConversation {
     /// one.
     FollowUp {
         session: rho_sdk::SessionId,
-        title: Option<String>,
+        previous: tokio::sync::watch::Receiver<RunStatus>,
     },
 }
 
@@ -125,7 +126,7 @@ impl DelegatedBinding {
 
 /// Launch request whose agent definition was resolved and frozen at plan time.
 pub(crate) struct FrozenAgentLaunchRequest {
-    pub(crate) agent: crate::workflow::ResolvedAgent,
+    pub(crate) agent: rho_workflow::ResolvedAgent,
     pub(crate) prompt: String,
     pub(crate) run_id: String,
     pub(crate) output_file: PathBuf,
@@ -146,7 +147,7 @@ enum MessagingSupport {
     /// ACP runtimes: steered into the running turn when the agent supports
     /// `_session/steering`, otherwise delivered as the next `session/prompt`.
     Queued {
-        messages: crate::cli_runtime::parent_messages::ParentMessageHandle,
+        messages: rho_other_agents::cli_runtime::parent_messages::ParentMessageHandle,
     },
 }
 
@@ -154,7 +155,7 @@ enum MessagingSupport {
 struct RuntimeMessagingPorts {
     messaging: MessagingSupport,
     steering_slot: Option<SteeringSlot>,
-    parent_rx: Option<crate::cli_runtime::parent_messages::ParentMessageInbox>,
+    parent_rx: Option<rho_other_agents::cli_runtime::parent_messages::ParentMessageInbox>,
 }
 
 impl MessagingSupport {
@@ -166,7 +167,8 @@ impl MessagingSupport {
             | super::agent_binding::BoundRuntime::Antigravity { .. }
             | super::agent_binding::BoundRuntime::Devin { .. }
             | super::agent_binding::BoundRuntime::Kiro { .. } => {
-                let (handle, inbox) = crate::cli_runtime::parent_messages::message_channel();
+                let (handle, inbox) =
+                    rho_other_agents::cli_runtime::parent_messages::message_channel();
                 RuntimeMessagingPorts {
                     messaging: Self::Queued { messages: handle },
                     steering_slot: None,
@@ -189,6 +191,8 @@ impl MessagingSupport {
 
 #[derive(Clone)]
 pub(crate) struct AgentRunHandle {
+    /// A cancelled follow-up may never have taken over the files.
+    previous: Option<tokio::sync::watch::Receiver<RunStatus>>,
     cancellation: RunCancellation,
     status: tokio::sync::watch::Receiver<RunStatus>,
     completion: tokio::sync::watch::Receiver<bool>,
@@ -234,6 +238,15 @@ impl AgentRunHandle {
         self.session.as_ref()
     }
 
+    /// Which run still owns the files when another follow-up is requested.
+    pub(crate) fn artifact_writer(&self) -> tokio::sync::watch::Receiver<RunStatus> {
+        self.previous
+            .as_ref()
+            .filter(|rx| rx.has_changed().is_ok())
+            .unwrap_or(&self.status)
+            .clone()
+    }
+
     /// Clone of the live status watch used while the run is in flight.
     pub(crate) fn clone_status_watch(&self) -> tokio::sync::watch::Receiver<RunStatus> {
         self.status.clone()
@@ -269,10 +282,11 @@ impl AgentRunHandle {
         completion: tokio::sync::watch::Receiver<bool>,
         cancellation: RunCancellation,
     ) -> Self {
-        let (messages, inbox) = crate::cli_runtime::parent_messages::message_channel();
+        let (messages, inbox) = rho_other_agents::cli_runtime::parent_messages::message_channel();
         // No child reads this inbox; parent messages fail closed.
         drop(inbox);
         Self {
+            previous: None,
             cancellation,
             status,
             completion,
@@ -286,10 +300,11 @@ impl AgentRunHandle {
     pub(crate) fn completed_for_test(status: RunStatus) -> Self {
         let (_status_tx, status_rx) = tokio::sync::watch::channel(status);
         let (_completion_tx, completion_rx) = tokio::sync::watch::channel(true);
-        let (messages, inbox) = crate::cli_runtime::parent_messages::message_channel();
+        let (messages, inbox) = rho_other_agents::cli_runtime::parent_messages::message_channel();
         // Drop the inbox so late parent messages fail closed like a finished run.
         drop(inbox);
         Self {
+            previous: None,
             cancellation: RunCancellation::new(),
             status: status_rx,
             completion: completion_rx,
@@ -309,7 +324,12 @@ impl AgentExecutor {
     /// Where a worktree added for a run starts its branch, as the current
     /// config says.
     pub(crate) fn worktree_start(&self) -> crate::worktree::Start {
-        crate::worktree::Start::of(&self.config.read().expect("delegated config lock"))
+        crate::worktree::Start::of(
+            self.config
+                .read()
+                .expect("delegated config lock")
+                .worktree_from_remote,
+        )
     }
 
     /// An executor whose runs take capacity from `concurrency`: a pool of
@@ -402,7 +422,10 @@ impl AgentExecutor {
         *self.host_mcp.write().expect("delegated host MCP lock") = host_mcp;
     }
 
-    pub(crate) fn update_permission_mode(&self, mode: crate::permission::PermissionMode) {
+    pub(crate) fn update_permission_mode(
+        &self,
+        mode: rho_other_agents::permission::PermissionMode,
+    ) {
         self.config
             .write()
             .expect("delegated config lock")
@@ -410,7 +433,7 @@ impl AgentExecutor {
     }
 
     /// The mode of the session that starts the runs, as it is now.
-    pub(crate) fn launch_permission_mode(&self) -> crate::permission::PermissionMode {
+    pub(crate) fn launch_permission_mode(&self) -> rho_other_agents::permission::PermissionMode {
         self.config
             .read()
             .expect("delegated config lock")
@@ -453,12 +476,9 @@ impl AgentExecutor {
             .notices
             .is_bound()
             .then(|| request.parent_session_id.clone());
-        let (session, title) = match request.conversation {
-            ChildConversation::New => (
-                ChildSession::New(rho_sdk::SessionId::new()),
-                RunTitle::Generate,
-            ),
-            ChildConversation::FollowUp { session, title } => (
+        let (session, previous) = match request.conversation {
+            ChildConversation::New => (ChildSession::New(rho_sdk::SessionId::new()), None),
+            ChildConversation::FollowUp { session, previous } => (
                 ChildSession::FollowUp {
                     id: session,
                     // The parent's mode now, which may be narrower than the
@@ -469,7 +489,7 @@ impl AgentExecutor {
                         .expect("delegated config lock")
                         .permission_mode,
                 },
-                title.map_or(RunTitle::Generate, RunTitle::Keep),
+                Some(previous),
             ),
         };
         self.spawn_bound(BoundLaunchRequest {
@@ -488,7 +508,7 @@ impl AgentExecutor {
             frozen_cli: None,
             hook_host_labels: rho_sdk::hooks::HookHostLabels::new(),
             session,
-            title,
+            previous,
             events: request.events,
             runtime_children: request.runtime_children,
         })
@@ -504,7 +524,7 @@ impl AgentExecutor {
         let current_tools = AgentCapabilities::all_host_tools();
         let bound = AgentBinder::bind_frozen(&request.agent, &config, &current_tools)?;
         let (frozen_cli, session) = match request.agent.runtime {
-            crate::workflow::AgentRuntime::Rho => {
+            rho_workflow::AgentRuntime::Rho => {
                 let session = request.session.ok_or_else(|| {
                     anyhow::anyhow!("a Rho agent launch has no session to run in")
                 })?;
@@ -513,11 +533,11 @@ impl AgentExecutor {
             // The launch's session is a Rho child's; a run on these runtimes
             // is recorded under a fresh one. `bind_frozen` above already
             // refused a retired runtime.
-            crate::workflow::AgentRuntime::ClaudeCli
-            | crate::workflow::AgentRuntime::Antigravity
-            | crate::workflow::AgentRuntime::Devin
-            | crate::workflow::AgentRuntime::Kiro
-            | crate::workflow::AgentRuntime::RetiredCursor => (
+            rho_workflow::AgentRuntime::ClaudeCli
+            | rho_workflow::AgentRuntime::Antigravity
+            | rho_workflow::AgentRuntime::Devin
+            | rho_workflow::AgentRuntime::Kiro
+            | rho_workflow::AgentRuntime::RetiredCursor => (
                 // Checked now to fail the node early; `apply_frozen` checks
                 // again just before spawn, on the launch's own `PATH`.
                 Some(frozen_cli_launch(
@@ -543,7 +563,7 @@ impl AgentExecutor {
             frozen_cli,
             hook_host_labels: request.hook_host_labels,
             session,
-            title: RunTitle::Generate,
+            previous: None,
             events: request.events,
             runtime_children: None,
         })
@@ -563,7 +583,7 @@ impl AgentExecutor {
             frozen_cli,
             hook_host_labels,
             session,
-            title,
+            previous,
             events,
             runtime_children,
         } = request;
@@ -579,10 +599,12 @@ impl AgentExecutor {
             parent_rx,
         } = MessagingSupport::for_runtime(bound.runtime());
 
-        // In line for capacity from now, so runs start in the order they
-        // were spawned.
-        let queued = self.concurrency.join(capacity_class);
-        let queue = queued.watch();
+        // Joining reserves capacity. Only runs ready to use their files join now.
+        let waiting = previous
+            .as_ref()
+            .is_some_and(|watch| watch.has_changed().is_ok());
+        let queued = (!waiting).then(|| self.concurrency.join(capacity_class));
+        let queue = queued.as_ref().map(|run| run.watch()).unwrap_or_default();
         // A Rho child writes the session it was given; a run on another
         // runtime keeps its runtime's own, and is recorded under the given
         // one for a host that follows it.
@@ -613,13 +635,15 @@ impl AgentExecutor {
         let mut initial = bound.artifact_identity().queued_status();
         initial.parent_session_id = role.parent().map(ToString::to_string);
         initial.worktree = worktree;
-        if let RunTitle::Keep(kept) = &title {
-            initial.title = Some(kept.clone());
+        initial.title = previous
+            .as_ref()
+            .and_then(|watch| watch.borrow().title.clone());
+        let previous = previous.filter(|_| waiting);
+        if waiting {
+            initial.last_activity = Some("waiting for the previous turn to finish saving".into());
+        } else {
+            subagent::initialize_status(&output_file, &initial)?;
         }
-        // Executor owns the Queued and Starting boundaries; sinks
-        // continue_from Starting. Write Queued here so the handle can observe
-        // status before the task runs.
-        subagent::initialize_status(&output_file, &initial)?;
         let (status_tx, status) = tokio::sync::watch::channel(initial);
         let (completion_tx, completion) = tokio::sync::watch::channel(false);
         let cancellation = RunCancellation::new();
@@ -646,29 +670,44 @@ impl AgentExecutor {
         let task_concurrency = self.concurrency.clone();
         let task_queue = queue.clone();
 
+        let inherited = previous.clone();
         let task_status_tx = status_tx.clone();
         let title_output = output_file.clone();
         let title_agent_id = bound.id().to_string();
         let title_slot = std::sync::Arc::clone(&live_title);
         let task_live_title = std::sync::Arc::clone(&live_title);
         let task: tokio::task::JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+            let queued = if let Some(mut previous) = previous {
+                // The detached sink and title task both keep the old watch open.
+                tokio::select! {
+                    () = async { while previous.changed().await.is_ok() {} } => {}
+                    () = task_cancellation.cancelled() => {
+                        task_status_tx.send_modify(stop_before_execution);
+                        return Ok(());
+                    }
+                }
+                task_status_tx.send_modify(|status| {
+                    status.last_activity = Some("queued".into());
+                    status.title = previous.borrow().title.clone();
+                });
+                subagent::initialize_status(&output_file, &task_status_tx.borrow())?;
+                task_concurrency.join_with_watch(capacity_class, task_queue.clone())
+            } else {
+                queued.expect("ready runs joined at spawn")
+            };
             // Acquire runtime-aware capacity before work starts. Claude runs
             // take Claude capacity first so queued Claude work cannot occupy
             // global permits while waiting on the nested pool; Rho takes only
             // the global pool. Dropping the guard returns every held permit.
             let Some(runtime_permits) = queued.acquire(&task_cancellation).await else {
-                let mut stopped = task_status_tx.borrow().clone();
-                stopped.state = RunState::Stopped;
-                stopped.last_activity = Some("cancelled before execution".into());
-                stopped.mark_finished_now();
-                task_status_tx.send_replace(stopped.clone());
-                subagent::write_status(&output_file, &stopped)?;
+                task_status_tx.send_modify(stop_before_execution);
+                subagent::write_status(&output_file, &task_status_tx.borrow())?;
                 return Ok(());
             };
             task_status_tx.send_modify(RunStatus::start_now);
             subagent::write_status(&output_file, &task_status_tx.borrow().clone())?;
 
-            if let RunTitle::Generate = title {
+            if task_status_tx.borrow().title.is_none() {
                 spawn_run_title(
                     TitleRequest {
                         config: title_config,
@@ -689,7 +728,7 @@ impl AgentExecutor {
 
             let started_status = task_status_tx.borrow().clone();
             match bound.into_launch(super::agent_binding::CliRunInputs {
-                prompt: crate::cli_runtime::CliPrompt::text(prompt.clone()),
+                prompt: rho_other_agents::cli_runtime::CliPrompt::text(prompt.clone()),
                 output_file: output_file.clone(),
                 cwd: cwd.clone(),
                 cancellation: task_cancellation.clone(),
@@ -714,13 +753,20 @@ impl AgentExecutor {
                         apply_frozen(overrides, frozen, search_path);
                     }
                     if let ExternalLaunch::ClaudeCli(session) = &mut launch {
-                        session.persistence = persistence;
+                        // The child of an unsaved run (`rho run --no-save`)
+                        // leaves no resumable Claude session either.
+                        session.persistence = match persistence {
+                            SessionPersistence::Saved => ClaudePersistence::Keep,
+                            SessionPersistence::Ephemeral => ClaudePersistence::Discard,
+                        };
                         // Only a definition that declares Claude's subagent
                         // tools has the subagents they start recorded, which
                         // turns them on, as the fence allows.
                         session.overrides.runtime_children = runtime_children
                             .filter(|_| {
-                                crate::claude_runtime::fence::declares_nested_agents(&session.tools)
+                                rho_other_agents::claude_runtime::fence::declares_nested_agents(
+                                    &session.tools,
+                                )
                             })
                             .map(|children| {
                                 children.host(&session.identity, session.permission_mode)
@@ -818,6 +864,7 @@ impl AgentExecutor {
         });
 
         Ok(AgentRunHandle {
+            previous: inherited,
             cancellation,
             status,
             completion,
@@ -826,6 +873,12 @@ impl AgentExecutor {
             messaging,
         })
     }
+}
+
+fn stop_before_execution(status: &mut RunStatus) {
+    status.state = RunState::Stopped;
+    status.last_activity = Some("cancelled before execution".into());
+    status.mark_finished_now();
 }
 
 struct BoundLaunchRequest {
@@ -851,7 +904,7 @@ struct BoundLaunchRequest {
     /// The session a Rho runtime child runs in, and another runtime's run
     /// is recorded under.
     session: ChildSession,
-    title: RunTitle,
+    previous: Option<tokio::sync::watch::Receiver<RunStatus>>,
     /// Where the child sends its session's events.
     events: Option<ChildEventSender>,
     /// Where the children its agent starts on its own are recorded, if
@@ -859,18 +912,10 @@ struct BoundLaunchRequest {
     runtime_children: Option<RecordedChildren>,
 }
 
-/// Where a run's title comes from.
-enum RunTitle {
-    /// A title model names it from its prompt.
-    Generate,
-    /// The title the run it follows up had.
-    Keep(String),
-}
-
 /// External runtimes receive the same child contract as delegated Rho sessions.
-fn append_child_communication_contract(prompt: &mut crate::agent::PromptPolicy) {
-    let (crate::agent::PromptPolicy::Extend(text) | crate::agent::PromptPolicy::Replace(text)) =
-        prompt;
+fn append_child_communication_contract(prompt: &mut rho_other_agents::prompt_policy::PromptPolicy) {
+    let (rho_other_agents::prompt_policy::PromptPolicy::Extend(text)
+    | rho_other_agents::prompt_policy::PromptPolicy::Replace(text)) = prompt;
     if !text.is_empty() {
         text.push_str("\n\n");
     }
@@ -905,7 +950,7 @@ impl NoticePoster for DelegatedNoticePoster {
 struct RunTitleSinks {
     output_file: PathBuf,
     status_tx: tokio::sync::watch::Sender<RunStatus>,
-    live_title: crate::run_artifacts::LiveRunTitle,
+    live_title: rho_other_agents::run_artifacts::LiveRunTitle,
 }
 
 /// Names a run from `request`, beside the run, into `sinks`. A title that

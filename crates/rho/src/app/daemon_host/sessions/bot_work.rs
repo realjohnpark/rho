@@ -46,7 +46,7 @@ use crate::{
     },
     hooks::{discover_for_cwd, HookConfigError, Presence},
     paths::BotPlace,
-    permission::Away,
+    permission_policy::Away,
     workspace::{ProjectTrust, ProjectTrusts},
 };
 
@@ -175,7 +175,7 @@ impl Sessions {
         // The setting's word, as `Opener::ApprovedWork` opens it by.
         let config = config_for_new(&self.settings).await;
         let config = config.map_err(NotOpened::Failed)?;
-        let hooks = ProjectTrust::of_hooks_setting(&config);
+        let hooks = ProjectTrust::of_hooks_setting(config.trust_project_hooks);
         // Before a worktree is added for nothing.
         if let Some(problem) = hook_missing_in(&work.folder, hooks) {
             tracing::warn!(%problem, "a hook keeps the bot's work from starting");

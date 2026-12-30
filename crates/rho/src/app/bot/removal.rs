@@ -7,6 +7,7 @@
 //! would take along. The note names sessions and channels and no path, so
 //! nothing in it can lead out of the bot's folder.
 
+use rho_gateways::discord::ids::{ApplicationId, ChannelId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -19,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::MutexGuard;
 
 use super::{
-    ids::{ApplicationId, ChannelId},
     memory,
     record::{Channel, Record},
     service::{Bots, Live, Refused},
@@ -92,11 +92,7 @@ impl Removal {
         match self.whole {
             // The channels' are in it.
             true => vec![BotPlace::Chat],
-            false => self
-                .channels
-                .keys()
-                .map(|channel| channel.place())
-                .collect(),
+            false => self.channels.keys().copied().map(BotPlace::from).collect(),
         }
     }
 }
@@ -289,7 +285,8 @@ impl Bots {
                     list_files(&folder, &base, &mut files);
                 }
             }
-            let has_memory = whole && files.remove(Path::new(memory::FILE));
+            let mut is_there = |file| files.remove(Path::new(file));
+            let has_memory = whole && (is_there(memory::FILE) | is_there(memory::LOG));
             Ok((has_memory, files))
         });
         let looked = looking.await.map_err(|error| error.to_string());

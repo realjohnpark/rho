@@ -15,20 +15,20 @@ use std::path::{Path, PathBuf};
 use rho_protocol::{ErrorCode, RpcError, SessionId, SessionWorktree};
 use rho_sdk::CancellationToken;
 
-use super::{open::Workspace, worktree_used::why_kept, Sessions};
+use super::{errors, open::Workspace, worktree_used::why_kept, Sessions};
 use crate::{
     app::{
         daemon_host::{
             jobs::JobId,
             machine_git::{Found, SEARCH_LIMIT},
         },
-        machines_cli::shown_folder,
         pull_requests::checkout::CutShort,
     },
     control_chars::{escape_controls, LineBreaks},
-    paths::home_dir,
+    paths::shown_folder,
     worktree::{Allowed, Kind, Made, NeedsPrograms, Opening, Start, Started, WorktreeError},
 };
+use rho_other_agents::paths::home_dir;
 
 /// A worktree added for a session, and the workspace in it the session
 /// opens in.
@@ -111,7 +111,7 @@ pub(super) fn needs_programs(needs: &NeedsPrograms, read_on: &ReadOn) -> String 
 /// `workspace`, from where `start` says: of the repository `workspace` is
 /// in, or, for a workspace in none, as `found` found it, of the one
 /// repository it holds or of those `named` names (see
-/// [`crate::worktree::add_repos`], which takes `stopping`).
+/// [`crate::worktree::add_repos`]), unless the daemon is `stopping`.
 pub(super) async fn add_for_session(
     root: &Path,
     workspace: &Workspace,
@@ -143,7 +143,7 @@ pub(super) async fn add_for_session(
         }
     };
     let (worktree, kind, cwd, started, opening) = if repos.is_empty() {
-        let added = match crate::worktree::add(root, asked, start, allowed).await {
+        let added = match crate::worktree::add_unless(root, asked, start, allowed, stopping).await {
             // A search cut short that found none can't say whether the
             // folder is in a repository or holds some. Git said it is in none.
             Err(WorktreeError::NotARepository(_)) if matches!(held, Some((_, true))) => {
@@ -191,6 +191,7 @@ pub(super) async fn add_for_session(
 fn not_added(error: WorktreeError) -> NotOpened {
     match error {
         WorktreeError::NeedsPrograms(needs) => NotOpened::NeedsPrograms(needs),
+        WorktreeError::Stopping => errors::stopping().into(),
         WorktreeError::SameRepository { .. } => {
             RpcError::new(ErrorCode::InvalidParams, error.to_string()).into()
         }

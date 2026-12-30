@@ -6,13 +6,14 @@ use crate::{
         agent_executor::AgentRunHandle,
         subagent_manager::SubagentManager,
         subagent_messaging::{NoticeDelivery, SubagentNotice},
+        triggers::RunBatch,
     },
-    subagent::{RunState, RunStatus},
     tools::{
         process::{ProcessLimits, ProcessManager},
         workflow_tracker::{WorkflowFinishedSnapshot, WorkflowRunTracker},
     },
 };
+use rho_other_agents::subagent::{RunState, RunStatus};
 
 const SESSION_ID: &str = "delivery-fixture";
 
@@ -44,7 +45,7 @@ fn finish_workflow(workflows: &WorkflowRunTracker, run: &str) {
         run,
         WorkflowFinishedSnapshot {
             lifecycle: "completed".into(),
-            outcome: Some("success".into()),
+            outcome: Some(rho_workflow::WorkflowOutcome::Success),
             nodes: Vec::new(),
             error: None,
             outputs: Vec::new(),
@@ -67,7 +68,7 @@ fn look(delivery: &mut BackgroundDelivery, first: &SubagentNotice) -> (bool, boo
 /// What `delivery` collects now, under the delivery lock.
 fn collect(delivery: &mut BackgroundDelivery) -> Batch {
     let lock = crate::app::notification_delivery::lock();
-    delivery.collect(&lock)
+    delivery.collect(RunBatch::default(), &lock)
 }
 
 // Covers: a delivery committed with its notices kept takes its results but

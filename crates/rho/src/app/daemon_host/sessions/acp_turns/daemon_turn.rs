@@ -34,14 +34,14 @@ use super::{
     },
     prompt_of, AcpTurns, PromptSave, TurnPrompt, UnsentPrompt,
 };
-use crate::{
-    app::{
-        prompt_content::PromptContext,
-        session_runtime::{Turn, TurnStart},
-    },
+use crate::app::{
+    prompt_content::PromptContext,
+    session_runtime::{Turn, TurnStart},
+};
+use rho_other_agents::{
+    ambient::Ambient,
     cli_runtime::{CliPrompt, PromptKind},
     run_artifacts::PromptRecord,
-    session_environment::Ambient,
 };
 
 /// What the agent reads after the results a delivery turn's prompt carries:
@@ -77,6 +77,7 @@ impl AcpTurns {
         if cancel.is_cancelled() {
             return Ok(Ran::Cancelled);
         }
+        view.session.jobs.wait_saved(&view.session.job);
         let record = PromptRecord::Hidden { notice };
         // Only the turn that continues an interrupted one has a prompt.
         let prompt =
