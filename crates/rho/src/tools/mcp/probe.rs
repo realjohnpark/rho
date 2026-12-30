@@ -21,14 +21,15 @@ use rho_providers::credentials::CredentialStore;
 use rmcp::service::ClientInitializeError;
 
 use super::{
-    config::{McpServerConfig, McpTransport},
     probe_redaction::{Origin, Served},
     probe_stores::{ScratchTokens, UnsavedFirst},
     session::{self, ConnectResult, McpStdioStartFailed, MCP_SERVER_STARTUP_BUDGET},
     stdio_watch::{McpStdio, McpStdioReport, McpStdioWatch},
     McpSessionOptions,
 };
-use crate::{credential_store::UntrackedCredentialStore, session_environment::Ambient};
+use crate::config::mcp::{McpServerConfig, McpTransport};
+use crate::credential_store::UntrackedCredentialStore;
+use rho_other_agents::ambient::Ambient;
 
 /// Where a probe reads a server's secrets and OAuth tokens from.
 pub(crate) struct McpProbeSecrets {

@@ -4,19 +4,21 @@ use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 use tokio::time::{advance, sleep, Instant};
 
+use super::DRAIN_TIMEOUT;
 use crate::{
     app::{
         daemon_host::{
-            jobs::{JobRegistry, JobStore},
+            jobs::{JobRegistry, JobState, JobStore, TurnEnd},
             sessions::{
                 background::SessionBackground,
                 background_history::BackgroundHistory,
-                test_sessions::{load, load_waiting_on, Load},
+                pull_request_wake::TEST_PULL_REQUEST,
+                test_sessions::{load, load_waiting_on, Load, TEST_BUDGET},
                 Sessions,
             },
         },
         lost_work::ReadEnds,
-        pull_requests::ScriptedForge,
+        pull_requests::{LinkOrigin, PullRequests, ScriptedForge},
         session_runtime::BackgroundWait,
     },
     daemon::Ending,
@@ -130,6 +132,7 @@ async fn a_stop_out_of_time_hands_over_the_background_work() {
             processes: None,
             subagents: None,
             lost: Some(inbox),
+            triggers: None,
         }
         .conversation_saved();
         let later = BackgroundHistory::open(home.path());
@@ -142,4 +145,43 @@ async fn a_stop_out_of_time_hands_over_the_background_work() {
         );
         processes.shutdown().await;
     }
+}
+
+// Covers: a stop whose time is up still waits for the disk to have the records,
+// as a request that links a pull request does, or leaves a turn it interrupted
+// recorded as under way, or a link it told of to no one.
+// Owner: daemon session teardown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_waits_for_no_disk_past_its_time() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let jobs = Arc::new(JobRegistry::open(JobStore::open(home.path()).unwrap()));
+    let forge = ScriptedForge::new();
+    forge.set_open(TEST_PULL_REQUEST, &[], &[]);
+    let sessions = Sessions::new(Arc::clone(&jobs), home.path(), forge);
+    let session = load(&sessions, &root, Load::Busy).await;
+    jobs.all_saved();
+    let pull_requests = sessions.pull_requests.service().clone();
+    let (mut saves, disk) = pull_requests.hold_next_save();
+    let inbox = sessions.pull_requests.inbox(&session.id, root.path());
+    let links = async move { inbox.link(TEST_PULL_REQUEST, LinkOrigin::User, 1).await };
+    let linked = tokio::spawn(links);
+    saves.recv().await.unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    jobs.on_flush(move || {
+        let _ = held.lock().unwrap().recv();
+    });
+
+    let stop = sessions.stop(Ending::Stop, Instant::now() - DRAIN_TIMEOUT);
+    let stopped = tokio::time::timeout(TEST_BUDGET, stop).await;
+    let linked = tokio::time::timeout(TEST_BUDGET, linked).await;
+    let found = JobStore::open(home.path()).unwrap().load().unwrap();
+    let next = PullRequests::open(&home.path().join("daemon"), ScriptedForge::new());
+    drop((release, disk));
+
+    assert!(stopped.is_ok(), "it waits for the disk");
+    linked.expect("it waits for the disk").unwrap().unwrap();
+    assert!(next.standing(&session.id).unmerged, "it is linked");
+    let states: Vec<_> = found.into_iter().map(|job| job.state).collect();
+    assert_eq!(states, [JobState::Ended(TurnEnd::Interrupted)]);
 }

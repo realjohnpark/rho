@@ -6,19 +6,16 @@
 use rho_sdk::ReasoningLevel;
 
 use super::{BoundAgent, BoundRuntime};
-use crate::{
-    acp_runtime::person::Attendance,
-    agent::PromptPolicy,
-    antigravity_runtime::fence::AntigravityFence,
-    claude_runtime::fence::ClaudeFence,
-    kiro_runtime::fence::KiroFence,
-    permission::PermissionMode,
-    prompt::{
-        agent_session::{
-            agent_session_instructions, ProjectInstructionFiles, ServedToolGuide, SkillFiles,
-        },
-        UnreadInstructions,
+use crate::prompt::{
+    agent_session::{
+        agent_session_instructions, in_prompt, ProjectInstructionFiles, ServedToolGuide, SkillFiles,
     },
+    UnreadInstructions,
+};
+use rho_other_agents::{
+    acp_runtime::person::Attendance, antigravity_runtime::fence::AntigravityFence,
+    claude_runtime::fence::ClaudeFence, kiro_runtime::fence::KiroFence, permission::PermissionMode,
+    prompt_policy::PromptPolicy,
 };
 
 /// Only [`BoundAgent::into_external`] makes an [`ExternalAgent`].
@@ -28,15 +25,15 @@ const NEVER_RHO: &str = "an external agent is bound to an external runtime";
 /// A CLI runtime's session request takes all of it; a Rho agent ignores it,
 /// since its child run takes the same values from its launch request.
 pub(crate) struct CliRunInputs {
-    pub(crate) prompt: crate::cli_runtime::CliPrompt,
+    pub(crate) prompt: rho_other_agents::cli_runtime::CliPrompt,
     pub(crate) output_file: std::path::PathBuf,
     pub(crate) cwd: std::path::PathBuf,
     pub(crate) cancellation: rho_tools::cancellation::RunCancellation,
-    pub(crate) status_tx: Option<tokio::sync::watch::Sender<crate::subagent::RunStatus>>,
-    pub(crate) started_status: Option<crate::subagent::RunStatus>,
+    pub(crate) status_tx: Option<tokio::sync::watch::Sender<rho_other_agents::subagent::RunStatus>>,
+    pub(crate) started_status: Option<rho_other_agents::subagent::RunStatus>,
     /// The environment a CLI agent runs in and is found on: its session's
     /// when the run launched (#1659).
-    pub(crate) environment: crate::session_environment::Ambient,
+    pub(crate) environment: rho_other_agents::ambient::Ambient,
 }
 
 /// Exhaustive launch target after bind. The session task matches this instead
@@ -63,7 +60,7 @@ impl BoundAgent {
             environment,
         } = run;
         let identity = self.artifact_identity();
-        let overrides = |runtime_options| crate::cli_runtime::CliSessionOverrides {
+        let overrides = |runtime_options| rho_other_agents::cli_runtime::CliSessionOverrides {
             runtime_options,
             ..Default::default()
         };
@@ -82,7 +79,7 @@ impl BoundAgent {
                 reasoning: _,
                 options,
             } => Launch::External(Box::new(ExternalLaunch::ClaudeCli(
-                crate::claude_runtime::session::ClaudeSessionRequest {
+                rho_other_agents::claude_runtime::session::ClaudeSessionRequest {
                     system_prompt: self.definition.prompt.clone(),
                     identity,
                     tools,
@@ -99,7 +96,8 @@ impl BoundAgent {
                     rate_limit_state_path: None,
                     overrides: overrides(options),
                     // A saved parent's; the executor sets the parent's own.
-                    persistence: crate::session::SessionPersistence::Saved,
+                    persistence:
+                        rho_other_agents::claude_runtime::session::SessionPersistence::Keep,
                     environment,
                 },
             ))),
@@ -110,7 +108,7 @@ impl BoundAgent {
                 model: _,
                 options,
             } => Launch::External(Box::new(ExternalLaunch::Antigravity(
-                crate::antigravity_runtime::session::AntigravitySessionRequest {
+                rho_other_agents::antigravity_runtime::session::AntigravitySessionRequest {
                     system_prompt: self.definition.prompt.clone(),
                     identity,
                     tools,
@@ -131,9 +129,9 @@ impl BoundAgent {
                 // Already in `identity`.
                 model: _,
                 options,
-            } => Launch::External(Box::new(ExternalLaunch::Devin(
-                crate::devin_runtime::session::DevinSessionRequest {
-                    system_prompt: self.definition.prompt.clone(),
+            } => Launch::External(Box::new(ExternalLaunch::Devin {
+                system_prompt: self.definition.prompt.clone(),
+                request: rho_other_agents::devin_runtime::session::DevinSessionRequest {
                     identity,
                     prompt,
                     output_file,
@@ -146,14 +144,14 @@ impl BoundAgent {
                     overrides: overrides(options),
                     environment,
                 },
-            ))),
+            })),
             BoundRuntime::Kiro {
                 permission_mode,
                 // Already in `identity`.
                 model: _,
                 options,
             } => Launch::External(Box::new(ExternalLaunch::Kiro(
-                crate::kiro_runtime::session::KiroSessionRequest {
+                rho_other_agents::kiro_runtime::session::KiroSessionRequest {
                     system_prompt: self.definition.prompt.clone(),
                     identity,
                     prompt,
@@ -187,10 +185,15 @@ pub(crate) struct ExternalAgent {
 
 /// One run of an [`ExternalAgent`]: its runtime's session request.
 pub(in crate::app) enum ExternalLaunch {
-    ClaudeCli(crate::claude_runtime::session::ClaudeSessionRequest),
-    Antigravity(crate::antigravity_runtime::session::AntigravitySessionRequest),
-    Devin(crate::devin_runtime::session::DevinSessionRequest),
-    Kiro(crate::kiro_runtime::session::KiroSessionRequest),
+    ClaudeCli(rho_other_agents::claude_runtime::session::ClaudeSessionRequest),
+    Antigravity(rho_other_agents::antigravity_runtime::session::AntigravitySessionRequest),
+    Devin {
+        /// The agent's instructions, which [`ExternalLaunch::run`] puts in
+        /// the prompt: Devin takes no system prompt.
+        system_prompt: PromptPolicy,
+        request: rho_other_agents::devin_runtime::session::DevinSessionRequest,
+    },
+    Kiro(rho_other_agents::kiro_runtime::session::KiroSessionRequest),
 }
 
 impl BoundAgent {
@@ -230,7 +233,7 @@ impl ExternalAgent {
     }
 
     /// The runtime the agent runs on.
-    pub(crate) fn runtime(&self) -> crate::agent::AgentRuntime {
+    pub(crate) fn runtime(&self) -> rho_other_agents::agent_runtime::AgentRuntime {
         self.agent.runtime.runtime()
     }
 
@@ -279,7 +282,7 @@ impl ExternalAgent {
             BoundRuntime::Antigravity { tools, .. } => {
                 AntigravityFence::new(mode, tools)?;
             }
-            BoundRuntime::Devin { .. } => crate::devin_runtime::fence::admit(mode)?,
+            BoundRuntime::Devin { .. } => rho_other_agents::devin_runtime::fence::admit(mode)?,
             BoundRuntime::Kiro { .. } => {
                 KiroFence::new(mode, self.attendance)?;
             }
@@ -365,7 +368,10 @@ impl ExternalAgent {
     /// Opens the agent's later sessions with `options`, in place of the
     /// ones it was bound with. Its agent refuses one it does not offer as
     /// that run starts.
-    pub(crate) fn set_runtime_options(&mut self, options: crate::runtime_options::RuntimeOptions) {
+    pub(crate) fn set_runtime_options(
+        &mut self,
+        options: rho_other_agents::runtime_options::RuntimeOptions,
+    ) {
         match &mut self.agent.runtime {
             BoundRuntime::ClaudeCli { options: set, .. }
             | BoundRuntime::Antigravity { options: set, .. }
@@ -376,7 +382,7 @@ impl ExternalAgent {
     }
 
     /// The options the agent opens its sessions with.
-    pub(crate) fn runtime_options(&self) -> &crate::runtime_options::RuntimeOptions {
+    pub(crate) fn runtime_options(&self) -> &rho_other_agents::runtime_options::RuntimeOptions {
         self.agent.runtime_options().expect(NEVER_RHO)
     }
 
@@ -450,8 +456,11 @@ impl ExternalLaunch {
             ),
             // Devin works on its own cloud VM, which has none of the
             // person's files.
-            Self::Devin(request) => (
-                &mut request.system_prompt,
+            Self::Devin {
+                system_prompt,
+                request,
+            } => (
+                system_prompt,
                 &request.cwd,
                 ProjectInstructionFiles::FromRho,
                 SkillFiles::FromRho,
@@ -460,7 +469,16 @@ impl ExternalLaunch {
             Self::Kiro(request) => (
                 &mut request.system_prompt,
                 &request.cwd,
-                crate::kiro_runtime::fence::project_instructions(request.permission_mode),
+                // Kiro reads the project's AGENTS.md files itself, but not
+                // in an untrusted workspace.
+                match request.permission_mode {
+                    PermissionMode::Bypass => ProjectInstructionFiles::ReadByAgent,
+                    PermissionMode::Plan
+                    | PermissionMode::Supervised
+                    // Refused before a run ([`KiroFence::new`]).
+                    | PermissionMode::Auto
+                    | PermissionMode::AllowEdits => ProjectInstructionFiles::FromRho,
+                },
                 // Its `.kiro` skills aside, which rho does not list.
                 SkillFiles::FromRho,
                 ResumedInstructions::Refreshed,
@@ -501,17 +519,17 @@ impl ExternalLaunch {
         match self {
             Self::ClaudeCli(request) => &mut request.system_prompt,
             Self::Antigravity(request) => &mut request.system_prompt,
-            Self::Devin(request) => &mut request.system_prompt,
+            Self::Devin { system_prompt, .. } => system_prompt,
             Self::Kiro(request) => &mut request.system_prompt,
         }
     }
 
     /// The bound identity the run stamps onto `result.json`.
-    pub(in crate::app) fn identity(&self) -> &crate::run_artifacts::RunArtifactIdentity {
+    pub(in crate::app) fn identity(&self) -> &rho_other_agents::run_artifacts::RunArtifactIdentity {
         match self {
             Self::ClaudeCli(request) => &request.identity,
             Self::Antigravity(request) => &request.identity,
-            Self::Devin(request) => &request.identity,
+            Self::Devin { request, .. } => &request.identity,
             Self::Kiro(request) => &request.identity,
         }
     }
@@ -521,27 +539,29 @@ impl ExternalLaunch {
         match self {
             Self::ClaudeCli(request) => request.permission_mode,
             Self::Antigravity(request) => request.permission_mode,
-            Self::Devin(request) => request.permission_mode,
+            Self::Devin { request, .. } => request.permission_mode,
             Self::Kiro(request) => request.permission_mode,
         }
     }
 
     /// The environment the agent runs in and is found on.
-    pub(in crate::app) fn environment(&self) -> &crate::session_environment::Ambient {
+    pub(in crate::app) fn environment(&self) -> &rho_other_agents::ambient::Ambient {
         match self {
             Self::ClaudeCli(request) => &request.environment,
             Self::Antigravity(request) => &request.environment,
-            Self::Devin(request) => &request.environment,
+            Self::Devin { request, .. } => &request.environment,
             Self::Kiro(request) => &request.environment,
         }
     }
 
     /// The seams the run's caller may replace.
-    pub(in crate::app) fn overrides_mut(&mut self) -> &mut crate::cli_runtime::CliSessionOverrides {
+    pub(in crate::app) fn overrides_mut(
+        &mut self,
+    ) -> &mut rho_other_agents::cli_runtime::CliSessionOverrides {
         match self {
             Self::ClaudeCli(request) => &mut request.overrides,
             Self::Antigravity(request) => &mut request.overrides,
-            Self::Devin(request) => &mut request.overrides,
+            Self::Devin { request, .. } => &mut request.overrides,
             Self::Kiro(request) => &mut request.overrides,
         }
     }
@@ -551,11 +571,11 @@ impl ExternalLaunch {
     /// its agent's background work.
     pub(in crate::app) fn parent_messages_mut(
         &mut self,
-    ) -> &mut Option<crate::cli_runtime::parent_messages::ParentMessageInbox> {
+    ) -> &mut Option<rho_other_agents::cli_runtime::parent_messages::ParentMessageInbox> {
         match self {
             Self::ClaudeCli(request) => &mut request.parent_messages,
             Self::Antigravity(request) => &mut request.parent_messages,
-            Self::Devin(request) => &mut request.parent_messages,
+            Self::Devin { request, .. } => &mut request.parent_messages,
             Self::Kiro(request) => &mut request.parent_messages,
         }
     }
@@ -563,12 +583,41 @@ impl ExternalLaunch {
     /// Runs the agent once, to the run's end.
     pub(in crate::app) async fn run(self) -> anyhow::Result<()> {
         match self {
-            Self::ClaudeCli(request) => crate::claude_runtime::session::run_session(request).await,
-            Self::Antigravity(request) => {
-                crate::antigravity_runtime::session::run_session(request).await
+            Self::ClaudeCli(request) => {
+                rho_other_agents::claude_runtime::session::run_session(request).await
             }
-            Self::Devin(request) => crate::devin_runtime::session::run_session(request).await,
-            Self::Kiro(request) => crate::kiro_runtime::session::run_session(request).await,
+            Self::Antigravity(request) => {
+                rho_other_agents::antigravity_runtime::session::run_session(request).await
+            }
+            Self::Devin {
+                system_prompt,
+                mut request,
+            } => {
+                instruct_new_devin_session(&system_prompt, &mut request.overrides);
+                rho_other_agents::devin_runtime::session::run_session(request).await
+            }
+            Self::Kiro(request) => {
+                rho_other_agents::kiro_runtime::session::run_session(request).await
+            }
         }
     }
+}
+
+/// Puts `instructions` ahead of the preamble a Devin run's first prompt
+/// carries, either way the definition puts them, for a run that starts the
+/// agent's session: a resumed session already got them, and a daemon session
+/// sends them again itself when they change (`acp_instructions`).
+pub(super) fn instruct_new_devin_session(
+    instructions: &PromptPolicy,
+    overrides: &mut rho_other_agents::cli_runtime::CliSessionOverrides,
+) {
+    if overrides.resume.is_some() {
+        return;
+    }
+    let (PromptPolicy::Extend(text) | PromptPolicy::Replace(text)) = instructions;
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    overrides.prepend_preamble(in_prompt(text));
 }

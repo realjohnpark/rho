@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     config::{ForgeConfig, ForgeHost, ForgeProgram, ForgesConfig},
-    daemon::user_login::UserLogin,
+    user_login::UserLogin,
 };
 
 /// Reads `[forges]` as `config.toml` has it now, or as it last had it while
@@ -105,6 +105,18 @@ impl ForgeRegistry {
         Self {
             config: Some(config),
             ..self
+        }
+    }
+
+    /// This registry with the entries the config has now, for one search that
+    /// asks of many repositories: each answer of `self` reads the config.
+    pub(crate) async fn as_of_now(&self) -> Self {
+        Self {
+            gh: Arc::clone(&self.gh),
+            builtins: self.builtins.clone(),
+            login: Arc::clone(&self.login),
+            config: None,
+            entries: Mutex::new(self.entries().await),
         }
     }
 

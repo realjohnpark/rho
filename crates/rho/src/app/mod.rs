@@ -84,6 +84,7 @@ pub(crate) mod workspace_rewind;
 // Session control through the rho daemon.
 #[cfg(feature = "browser")]
 mod browser_cli;
+pub(crate) mod record_writer;
 pub(crate) mod runtime_child_host;
 pub(crate) mod self_questions;
 pub(crate) mod session_control;
@@ -95,6 +96,7 @@ mod session_runtime;
 mod sessions_cli;
 mod shutdown_signal;
 pub(crate) mod starter_report;
+mod state_file;
 pub(crate) mod streamed_reply;
 pub(crate) mod subagent_host_input;
 pub(crate) mod subagent_manager;
@@ -106,7 +108,6 @@ pub(crate) mod triggers;
 mod triggers_cli;
 mod uninstall;
 pub(crate) mod workflow_cli;
-pub(crate) mod workflow_runtime;
 mod worktrees_cli;
 
 pub(crate) use agent_binding::relaunch_config;

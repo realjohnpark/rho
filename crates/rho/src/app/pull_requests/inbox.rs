@@ -18,11 +18,10 @@ use super::{
     record::{LinkOrigin, Stood},
     service::{Detailed, Entry, Shared},
     shared_read::{shared, NotShared},
-    state::{CheckTally, End, Gate, News, WatchState},
+    state::{CheckTally, Gate, News, WatchState},
     target::{self, Named},
     watch,
 };
-use crate::app::bot::ChannelSession;
 
 /// One session's handle on the PR service. Cheap to clone.
 #[derive(Clone)]
@@ -31,9 +30,8 @@ pub(crate) struct PullRequestInbox {
     session: SessionId,
     /// The session's workspace, whose `origin` resolves `#N`.
     cwd: PathBuf,
-    /// Of a session that answers in a channel of the bot, which holds it to
-    /// the projects shared there.
-    channel: Option<ChannelSession>,
+    /// For one restricted call. An empty list grants nothing.
+    projects: Option<Vec<PathBuf>>,
     /// Whether the daemon wakes the session with a watch's news.
     wakes: bool,
 }
@@ -193,7 +191,7 @@ impl PullRequestInbox {
             shared,
             session,
             cwd,
-            channel: None,
+            projects: None,
             wakes: true,
         }
     }
@@ -212,18 +210,12 @@ impl PullRequestInbox {
         self.wakes
     }
 
-    /// It for `channel`, whose people it only tells of pull requests of the
-    /// projects shared there.
-    pub(crate) fn in_channel(self, channel: ChannelSession) -> Self {
+    /// Restrict this call to pull requests of the given projects.
+    pub(crate) fn restricted_to(self, projects: Vec<PathBuf>) -> Self {
         Self {
-            channel: Some(channel),
+            projects: Some(projects),
             ..self
         }
-    }
-
-    /// The channel its session answers in, if it does in one.
-    pub(crate) fn channel(&self) -> Option<&ChannelSession> {
-        self.channel.as_ref()
     }
 
     /// Whether the session watches any pull request, whose news may still
@@ -292,9 +284,8 @@ impl PullRequestInbox {
     }
 
     /// Removes delivered news for good, once the turn that carried it was
-    /// applied. A failed save is logged and the removal stands in memory:
-    /// after a crash the news is told once more, which at-least-once
-    /// delivery allows.
+    /// applied. It waits for no save: after a crash the news is told once
+    /// more, which at-least-once delivery allows.
     pub(crate) fn acknowledge(&self, batch: &NewsBatch) {
         if batch.is_empty() {
             return;
@@ -306,52 +297,7 @@ impl PullRequestInbox {
         let seqs = batch.seqs();
         entry.release(&seqs);
         entry.record.acknowledge(&seqs);
-        let merged = batch
-            .news
-            .iter()
-            .filter(|news| matches!(news.end, Some(End::Merged { .. })))
-            .map(|news| news.at)
-            .max();
-        if merged.is_some() {
-            entry.merge_told = merged;
-        }
-        let _ = self.shared.save(&self.session, &entry.record);
-    }
-
-    /// When rho found the newest merge that acknowledged news told the
-    /// session's agent of, in unix milliseconds, taken: `None` until a turn
-    /// delivers news that a watch ended merged, and again once taken. Also
-    /// `None`, and still taken, while a pull request linked to the session
-    /// has not merged, as one its agent linked in that turn: its work is
-    /// not over.
-    pub(crate) fn take_merge_told(&self) -> Option<u64> {
-        let mut state = self.shared.state();
-        let entry = state.sessions.get_mut(&self.session)?;
-        let told = entry.merge_told.take()?;
-        entry.record.all_merged().then_some(told)
-    }
-
-    /// Whether every linked pull request the session's work waits on has
-    /// merged, and one has, as the daemon marks a session done when they
-    /// have ([`super::record::SessionRecord::all_merged`]).
-    pub(crate) fn all_merged(&self) -> bool {
-        self.shared
-            .state()
-            .sessions
-            .get(&self.session)
-            .is_some_and(|entry| entry.record.all_merged())
-    }
-
-    /// Whether no linked pull request the session's work waits on is left
-    /// unmerged, as of a session with none, which is how a session that
-    /// reports to its starter settles on its report that it is done
-    /// ([`super::record::SessionRecord::none_unmerged`]).
-    pub(crate) fn none_unmerged(&self) -> bool {
-        self.shared
-            .state()
-            .sessions
-            .get(&self.session)
-            .is_none_or(|entry| entry.record.none_unmerged())
+        self.shared.save(&self.session, &entry.record);
     }
 
     /// Looks up at `now` (unix milliseconds) the branch that `checkout`,
@@ -390,9 +336,8 @@ impl PullRequestInbox {
     /// [`target::resolve`] reads it. It may wait on a forge adapter, up to a
     /// minute for each of two calls.
     pub(crate) async fn resolve(&self, target: &str) -> Result<Named, PullRequestError> {
-        if let Some(channel) = &self.channel {
-            let projects = channel.projects().await;
-            let pr = shared(&self.shared.forges, target, &projects).await?;
+        if let Some(projects) = &self.projects {
+            let pr = shared(&self.shared.forges, target, projects).await?;
             let url = pr.to_string();
             return Ok(Named { pr, url });
         }
@@ -431,17 +376,22 @@ impl PullRequestInbox {
         now: u64,
     ) -> Result<Detailed, PullRequestError> {
         let read = self.shared.read_detail(pr, now).await;
-        read.map_err(|error| match self.channel {
+        read.map_err(|error| match self.projects {
             Some(_) => NotShared::of(&error, pr.clone()).into(),
             None => refusal(error, &pr.repo.host),
         })
+    }
+
+    /// Fail before looking up shared folders, which may be offline.
+    pub(crate) fn check_store(&self) -> Result<(), PullRequestError> {
+        self.shared.store().map(|_| ())
     }
 
     /// Watches `target` for the session, linking it first, at `now` (unix
     /// milliseconds). Reads the PR once as the watch's baseline, which is
     /// not news. A PR watched already keeps its watch as it is.
     pub(crate) async fn watch(&self, target: &str, now: u64) -> Result<Watched, PullRequestError> {
-        self.shared.store()?;
+        self.check_store()?;
         let Named { pr, .. } = self.resolve(target).await?;
         let known = {
             let state = self.shared.state();
@@ -474,8 +424,7 @@ impl PullRequestInbox {
                 }
             }
             if linked || started {
-                // The watch runs in memory; a failed save is logged.
-                let _ = self.shared.save(&self.session, &entry.record);
+                self.shared.save(&self.session, &entry.record);
                 // A new watch, of a PR linked already too, may be of the PR
                 // the session's agent just opened for its branch.
                 state.recheck_branch(&self.session, &pr);
@@ -483,6 +432,9 @@ impl PullRequestInbox {
             }
             Ok::<_, PullRequestError>(started)
         })?;
+        // The agent now counts on the watch. It runs in memory; a failed save
+        // is logged.
+        let _ = self.shared.saved(&self.session);
         if ended {
             return Err(PullRequestError::AlreadyEnded {
                 state: detail.summary.state,
@@ -493,7 +445,7 @@ impl PullRequestInbox {
 
     /// Stops watching `target`; it stays linked.
     pub(crate) async fn unwatch(&self, target: &str) -> Result<Unwatched, PullRequestError> {
-        self.shared.store()?;
+        self.check_store()?;
         let Named { pr, .. } = self.resolve(target).await?;
         let was_watched = self.shared.update(|state| {
             let Some(entry) = state.sessions.get_mut(&self.session) else {
@@ -505,11 +457,12 @@ impl PullRequestInbox {
                 .and_then(|link| link.watch.take())
                 .is_some();
             if was_watched {
-                // Polling stopped in memory; a failed save is logged.
-                let _ = self.shared.save(&self.session, &entry.record);
+                self.shared.save(&self.session, &entry.record);
             }
             was_watched
         });
+        // Polling stopped in memory; a failed save is logged.
+        let _ = self.shared.saved(&self.session);
         Ok(Unwatched { pr, was_watched })
     }
 
@@ -539,20 +492,17 @@ impl PullRequestInbox {
         self.shared.store()?;
         let new = self.shared.update(|state| {
             let entry = state.entry(&self.session);
-            // Changed in a copy until it is saved, so a retry after a failed
-            // save finds the change still to make.
-            let mut record = entry.record.clone();
+            let record = &mut entry.record;
             let new = record.link(pr.clone(), url.clone(), origin, now / 1000);
+            // One already linked too: its last save may have failed.
+            self.shared.save(&self.session, record);
             if new {
-                self.shared
-                    .save(&self.session, &record)
-                    .map_err(PullRequestError::Store)?;
-                entry.record = record;
                 state.recheck_branch(&self.session, &pr);
                 self.shared.poke_if_leased(state, &self.session, now);
             }
-            Ok::<_, PullRequestError>(new)
-        })?;
+            new
+        });
+        self.shared.saved(&self.session)?;
         Ok(Linked { pr, url, new })
     }
 
@@ -573,19 +523,14 @@ impl PullRequestInbox {
         self.shared.store()?;
         let was_linked = self.shared.update(|state| {
             let Some(entry) = state.sessions.get_mut(&self.session) else {
-                return Ok(false);
+                return false;
             };
-            // Changed in a copy until it is saved, as in `link`.
-            let mut record = entry.record.clone();
-            let was_linked = record.unlink(&pr);
-            if was_linked {
-                self.shared
-                    .save(&self.session, &record)
-                    .map_err(PullRequestError::Store)?;
-                entry.record = record;
-            }
-            Ok::<_, PullRequestError>(was_linked)
-        })?;
+            let was_linked = entry.record.unlink(&pr);
+            // As in `link`.
+            self.shared.save(&self.session, &entry.record);
+            was_linked
+        });
+        self.shared.saved(&self.session)?;
         Ok(Unlinked { pr, was_linked })
     }
 

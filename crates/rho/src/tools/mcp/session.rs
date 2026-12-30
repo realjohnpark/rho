@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, path::Path, process::Stdio, sync::Arc};
 use anyhow::{bail, Context};
 use rho_sdk::Workspace;
 use rmcp::{
-    model::SetLevelRequestParams,
+    model::{LoggingLevel, SetLevelRequestParams},
     service::{PeerRequestOptions, RunningService},
     transport::{
         streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport,
@@ -26,7 +26,6 @@ use rmcp::{
 use super::{
     catalog::{self, McpCatalogHandle},
     client::{McpClientHandler, McpClientServices, McpEventReceiver, McpServerEvent},
-    config::{McpServerConfig, McpToolFilter, McpTransport},
     definition::McpToolDefinition,
     elicitation::{McpElicitationService, McpElicitationSupport},
     http_client::McpTransportClient,
@@ -37,9 +36,12 @@ use super::{
     secrets::StoredSecrets,
     stdio_watch::McpStdio,
     tool::McpToolSlot,
-    validate, McpSessionOptions,
+    McpSessionOptions,
 };
-use crate::{caller_context::SESSION_ID_ENV, session_environment::Ambient};
+use crate::caller_context::SESSION_ID_ENV;
+use crate::config::mcp::validate;
+use crate::config::mcp::{McpLogLevel, McpServerConfig, McpToolFilter, McpTransport};
+use rho_other_agents::ambient::Ambient;
 
 mod access;
 
@@ -241,7 +243,10 @@ pub(super) async fn connect_server_bounded(
     let secrets = match stored_secrets(options, identity, server.transport.secret_names()).await {
         Ok(StoredSecrets::Ready(values)) => values,
         Ok(StoredSecrets::Missing(names)) => {
-            let kind = server.transport.secret_kind();
+            let kind = match &server.transport {
+                McpTransport::Stdio { .. } => rho_protocol::McpSecretKind::Env,
+                McpTransport::StreamableHttp { .. } => rho_protocol::McpSecretKind::Header,
+            };
             return ConnectResult::NeedsSecrets {
                 missing: names
                     .into_iter()
@@ -427,9 +432,17 @@ async fn apply_log_level(
         );
         return;
     }
-    let set_level = session
-        .peer()
-        .set_level(SetLevelRequestParams::new(level.into()));
+    let level = match level {
+        McpLogLevel::Debug => LoggingLevel::Debug,
+        McpLogLevel::Info => LoggingLevel::Info,
+        McpLogLevel::Notice => LoggingLevel::Notice,
+        McpLogLevel::Warning => LoggingLevel::Warning,
+        McpLogLevel::Error => LoggingLevel::Error,
+        McpLogLevel::Critical => LoggingLevel::Critical,
+        McpLogLevel::Alert => LoggingLevel::Alert,
+        McpLogLevel::Emergency => LoggingLevel::Emergency,
+    };
+    let set_level = session.peer().set_level(SetLevelRequestParams::new(level));
     match tokio::time::timeout_at(deadline, set_level).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
@@ -776,7 +789,7 @@ fn apply_stdio_environment(
     environment: &Ambient,
     rho_home: Option<&Path>,
 ) -> anyhow::Result<()> {
-    environment.apply_base(command, rho_home);
+    crate::child_env::apply_base(command, rho_home, |name| environment.read_os(name));
     // A `rho mcp serve` registered as a session's server starts from the
     // session's depth and scope, so its caps hold across hops (#1672). Each
     // call then carries the session's current ones (#1765). A server that

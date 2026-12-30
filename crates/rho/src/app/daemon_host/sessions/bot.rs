@@ -32,8 +32,10 @@ use crate::{
     credential_store::UntrackedCredentialStore,
     hooks::{Presence, Watch},
     paths::{bot_address, bot_place, BotPlace, BotRoot},
+    prompt::{HostPrompt, HostPromptMode},
     quiet_compaction::AGENT_LIFETIME,
     session::SessionOrigin,
+    tools::channel_shell,
     workspace::{HooksSaid, ProjectTrust},
 };
 
@@ -53,7 +55,7 @@ fn open(rho_home: &Path, jobs: &Arc<JobRegistry>) -> Bots {
         of_folder.filter_map(|job| job.title).next_back()
     };
     Bots::open(
-        &rho_home.join("daemon"),
+        &crate::paths::daemon_state_dir(rho_home),
         rho_home,
         Arc::new(UntrackedCredentialStore),
         Box::new(lead_name),
@@ -108,8 +110,21 @@ impl LoadedSession {
         self.check_channel_model(&runtime.current_model().provider)
             .map_err(anyhow::Error::msg)?;
         bot.turn_began(asker);
-        let prompt = bot.host_prompt(runtime.seen_files());
-        runtime.set_host_prompt(prompt)
+        if let BotSession::Chat(chat) = bot {
+            // The job knows of a prompt that waited too, which `asker` doesn't
+            // say. What they did on a surface as the last turn ended, or in
+            // one that failed, was that turn's to the job, and waits for this.
+            let prompted = self.jobs.prompted_by(&self.job) == Some(wire::PromptedBy::Person);
+            let surfaces = self.background.surfaces();
+            if prompted || surfaces.is_some_and(|surfaces| surfaces.has_action()) {
+                chat.owner_joined();
+            }
+        }
+        let text = bot.turn_text(runtime.seen_files(), channel_shell::TOOL_NAME);
+        runtime.set_host_prompt(HostPrompt {
+            mode: HostPromptMode::Append,
+            text,
+        })
     }
 }
 

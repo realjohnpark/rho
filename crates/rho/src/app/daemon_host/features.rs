@@ -9,9 +9,11 @@ use rho_protocol::DaemonFeature;
 /// [`DaemonFeature::Browser`] only when built with the `browser` feature.
 fn always() -> BTreeSet<DaemonFeature> {
     let mut features = BTreeSet::from([
+        DaemonFeature::AgentPromptSteers,
         DaemonFeature::AgentRuntimes,
         DaemonFeature::AnswerFingerprints,
         DaemonFeature::ControlAct,
+        DaemonFeature::CustomOrder,
         DaemonFeature::DaemonUpdate,
         DaemonFeature::DaemonUpdateCheck,
         DaemonFeature::DeferredToolOutput,
@@ -33,6 +35,7 @@ fn always() -> BTreeSet<DaemonFeature> {
         DaemonFeature::HostFsWrite,
         DaemonFeature::HostGit,
         DaemonFeature::HostShell,
+        DaemonFeature::HostKeptShells,
         DaemonFeature::HostStreamQueuedReads,
         DaemonFeature::HostShellForeground,
         DaemonFeature::JobChanges,
@@ -47,6 +50,7 @@ fn always() -> BTreeSet<DaemonFeature> {
         DaemonFeature::PersonRuntimeOptions,
         DaemonFeature::PromptQueue,
         DaemonFeature::PromptRetries,
+        DaemonFeature::PromptSteers,
         DaemonFeature::PromptedBy,
         DaemonFeature::ReplayWindows,
         DaemonFeature::RepoWorktrees,
@@ -87,6 +91,7 @@ impl super::DaemonHost {
         let mut features = always();
         if self.machine.uploads.available() {
             features.insert(DaemonFeature::SessionUploads);
+            features.insert(DaemonFeature::UploadNames);
         }
         if self.push.is_on() {
             features.insert(DaemonFeature::Push);

@@ -42,9 +42,10 @@ use crate::{
         pull_requests::unix_ms,
         session_control::{look, Look, WaitResult},
     },
-    caller_context::{CallerContext, ModeCap, Scope},
-    permission::PermissionMode,
+    caller_context::{CallerContext, Scope},
+    grant_limits::ModeCap,
 };
+use rho_other_agents::permission::PermissionMode;
 
 /// The wait between two looks: one small call each, and an end is news to
 /// people who waited for minutes.
