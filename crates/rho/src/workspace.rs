@@ -4,10 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use rho_protocol::ClientEnvironment;
 
-use crate::{
-    client_variables::{self, ClientVariables},
-    worktree::{project_files_of, ProjectFiles},
-};
+use crate::worktree::{project_files_of, ProjectFiles};
+use rho_other_agents::client_variables::{self, ClientVariables};
 
 /// Environment variable that grants a workspace's project hooks.
 pub const TRUST_PROJECT_HOOKS_ENV: &str = "RHO_TRUST_PROJECT_HOOKS";
@@ -30,10 +28,10 @@ pub enum ProjectTrust {
 }
 
 impl ProjectTrust {
-    /// The word of `config`'s setting on projects' hooks, for a session whose
+    /// The word of the setting on projects' hooks, for a session whose
     /// client says nothing of them ([`HooksSaid`]).
-    pub(crate) fn of_hooks_setting(config: &crate::config::Config) -> Self {
-        match config.trust_project_hooks {
+    pub(crate) fn of_hooks_setting(trust_project_hooks: Option<bool>) -> Self {
+        match trust_project_hooks {
             Some(true) => Self::Trusted,
             Some(false) | None => Self::Untrusted,
         }
@@ -118,6 +116,12 @@ impl ProjectTrusts {
         plugins: ProjectTrust::Untrusted,
         openapi: ProjectTrust::Untrusted,
     };
+
+    /// The project trust this environment's `RHO_TRUST_PROJECT_*` variables
+    /// grant.
+    pub(crate) fn from_ambient(ambient: &rho_other_agents::ambient::Ambient) -> Self {
+        Self::read(|name| ambient.read(name))
+    }
 
     /// The trust the variables `read` reads grant. Whether a session's hooks
     /// are trusted without one is [`HooksSaid::decide`]'s to say.
@@ -244,7 +248,7 @@ fn project_place(cwd: &Path) -> Place {
 /// [`project_ancestor_dirs`] as a program that knows nothing of rho's
 /// worktrees, such as another agent's, finds them from `cwd`.
 pub(crate) fn own_ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
-    let root = git_root(cwd).unwrap_or(cwd);
+    let root = rho_git::git_root(cwd).unwrap_or(cwd);
     let mut dirs: Vec<_> = cwd
         .ancestors()
         .take_while(|dir| dir.starts_with(root))
@@ -252,11 +256,6 @@ pub(crate) fn own_ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
         .collect();
     dirs.reverse();
     dirs
-}
-
-/// The closest folder at or above `cwd` with a `.git`.
-pub(crate) fn git_root(cwd: &Path) -> Option<&Path> {
-    cwd.ancestors().find(|dir| dir.join(".git").exists())
 }
 
 #[cfg(test)]

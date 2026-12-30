@@ -3,9 +3,11 @@
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
+
+use rho_local_ipc::current_uid;
 
 /// Why the daemon's files cannot be used.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -57,15 +59,6 @@ impl DaemonPathError {
     }
 }
 
-/// Creates `path` and its missing parents with mode 0700. An existing
-/// directory is left as it is.
-pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-}
-
 /// Creates `path` with mode 0700, or verifies an existing one is a real
 /// directory owned by this user and closed to everyone else.
 pub(crate) fn prepare_private_dir(path: &Path) -> Result<(), DaemonPathError> {
@@ -73,7 +66,7 @@ pub(crate) fn prepare_private_dir(path: &Path) -> Result<(), DaemonPathError> {
         path: path.to_path_buf(),
         message: error.to_string(),
     };
-    match create_private_dir(path) {
+    match rho_atomic_file::create_private_dir(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error(error)),
@@ -134,12 +127,6 @@ pub(in crate::daemon) fn open_log_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Flushes the directory `path`, so the files created, renamed, or removed
-/// in it stay that way across a crash.
-pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
-}
-
 /// Opens `path` for writing, emptied, creating it with mode 0600.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
@@ -148,12 +135,6 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
         .truncate(true)
         .mode(0o600)
         .open(path)
-}
-
-/// The effective uid of this process.
-pub(super) fn current_uid() -> u32 {
-    // SAFETY: `geteuid` takes no pointers, has no preconditions, and cannot fail.
-    unsafe { libc::geteuid() }
 }
 
 /// Which file a path names: equal identities are the same file, unchanged.

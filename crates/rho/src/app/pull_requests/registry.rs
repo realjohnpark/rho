@@ -18,10 +18,8 @@ use super::{
     gitlab::{GitLabForge, GITLAB},
     model::GITHUB,
 };
-use crate::{
-    config::{ForgeConfig, ForgeHost, ForgeProgram, ForgesConfig},
-    daemon::user_login::UserLogin,
-};
+use crate::config::{ForgeConfig, ForgeHost, ForgeProgram, ForgesConfig};
+use rho_host_process::user_login::UserLogin;
 
 /// Reads `[forges]` as `config.toml` has it now, or as it last had it while
 /// the file does not load.
@@ -72,7 +70,13 @@ impl ForgeRegistry {
 
     #[cfg(test)]
     pub(super) fn built_in(gh: Arc<dyn Forge>) -> Self {
-        Self::new(gh, Arc::new(UserLogin::new(None)))
+        Self::new(
+            gh,
+            Arc::new(UserLogin::new(
+                /*login*/ None,
+                crate::caller_context::SESSION_NAMES,
+            )),
+        )
     }
 
     fn new(gh: Arc<dyn Forge>, login: Arc<UserLogin>) -> Self {
@@ -105,6 +109,18 @@ impl ForgeRegistry {
         Self {
             config: Some(config),
             ..self
+        }
+    }
+
+    /// This registry with the entries the config has now, for one search that
+    /// asks of many repositories: each answer of `self` reads the config.
+    pub(crate) async fn as_of_now(&self) -> Self {
+        Self {
+            gh: Arc::clone(&self.gh),
+            builtins: self.builtins.clone(),
+            login: Arc::clone(&self.login),
+            config: None,
+            entries: Mutex::new(self.entries().await),
         }
     }
 

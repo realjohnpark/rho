@@ -37,14 +37,14 @@ use crate::{
         subagent_manager::{BackgroundChild, SubagentManager},
         triggers::{RunTurn, TriggerInbox},
     },
-    subagent::RunState,
     tools::{
         process::{LiveProcessSummary, ProcessManager, ProcessRole, State, STOP_GRACE},
         ui::SurfaceHost,
         workflow_tracker::{WorkflowRailSummary, WorkflowRunTracker},
     },
-    workflow::{RunLifecycle, WorkflowOutcome},
 };
+use rho_other_agents::subagent::RunState;
+use rho_workflow::{RunLifecycle, WorkflowOutcome};
 
 /// A loaded session's background work, read without its runtime's lock.
 pub(super) struct SessionBackground {
@@ -220,6 +220,15 @@ impl SessionBackground {
         )
     }
 
+    /// Whether work a turn started runs, also in a session nothing wakes.
+    pub(super) fn runs(&self) -> bool {
+        self.awaited().is_some_and(|awaited| awaited.running())
+            || self
+                .processes()
+                .is_some_and(|processes| processes.has_live_task())
+            || self.workflows.has_live(&self.session_id)
+    }
+
     /// What is left of the session's own work, of what it waits on.
     pub(super) fn left(&self) -> WorkLeft {
         self.awaited()
@@ -307,11 +316,26 @@ impl SessionBackground {
             .unwrap_or_else(PoisonError::into_inner);
         let sources = self.sources();
         let session = self.session_id.as_str();
+        #[cfg(target_os = "linux")]
+        let mut receipts = Vec::new();
         let processes = sources
             .processes
             .iter()
             .flat_map(ProcessManager::kept_summaries)
-            .map(|kept| {
+            .filter(|kept| {
+                if kept.helper && !kept.told {
+                    #[cfg(target_os = "linux")]
+                    history.track_process(&kept.summary.process_id);
+                    return false;
+                }
+                true
+            })
+            .map(|mut kept| {
+                if kept.helper {
+                    #[cfg(target_os = "linux")]
+                    receipts.push(kept.summary.process_id.clone());
+                    kept.summary.command = "background process".into();
+                }
                 let sighting = Sighting::new(process_work(kept.summary), kept.started)
                     .stop_asked(kept.stop_asked);
                 match (kept.told, kept.role) {
@@ -334,12 +358,14 @@ impl SessionBackground {
                     false => sighting.untold(LostKind::Task),
                 }
             });
-        history.observe(
-            &processes
-                .chain(workflows)
-                .chain(subagents)
-                .collect::<Vec<_>>(),
-        );
+        let sightings = processes
+            .chain(workflows)
+            .chain(subagents)
+            .collect::<Vec<_>>();
+        if history.observe(&sightings) {
+            #[cfg(target_os = "linux")]
+            history.retire_processes(&receipts);
+        }
     }
 
     /// Keeps the ends the agent was not told of for its next turn, as the idle
@@ -410,7 +436,8 @@ impl SessionBackground {
                     .find(|row| row.run_id == *run && row.is_live())
                     .ok_or_else(|| format!("no running workflow run '{run}'"))?;
                 let run_id = run.parse().map_err(|error| format!("{error}"))?;
-                let rho_home = crate::paths::rho_dir().map_err(|error| format!("{error:#}"))?;
+                let rho_home =
+                    rho_other_agents::paths::rho_dir().map_err(|error| format!("{error:#}"))?;
                 crate::app::workflow_cli::request_cancellation(&rho_home, run_id, row.lifecycle)
                     .await
                     .map(drop)
@@ -448,10 +475,9 @@ impl LoadedSession {
 }
 
 impl Sessions {
-    /// Starts `session`'s background watcher. Call once, as the session is
-    /// added.
-    pub(super) fn watch_background(&self, session: &Arc<LoadedSession>) {
-        let history = self.background_history.load(&session.id);
+    /// Starts `session`'s background watcher, which records in `history`.
+    /// Call once, as the session is added.
+    pub(super) fn watch_background(&self, session: &Arc<LoadedSession>, history: LoadHistory) {
         session.background.follow_in(history);
         let watcher = watch(Arc::downgrade(session));
         let dropped = session.background.dropped.clone();
@@ -559,6 +585,7 @@ async fn watch(session: Weak<LoadedSession>) {
             session.report_background();
             session.background.record();
             session.report_activity();
+            session.jobs.work_moved(&session.job);
             changes
         };
         changes.await;

@@ -300,7 +300,6 @@ mod tool_search;
 mod tree_actions;
 mod triggers_view;
 mod turn_prompt;
-mod unread_steers;
 mod usage_cost;
 mod view;
 mod view_composer;
@@ -365,8 +364,8 @@ use {
     crate::commands::{self, CommandId, CommandInvocation},
     crate::herdr::{HerdrReporter, HerdrState},
     crate::keybindings::Keybindings,
-    crate::permission::PermissionMode,
     crate::session::Session,
+    rho_other_agents::permission::PermissionMode,
     rho_providers::credentials::CredentialStore,
     rho_providers::model::{
         catalog::{self, LoginTarget, ModelSelection},

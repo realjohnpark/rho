@@ -27,10 +27,8 @@ use fs2::FileExt;
 use rho_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    app::session_control::NewsKey,
-    config_writer::{write_bytes_atomically_with_durability, WriteDurability},
-};
+use crate::app::session_control::NewsKey;
+use rho_atomic_file::{write_bytes_atomically_with_durability, WriteDurability};
 
 /// The store's directory under the rho home.
 pub(crate) const DIR: &str = "mcp-serve";
@@ -119,7 +117,7 @@ impl WatchStore {
     /// Takes the store's lock for as long as the file is held, creating
     /// the private directory first; `None` while another server holds it.
     pub(crate) fn lock(&self) -> anyhow::Result<Option<File>> {
-        crate::daemon::create_private_dir(&self.dir)
+        rho_atomic_file::create_private_dir(&self.dir)
             .with_context(|| format!("could not create {}", self.dir.display()))?;
         let path = self.lock_path();
         let file = OpenOptions::new()
@@ -171,7 +169,7 @@ impl WatchStore {
         let mut contents = serde_json::to_vec_pretty(file)?;
         contents.push(b'\n');
         write_bytes_atomically_with_durability(&path, &contents, WriteDurability::Durable)
-            .and_then(|()| crate::daemon::sync_dir(&self.dir))
+            .and_then(|()| rho_atomic_file::sync_dir(&self.dir))
             .with_context(|| format!("could not save {}", path.display()))
     }
 }
