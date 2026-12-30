@@ -1,0 +1,47 @@
+name: Try memory
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  memory:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [hole]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          set -euo pipefail; mkdir b
+          rel() { mkdir -p b/$2 r$2; u=https://github.com/matthewyjiang/rho/releases/download/rho-coding-agent-$1/rho-x86_64-unknown-linux-gnu.tar.gz; curl -fsSL -o r$2/t $u; curl -fsSL -o r$2/s $u.sha256; echo "$(grep -oE '^[0-9a-f]{64}' r$2/s)  r$2/t" | sha256sum -c -; tar xzf r$2/t -C r$2; cp "$(find r$2 -type f -name rho | head -1)" b/$2/rho; chmod 755 b/$2/rho; sha256sum b/$2/rho; b/$2/rho --version; }
+          get() { case $1 in v*) rel $1 $2; return;; esac; gh run download $1 -R realjohnpark/rho -n rho -D d$1; mkdir b/$2; mv d$1/rho b/$2/rho; mv d$1/rho*debug b/$2/rho.debug; chmod 755 b/$2/rho; sha256sum b/$2/rho; }
+          get 52466812188 n1; get 52688572136 new; [ -z '52663586807' ] || get '52663586807' fix
+          (sudo apt-get update -q && sudo apt-get install -yq elfutils) >/dev/null; sudo sysctl kernel.yama.ptrace_scope=0
+          cd memory; gcc -O2 -shared -fPIC -o cores.so cores.c; gcc -O2 -shared -fPIC -o slowflush.so slowflush.c -ldl; nproc; free -g | sed -n 2p; df -h /mnt / | cat
+      - run: |
+          set +e; ulimit -Sn 65536; ulimit -c 0; sudo mkdir -p /mnt/d; sudo chown "$USER" /mnt/d; B=$PWD/b; cd memory
+          run() { b=$1; shift; echo "#### $b $*"; timeout -k 5 7000 python3 memory.py /mnt/d/$1 $B/$b/rho "$@" 2>&1 | cut -c1-1700; pkill -KILL -f "^$B/"; sudo rm -rf /mnt/d/$1; sudo dmesg | grep -i "out of memory" | tail -n 2; }
+          part() { f=$1; b=$2; shift 2; echo "#### $f $b $*"; timeout -k 5 2300 python3 $f.py /mnt/d/$1 $B/$b/rho "$@" 2>&1 | cut -c1-400000; pkill -KILL -f "^$B/"; pkill -KILL -x sleep; sudo rm -rf /mnt/d/$1; }
+          [ ! -s $B/new/rho.debug ] || export DBGF=$B/new/rho.debug
+          case ${{ matrix.what }} in
+            hang-*) taskset -pc 0,1 $$; run new main;;
+            starve-*) n=${{ matrix.what }}; n=${n#starve-}; h=${n%%-*}; taskset -pc 0,1 $$; for i in $(seq $h); do sh -c 'while :; do :; done' & done; sleep 5; cat /proc/loadavg; case $n in *-f9g) DBGF=$B/n1/rho.debug run n1 f9g;; *) run new main;; esac;;
+            hold-*) taskset -pc 0,1 $$; DBGF=$B/n1/rho.debug run n1 f9g;;
+            send) for r in 1 2 3; do case $r in 2) k="new:main n1:f9g";; *) k="n1:f9g new:main";; esac; for x in $k; do part sendstall ${x%:*} ${x#*:}$r | tee -a /tmp/send.log; done; done; python3 sendsum.py /tmp/send.log || exit 1;;
+            send3) for r in 1 2 3; do case $r in 1) k="n1:f9g new:main fix:fix";; 2) k="fix:fix new:main n1:f9g";; 3) k="new:main fix:fix n1:f9g";; esac; for x in $k; do part sendstall ${x%:*} ${x#*:}$r | tee -a /tmp/send.log; done; done; python3 sendsum.py /tmp/send.log main; python3 sendsum.py /tmp/send.log fix || exit 1;;
+            stop3) for r in 1 2; do for x in n1:f9g new:main fix:fix; do part stopstall ${x%:*} ${x#*:}$r; done; done;;
+            swapin|swapback) for st in 60 7; do case ${{ matrix.what }} in swapin) o=n1; n=new;; *) o=new; n=n1;; esac; rm -rf $B/sw; mkdir $B/sw; cp $B/$o/rho $B/sw/rho; cp $B/$n/rho $B/sw/newrho; part stopstall sw ${{ matrix.what }}-stall$st restart=1 stall=$st swap=$B/sw/newrho; done;;
+            flush) part stopstall new mainflush restart=1 flushonly=1;;
+            stop1) for r in 1 2; do part stopstall new main$r; done;;
+            restart1) for r in 1 2; do part stopstall new main$r restart=1; done;;
+            hole) for r in 1 2; do for x in new:main n1:f9g; do part stopstall ${x%:*} ${x#*:}$r restart=1 only=busy; done; done;;
+            restart3) for x in n1:f9g new:main fix:fix; do part stopstall ${x%:*} ${x#*:}r1 restart=1; part stopstall ${x%:*} ${x#*:}flushonly restart=1 flushonly=1; done;;
+            stopstall) part stopstall n1 f9g; part stopstall new main;;
+            shells) for r in 1 2 3; do case $r in 2) k="new:main n1:f9g";; *) k="n1:f9g new:main";; esac; for x in $k; do part shellstart ${x%:*} ${x#*:}$r; done; done;;
+          esac
