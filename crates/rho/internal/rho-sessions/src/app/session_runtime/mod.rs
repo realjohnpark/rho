@@ -604,6 +604,12 @@ impl SessionRuntime {
         self.built.teardown().await;
     }
 
+    /// Never frees the conversation, for a process about to exit: freeing
+    /// many long ones takes seconds.
+    pub fn leak_conversation(&self) {
+        std::mem::forget(self.built.session.clone());
+    }
+
     /// Reports to the session's hooks that it ends with its prompt stopped
     /// for `reason`, as a failed run. A cancelled turn reports no session
     /// end, since an attended session goes on after it; a headless host,

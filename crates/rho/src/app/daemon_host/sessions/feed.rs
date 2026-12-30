@@ -747,6 +747,11 @@ impl Feed {
         self.settled.notify_waiters();
     }
 
+    /// Never frees the transcript, for a process about to exit.
+    pub(super) fn leak_transcript(&self) {
+        std::mem::forget(std::mem::take(&mut self.state().transcript));
+    }
+
     fn state(&self) -> MutexGuard<'_, FeedState> {
         // Each change completes before the lock is released except a push
         // that panicked mid-fan-out, which at worst leaves a subscriber
