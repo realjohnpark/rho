@@ -10,13 +10,11 @@ use rho_protocol::{
 };
 
 use super::{DaemonPhase, InFlight, LoadId, Record, Sighting, ENDED_PER_SESSION};
-use crate::{
-    app::{
-        lost_processes::{LostEnd, LostKind, LostProcess},
-        lost_subagents::{LostSubagent, SubagentEnd},
-        lost_work::LostWork,
-    },
-    subagent::RunState,
+use rho_other_agents::subagent::RunState;
+use rho_sessions::app::{
+    lost_processes::{LostEnd, LostKind, LostProcess},
+    lost_subagents::{LostSubagent, SubagentEnd},
+    lost_work::LostWork,
 };
 
 const LOAD: LoadId = LoadId(0);

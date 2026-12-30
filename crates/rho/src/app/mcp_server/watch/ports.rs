@@ -16,20 +16,17 @@ use super::{
     watcher::{Denied, End, FollowPort, Ports, Reconnect, Record, Unfollowed},
     Watches,
 };
-use crate::{
-    app::{
-        mcp_server::{
-            remotes::RemoteSet,
-            tokens::TokenSet,
-            webhooks::{WebhookSet, WebhookTarget},
-        },
-        mesh::addressed,
-        session_control::{
-            wait_arguments, Action, Connect, Follow, Followed, Limits, OutsideCaller, Reach,
-        },
+use crate::app::{
+    mcp_server::{
+        remotes::RemoteSet,
+        tokens::TokenSet,
+        webhooks::{WebhookSet, WebhookTarget},
     },
-    caller_context::CallerContext,
+    session_control::{Connect, Follow, Followed, OutsideCaller, Reach},
 };
+use rho_sessions::app::session_policy::Limits;
+use rho_sessions::session::command::{params::wait_arguments, Action};
+use rho_sessions::{caller_context::CallerContext, session::handles};
 
 /// Unix time, in seconds.
 fn unix_now() -> u64 {
@@ -53,7 +50,7 @@ impl ServerPorts {
     /// Whether the session is a machine's linked with this one, which the
     /// daemon's `wait` follows, as `<machine>:<id>` names it.
     fn on_linked_machine(&self) -> bool {
-        self.server.is_none() && addressed::split_qualified(self.key.1.as_str()).is_some()
+        self.server.is_none() && handles::split_qualified(self.key.1.as_str()).is_some()
     }
 
     /// Applies how the watch ended, unless it was replaced or removed

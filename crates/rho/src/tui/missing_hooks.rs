@@ -17,10 +17,8 @@ use super::{
     theme::Theme,
     App, Entry,
 };
-use crate::{
-    app::daemon_client::Daemon,
-    hooks::{HookReport, MissingHookView},
-};
+use crate::app::daemon_client::Daemon;
+use rho_sessions::hooks::{HookReport, MissingHookView};
 
 const SEE: &str = "/hooks";
 
@@ -71,7 +69,7 @@ impl MissingHooksOf {
 fn missing_in(file: rho_protocol::HooksFile) -> Vec<MissingHookView> {
     match file.status {
         HooksFileStatus::Invalid { error } => vec![MissingHookView {
-            path: crate::paths::display(&file.path),
+            path: rho_other_agents::paths::display(&file.path),
             error,
             may_block: true,
         }],

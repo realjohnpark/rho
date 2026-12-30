@@ -6,11 +6,8 @@ use rho_sdk::model::{ContentBlock, ImageContent, Message};
 use tokio::sync::mpsc;
 
 use super::{super::turn::DaemonView, commands::AgentCommands, unsent::UnsentPrompt};
-use crate::{
-    app::{session_events::ExternalEvents, starter_report::StarterReport},
-    cli_runtime::status_sink::RunObserver,
-    run_artifacts::AttachmentEvent,
-};
+use rho_other_agents::{cli_runtime::status_sink::RunObserver, run_artifacts::AttachmentEvent};
+use rho_sessions::app::{session_events::ExternalEvents, starter_report::StarterReport};
 
 /// The user message a steer the agent took saves as, if `event` shows one:
 /// its text and images, the only blocks a steer's content holds.
@@ -78,7 +75,7 @@ impl<'a> Told<'a> {
                     .iter()
                     .any(|event| matches!(event, wire::SessionEvent::UserMessage { .. }));
                 view.inserted(&events);
-                view.session.feed.publish(events);
+                view.publish(events);
                 // The run recorded its prompt: the turn began.
                 if prompt {
                     view.began();
@@ -89,6 +86,7 @@ impl<'a> Told<'a> {
                 // The run has met its adapter: its clients learn what it
                 // takes, images and steers, for this turn already.
                 view.session.engine();
+                view.session.join_turn();
                 // A prompt the journal hides begins its turn as it goes out.
                 view.began();
             }

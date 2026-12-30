@@ -3,16 +3,11 @@ use std::path::PathBuf;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
-use super::{Delivered, OwedWord, StarterNotice, Word, WordChange};
-use crate::{
-    app::{
-        daemon_host::jobs::{
-            JobId, JobRecord, JobRegistry, JobStore, TurnEnd, TurnRecord, WorkLeft,
-        },
-        mesh::addressed::Addressed,
-    },
-    caller_context::CallerContext,
+use super::{Delivered, OwedAs, OwedWord, StarterNotice, Word, WordChange};
+use crate::app::daemon_host::jobs::{
+    JobId, JobRecord, JobRegistry, JobStore, TurnEnd, TurnRecord, WorkLeft,
 };
+use rho_sessions::{app::session_address::Addressed, caller_context::CallerContext};
 
 /// One thing that happens to a reporting session's job.
 #[derive(Clone, Debug)]
@@ -211,14 +206,14 @@ fn a_reporting_sessions_word_is_kept_until_its_notice_is_delivered() {
                         registry
                             .stop_word(&id, &starter)
                             .map(|stopped| match stopped.stop {
-                                crate::app::peer_sessions::Stop::Unreported { answer } => {
+                                rho_sessions::app::peer_sessions::Stop::Unreported { answer } => {
                                     Some(answer)
                                 }
-                                crate::app::peer_sessions::Stop::Interrupted => None,
-                                crate::app::peer_sessions::Stop::Asking { ask } => {
+                                rho_sessions::app::peer_sessions::Stop::Interrupted => None,
+                                rho_sessions::app::peer_sessions::Stop::Asking { ask } => {
                                     panic!("{name}: asks {ask:?}, which no step does")
                                 }
-                                crate::app::peer_sessions::Stop::Held => {
+                                rho_sessions::app::peer_sessions::Stop::Held => {
                                     panic!("{name}: holds a message, which no step queues")
                                 }
                             });
@@ -337,4 +332,35 @@ fn a_prompters_notice_is_kept_beside_the_starters_until_each_is_delivered() {
 
         assert_eq!((owed(&starter), owed(&prompter)), expected, "{name}");
     }
+}
+
+// Covers: a turn that ended before it began still owes its end to a starter
+// that heard nothing of it: one its session reports to, or one that started the
+// interrupted turn it continues. A miss loses that starter's only notice.
+// Owner: daemon job registry.
+#[test]
+fn a_turn_that_never_began_forgets_only_who_its_prompt_answered() {
+    let home = TempDir::new().unwrap();
+    let jobs = JobRegistry::open(JobStore::open(home.path()).unwrap());
+    let starter = Addressed::Here(rho_sdk::SessionId::new());
+    let mut owed = Vec::new();
+    for (reports, continues) in [(false, false), (true, false), (false, true)] {
+        let session = rho_sdk::SessionId::new();
+        let mut job = JobRecord::new_session(JobId::generate(), PathBuf::from("/work"), session);
+        let turn = TurnRecord::starting(None);
+        let (id, turn_id) = (job.id.clone(), turn.id.clone());
+        job.turn = Some(turn);
+        jobs.register(job).unwrap();
+        jobs.set_reports_to(&id, reports.then_some(&starter));
+        jobs.owe_starter(&id, &turn_id, &starter);
+        if continues {
+            jobs.turn_began(&id, &turn_id, /*message*/ None);
+        }
+
+        jobs.forget_prompter(&id, &turn_id);
+
+        owed.push(jobs.owed_of(&id));
+    }
+    let kept = vec![(OwedAs::Starter, starter)];
+    assert_eq!(owed, [Vec::new(), kept.clone(), kept]);
 }

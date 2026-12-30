@@ -59,14 +59,13 @@ use super::{
     daemon_failure::DaemonFailure,
     daemon_options::change_failure,
     daemon_reports::ReportRefusal,
+    during_turn::Delivery,
     mcp_marks::McpMark,
     missing_hooks::MissingHooksOf,
 };
-use crate::app::{
-    daemon_client::{Daemon, Link},
-    SettingOrigins,
-};
-use crate::config::Config;
+use crate::app::daemon_client::{Daemon, Link};
+use rho_sessions::app::SettingOrigins;
+use rho_sessions::config::Config;
 pub(super) use settle::{Settle, SyncChange};
 
 mod calling_sessions;
@@ -779,6 +778,7 @@ impl DaemonRequests {
         &self,
         content: Vec<ContentBlock>,
         author: PromptAuthor,
+        delivery: Delivery,
         key: IdempotencyKey,
         pinned: Option<Arc<Link>>,
     ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<SessionPromptAnswer>>> {
@@ -787,6 +787,7 @@ impl DaemonRequests {
             .send(Request::InLine(InLine::Prompt(Prompt {
                 content,
                 author,
+                delivery,
                 key,
                 pinned,
                 refused: None,

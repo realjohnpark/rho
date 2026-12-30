@@ -1,6 +1,6 @@
 //! The grant a request brings a session, which the daemon holds on the
 //! session's job (#1780): what the session's turn may do through session
-//! control (`crate::caller_context`).
+//! control (`rho_sessions::caller_context`).
 //!
 //! A request names its grant, as the session-control core's do, or leaves it
 //! to its client's environment, as a person's `rho run --detach` inside a
@@ -24,11 +24,10 @@
 use rho_protocol::{ClientEnvironment, ErrorCode, RpcError, SessionGrant, SessionSetup};
 
 use super::{open::session_environment, LoadedSession};
-use crate::{
+use rho_other_agents::{ambient::Ambient, client_variables};
+use rho_sessions::{
     caller_context::{CallerContext, ENV_NAMES},
-    client_variables,
     hooks::{Presence, Watch},
-    session_environment::Ambient,
     workspace::{HooksSaid, ProjectTrust, ProjectTrusts},
 };
 

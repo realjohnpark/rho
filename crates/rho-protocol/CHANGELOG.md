@@ -1,5 +1,66 @@
 # Changelog
 
+## [1.40.0](https://github.com/matthewyjiang/rho/compare/rho-protocol-v1.39.0...rho-protocol-v1.40.0) (2026-12-30)
+
+
+### Features
+
+* **bot:** react and reply in the private chat ([#3410](https://github.com/matthewyjiang/rho/issues/3410)) ([769fcd9](https://github.com/matthewyjiang/rho/commit/769fcd91996c68f297ea24669d825169c5be5798))
+* **bot:** save custom looks and keep faces for older clients ([b9aaacb](https://github.com/matthewyjiang/rho/commit/b9aaacba9fa20948312613673be96fdc31af97ca))
+* **bot:** update the Discord picture when saving a look ([290f145](https://github.com/matthewyjiang/rho/commit/290f145ef1fec48c2ad32d9060153fe55177eb33))
+* **daemon:** keep safe file names on uploaded attachments ([#3361](https://github.com/matthewyjiang/rho/issues/3361)) ([047c0ac](https://github.com/matthewyjiang/rho/commit/047c0acf49b1e3b0faaa3117249da8b281b09889))
+* **sessions:** list what a person sees at once with the first page ([#3401](https://github.com/matthewyjiang/rho/issues/3401)) ([74627e8](https://github.com/matthewyjiang/rho/commit/74627e880d97baf105bf029a2aa0caa9803acd39)), refs [#3090](https://github.com/matthewyjiang/rho/issues/3090)
+
+
+### Bug Fixes
+
+* **protocol:** end a worktree list whose client is gone ([#3341](https://github.com/matthewyjiang/rho/issues/3341)) ([3f32472](https://github.com/matthewyjiang/rho/commit/3f32472b7c6433b5d054f89680d758d057001185))
+
+## [1.39.0](https://github.com/matthewyjiang/rho/compare/rho-protocol-v1.38.0...rho-protocol-v1.39.0) (2026-12-29)
+
+
+### Features
+
+* **daemon:** keep a shell running across device disconnects ([#3325](https://github.com/matthewyjiang/rho/issues/3325)) ([27074b2](https://github.com/matthewyjiang/rho/commit/27074b2da4e586ca0d0247cf54b62b2e7c4124d4))
+* **protocol:** list only the worktrees named, so deleting one checks no other ([#3295](https://github.com/matthewyjiang/rho/issues/3295)) ([3d96c95](https://github.com/matthewyjiang/rho/commit/3d96c953964c5814952082ac77babdad42955b20))
+* **protocol:** send answers as data, question and reply apart ([#3324](https://github.com/matthewyjiang/rho/issues/3324)) ([2659680](https://github.com/matthewyjiang/rho/commit/2659680a43bfd3e0c35b4559635e4f195118b535))
+* **sessions:** keep steers in the queue until the turn read them ([#3291](https://github.com/matthewyjiang/rho/issues/3291)) ([fd3a8d4](https://github.com/matthewyjiang/rho/commit/fd3a8d4e92b1b3be1b81d4deb426b1013f003e77))
+
+
+### Bug Fixes
+
+* **bot:** don't mark a silent turn of your Rho chat as unread ([#3330](https://github.com/matthewyjiang/rho/issues/3330)) ([217d899](https://github.com/matthewyjiang/rho/commit/217d8998404143fc82f842507221195d10294ce6))
+* **bot:** let the bot stay silent after its reminder in your Rho chat ([#3329](https://github.com/matthewyjiang/rho/issues/3329)) ([f0361ee](https://github.com/matthewyjiang/rho/commit/f0361ee2758f548430015f932c40102718792100))
+* **daemon:** don't open sessions a stop refuses anyway ([#3323](https://github.com/matthewyjiang/rho/issues/3323)) ([630733a](https://github.com/matthewyjiang/rho/commit/630733a85383dd5ce5dad7cbd419daa4fe7d4a3e))
+
+
+### Performance Improvements
+
+* **sessions:** acknowledge prompts once the target saves them ([#3313](https://github.com/matthewyjiang/rho/issues/3313)) ([ff992b8](https://github.com/matthewyjiang/rho/commit/ff992b8f372b685d49500ccc9a9089e2646577b2))
+
+## [1.38.0](https://github.com/matthewyjiang/rho/compare/rho-protocol-v1.37.0...rho-protocol-v1.38.0) (2026-12-28)
+
+
+### Features
+
+* **bot:** mark the owner's own Discord messages ([#3235](https://github.com/matthewyjiang/rho/issues/3235)) ([6a872b1](https://github.com/matthewyjiang/rho/commit/6a872b1250c05d24a400936cd66386ea7701aff7))
+* **daemon:** report the service's state in the daemon's status ([#3256](https://github.com/matthewyjiang/rho/issues/3256)) ([ada843e](https://github.com/matthewyjiang/rho/commit/ada843e30b5c01cb97f8509f3ee2e88c129f95c2))
+* **daemon:** say on a session's job whether the session is settled ([#3237](https://github.com/matthewyjiang/rho/issues/3237)) ([a863483](https://github.com/matthewyjiang/rho/commit/a863483cdfcdcf07b48f170eeb4e9cdee0c8bf26))
+* **daemon:** tell those who follow the jobs that the session list changed ([#3236](https://github.com/matthewyjiang/rho/issues/3236)) ([2c8a625](https://github.com/matthewyjiang/rho/commit/2c8a6257880189178fbc9c59ca0a074ed1e94904))
+* **protocol:** keep the person's order of pinned sessions and bots ([#3267](https://github.com/matthewyjiang/rho/issues/3267)) ([3ca0a0e](https://github.com/matthewyjiang/rho/commit/3ca0a0e6121214cda733787e416481c96f8b2e86))
+* **protocol:** say what workflow results and answers are about ([#3266](https://github.com/matthewyjiang/rho/issues/3266)) ([624d904](https://github.com/matthewyjiang/rho/commit/624d904a5a3e66e0041282e2e0af9d0e599a83d4))
+
+
+### Bug Fixes
+
+* **bot:** let replies, files and other bots ask for work ([#3271](https://github.com/matthewyjiang/rho/issues/3271)) ([188986e](https://github.com/matthewyjiang/rho/commit/188986e8831207a8d4ceef950315708d1fc0aef7))
+* **sessions:** show a session as done only once its work is over ([#3239](https://github.com/matthewyjiang/rho/issues/3239)) ([55cfca3](https://github.com/matthewyjiang/rho/commit/55cfca3eac962e65b3a00565b31a139fceaeb4a4))
+
+
+### Performance Improvements
+
+* **sessions:** list only the jobs of the sessions asked for ([#3241](https://github.com/matthewyjiang/rho/issues/3241)) ([e268fee](https://github.com/matthewyjiang/rho/commit/e268feee113b9a2f44a062f4ec7721516596d5d1))
+
 ## [1.37.0](https://github.com/matthewyjiang/rho/compare/rho-protocol-v1.36.0...rho-protocol-v1.37.0) (2026-12-27)
 
 

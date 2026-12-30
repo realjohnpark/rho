@@ -21,9 +21,9 @@ use super::{
     theme::Theme,
     App, HistoryScroll, HISTORY_MOUSE_SCROLL_LINES, HISTORY_SCROLLBAR_REVEAL_DURATION,
 };
-use crate::{
-    subagent,
-    tools::process::{Chunk, HostProcessView, LiveProcessSummary, Snapshot, State, Stream},
+use rho_other_agents::subagent;
+use rho_sessions::tools::process::{
+    Chunk, HostProcessView, LiveProcessSummary, Snapshot, State, Stream,
 };
 
 const FOOTER_HINT: &str = "↑↓ scroll · c copy · Esc back";

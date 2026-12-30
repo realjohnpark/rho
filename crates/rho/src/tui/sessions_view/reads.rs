@@ -39,7 +39,7 @@ pub(super) enum Update {
     /// The daemon changed a saved session as asked, so the list reads again.
     Changed,
     Deleted(SessionId),
-    /// Why the daemon refused what was asked.
+    /// Why the daemon refused what was asked, or does it otherwise.
     Refused(String),
     /// An answer the daemon did not take, and why.
     NotAnswered {
@@ -133,7 +133,7 @@ pub(super) fn read_preview(
     tokio::task::spawn_blocking(move || {
         // A file that does not read leaves the pane without a reply; opening
         // the session says why.
-        let reply = crate::session::Session::export_by_id(&workspace, session.as_str())
+        let reply = rho_sessions::session::Session::export_by_id(&workspace, session.as_str())
             .ok()
             .and_then(|export| {
                 export

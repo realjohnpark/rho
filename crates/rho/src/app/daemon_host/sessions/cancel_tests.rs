@@ -22,15 +22,12 @@ use super::{
     },
     CancelCause,
 };
-use crate::{
-    app::{
-        bot::Asker,
-        daemon_host::wire::session_to_wire,
-        prompt_content::{Prompt, PromptContext},
-        pull_requests::ScriptedForge,
-    },
+use crate::{app::daemon_host::wire::session_to_wire, daemon::Ending};
+use rho_bot::Asker;
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
+    app::prompt_content::{Prompt, PromptContext},
     caller_context::CallerContext,
-    daemon::Ending,
 };
 
 /// Bounds each wait on the daemon's own tasks; never the way a test syncs.

@@ -31,23 +31,19 @@ use tokio::sync::OwnedMutexGuard;
 use super::{
     being_deleted,
     engine::Engine,
-    marks,
+    marks::{self, Listing},
     reopen::{not_found, parse_session},
     stopping,
     store::{store_blocking, store_failed},
     writing, Held, Hold, LoadedSession, Owner, Sessions,
 };
-use crate::{
-    app::{
-        background_delivery::CountedWork,
-        daemon_host::jobs::{JobListing, SessionJob},
-        mesh::children::RemoteChildren,
-        session_runtime::CancelCause,
-    },
+use crate::app::{daemon_host::jobs::SessionJob, mesh::children::RemoteChildren};
+use rho_sessions::{
+    app::{background_delivery::CountedWork, session_runtime::CancelCause},
     session::{
         catalog::{self, CatalogError},
-        DeleteOptions, ExactDelete, NoSessionFound, Session as StoredSession, SessionOrigin,
-        SessionSummary,
+        DeleteOptions, ExactDelete, NoSessionFound, Session as StoredSession, SessionMark,
+        SessionOrigin, SessionSummary,
     },
     sqlite_support::extended_code,
 };
@@ -92,30 +88,32 @@ impl Sessions {
             _ => (Vec::new(), Vec::new()),
         };
         let jobs = self.jobs.clone();
-        let page = store_blocking("list the sessions", move || {
-            Ok(catalog::list(
-                cwd.as_deref(),
-                cursor.as_deref(),
-                limit,
-                &jobs.pruned_worktrees(),
-            ))
+        let (page, top) = store_blocking("list the sessions", move || {
+            let (cwd, pruned) = (cwd.as_deref(), jobs.pruned_worktrees());
+            let page = catalog::list(cwd, cursor.as_deref(), limit, &pruned);
+            Ok(page.map(|page| {
+                let top = match cursor {
+                    None => catalog::top_after(&page, &jobs.busy_sessions(), cwd, limit, &pruned),
+                    Some(_) => Vec::new(),
+                };
+                (page, top)
+            }))
         })
         .await?
         .map_err(catalog_failed("list the sessions"))?;
         catalog::reconcile_behind();
-        let seen = self
-            .jobs
-            .listing_of(page.sessions.iter().map(|summary| summary.id.as_str()));
-        Ok(SessionListDetailedResponse::new(
-            page.sessions
-                .into_iter()
-                .zip(seen)
-                .map(|(summary, seen)| summary_to_wire(summary, seen))
-                .collect(),
-            page.next_cursor,
-        )
-        .with_remote(remote)
-        .with_remote_by_holder(remote_by_holder))
+        let listed = page.sessions.len();
+        let rows: Vec<_> = page.sessions.into_iter().chain(top).collect();
+        let seen = self.listing_of(rows.iter().map(|summary| summary.id.as_str()));
+        let mut rows = rows
+            .into_iter()
+            .zip(seen)
+            .map(|(summary, seen)| summary_to_wire(summary, seen));
+        let sessions = rows.by_ref().take(listed).collect();
+        Ok(SessionListDetailedResponse::new(sessions, page.next_cursor)
+            .with_top(rows.collect())
+            .with_remote(remote)
+            .with_remote_by_holder(remote_by_holder))
     }
 
     /// Lists `children`, the sessions this daemon's sessions started on
@@ -144,9 +142,7 @@ impl Sessions {
         let page = listed
             .map_err(catalog_failed("list the sessions a session owns"))?
             .ok_or_else(|| not_found(&owner))?;
-        let seen = self
-            .jobs
-            .listing_of(page.sessions.iter().map(|summary| summary.id.as_str()));
+        let seen = self.listing_of(page.sessions.iter().map(|summary| summary.id.as_str()));
         let sessions = page
             .sessions
             .into_iter()
@@ -387,8 +383,8 @@ impl Sessions {
         gone.push(id.clone());
         gone.sort();
         gone.dedup();
+        self.forget_sessions(&gone.iter().collect::<Vec<_>>());
         for gone in &gone {
-            self.forget_session(gone);
             for bot in self.bots.all() {
                 bot.forget_session(gone);
             }
@@ -488,6 +484,12 @@ impl Sessions {
             wire::DeleteWork::Refuse => runtime.has_background_work(CountedWork::Results),
             wire::DeleteWork::Stop => false,
         };
+        if matches!(&runtime, Engine::Acp(turns) if turns.writer().is_some()) {
+            *slot = Some(runtime);
+            return Err(busy(
+                "the agent is still saving its last turn; try again once it finishes",
+            ));
+        }
         if refused {
             *slot = Some(runtime);
             return Err(busy(BACKGROUND_WORK));
@@ -524,7 +526,7 @@ impl Sessions {
         &self,
         target: &SessionId,
         mut taken: Vec<HeldToDelete>,
-        staged: Vec<crate::session::uploads::Retirement>,
+        staged: Vec<rho_sessions::session::uploads::Retirement>,
         unless_attached: bool,
     ) -> Result<Vec<Arc<LoadedSession>>, RpcError> {
         {
@@ -717,14 +719,14 @@ fn owned_as(origin: Option<SessionOrigin>) -> wire::OwnedAs {
     }
 }
 
-/// `summary` as a listed row, with what the job of its turns says of it
-/// (`JobRegistry::listing_of`).
+/// `summary` as a listed row, with what the daemon says of it beside
+/// (`Sessions::listing_of`).
 pub(super) fn summary_to_wire(
     summary: SessionSummary,
-    listing: JobListing,
+    listing: Listing,
 ) -> wire::DetailedSessionSummary {
     let engine = summary.runtime();
-    let bot_channel = crate::paths::rho_dir()
+    let bot_channel = rho_other_agents::paths::rho_dir()
         .ok()
         .and_then(|rho_home| summary.bot_channel(&rho_home))
         .map(|channel| channel.to_string());
@@ -745,24 +747,35 @@ pub(super) fn summary_to_wire(
         runs_on: _,
         mark,
     } = summary;
+    let Listing { job, finished_at } = listing;
+    let mark = SessionMark::shown(mark, finished_at, updated_at);
     let summary = wire::SessionSummary {
         session: wire::SessionId::new(id),
         cwd,
         added_dirs,
         title,
         // As plain text: an untitled session is labelled with its first.
-        first_user_message: first_user_message.as_deref().and_then(crate::title::label),
-        last_user_message: last_user_message.as_deref().and_then(crate::title::label),
+        first_user_message: first_user_message
+            .as_deref()
+            .and_then(rho_sessions::title::label),
+        last_user_message: last_user_message
+            .as_deref()
+            .and_then(rho_sessions::title::label),
         updated_at,
     };
     // `parent` on the wire, as `rho/session/new` names the session that
     // starts another.
     let parent = started_by.map(wire::SessionId::new);
+    let place = match &mark {
+        Some(SessionMark::Pinned { place, .. }) => place.clone(),
+        _ => None,
+    };
     wire::DetailedSessionSummary::new(summary, agent, parent, mark.map(marks::mark_to_wire))
+        .with_place(place)
         .on_engine(engine)
-        .with_seen(listing.seen)
-        .with_parent_address(listing.parent_address)
-        .with_started_by_machine(listing.started_by_machine)
+        .with_seen(job.seen)
+        .with_parent_address(job.parent_address)
+        .with_started_by_machine(job.started_by_machine)
         .with_bot_channel(bot_channel)
 }
 
@@ -794,7 +807,7 @@ impl LoadedSession {
     }
 
     /// Has the session's job show as `prompt`'s placeholder
-    /// ([`crate::title::placeholder`]) from the moment it queues, when it
+    /// ([`rho_sessions::title::placeholder`]) from the moment it queues, when it
     /// is the session's first, until a title replaces it, as a subagent
     /// run's job shows as its task; for good if none ever does. A session
     /// with a title or a message names itself already; one with neither

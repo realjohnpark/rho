@@ -46,10 +46,12 @@ use super::{
     reopen::parse_session,
     stopping, Held, LoadedSession, Sessions, TurnSlot,
 };
-use crate::{
-    agent::AgentRuntime,
+use crate::app::daemon_host::runtimes;
+use rho_other_agents::{
+    agent_runtime::AgentRuntime, permission::PermissionMode, runtime_options::RuntimeOptions,
+};
+use rho_sessions::{
     app::{
-        daemon_host::runtimes,
         session_options::{reasoning_from_wire, resolve_model, AuthPick},
         session_runtime::{
             AddDirError, CurrentModel, RewoundConversation, SelectNodeError, SessionRuntime,
@@ -58,8 +60,6 @@ use crate::{
         workspace_rewind::rewind_audit_text,
     },
     config::{AuthOrigin, Config},
-    permission::PermissionMode,
-    runtime_options::RuntimeOptions,
     session::tree::NodeId,
 };
 
@@ -632,9 +632,10 @@ impl Change {
             }
             Self::AddDirectory(path) => {
                 // Canonical, as the session compares the roots it has.
-                let dir = crate::added_dirs::resolve(&path, runtime.cwd(), /*home*/ None)
-                    .map_err(|error| invalid(format!("{error:#}")))?;
-                let notice = format!("added directory {}", crate::paths::display(&dir));
+                let dir =
+                    rho_sessions::added_dirs::resolve(&path, runtime.cwd(), /*home*/ None)
+                        .map_err(|error| invalid(format!("{error:#}")))?;
+                let notice = format!("added directory {}", rho_other_agents::paths::display(&dir));
                 return match runtime.add_dir(dir, config).await {
                     Ok(()) => Ok(Applied::Rows {
                         notice: Some(notice),

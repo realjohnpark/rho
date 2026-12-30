@@ -18,7 +18,7 @@ use std::{
 
 use same_file::Handle;
 
-pub(super) use crate::paths::LEADS;
+pub(super) use rho_other_agents::paths::LEADS;
 /// The rho home's folders whose direct children are sessions' own.
 const SESSION_ROOTS: [&str; 2] = [LEADS, "scratch"];
 
@@ -51,7 +51,7 @@ struct Made {
 impl Made {
     /// Whether `path` still leads to this folder, through no symlink.
     fn is_at(&self, path: &Path) -> bool {
-        crate::paths::canonicalize(path).is_ok_and(|resolved| resolved == path)
+        rho_other_agents::paths::canonicalize(path).is_ok_and(|resolved| resolved == path)
             && Handle::from_path(path).is_ok_and(|now| now == self.handle)
     }
 }
@@ -86,7 +86,7 @@ impl MadeFolders {
         if !of_sessions {
             return;
         }
-        let made = crate::paths::canonicalize(folder)
+        let made = rho_other_agents::paths::canonicalize(folder)
             .and_then(|path| Handle::from_path(&path).map(|handle| (path, handle)));
         match made {
             Ok((path, handle)) => {
@@ -128,7 +128,7 @@ impl MadeFolders {
         OpeningIn {
             folders: self,
             folder: folder.to_owned(),
-            _in_worktree: crate::worktree::opening(folder),
+            _in_worktree: rho_sessions::worktree::opening(folder),
         }
     }
 
@@ -168,8 +168,8 @@ impl MadeFolders {
     /// Whether any session is saved in workspace `folder`, by a rho outside
     /// the daemon too, which no job names. One that cannot be told counts.
     fn has_saved_session(&self, folder: &Path) -> bool {
-        let saved = crate::session::session_root_in(&self.rho_home)
-            .join(crate::session::workspace_key(folder));
+        let saved = rho_sessions::session::session_root_in(&self.rho_home)
+            .join(rho_sessions::session::workspace_key(folder));
         match std::fs::read_dir(saved) {
             Ok(mut entries) => entries.next().is_some(),
             Err(error) => error.kind() != io::ErrorKind::NotFound,
@@ -187,7 +187,7 @@ impl MadeFolders {
 pub(in crate::app::daemon_host) struct OpeningIn<'a> {
     folders: &'a MadeFolders,
     folder: PathBuf,
-    _in_worktree: crate::worktree::Opening,
+    _in_worktree: rho_sessions::worktree::Opening,
 }
 
 impl Drop for OpeningIn<'_> {

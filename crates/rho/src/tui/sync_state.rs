@@ -8,12 +8,13 @@
 
 use super::{
     daemon_requests::{Settle, SyncChange},
+    daemon_settings::DaemonSettings,
     settings_screen::status_label,
     App, Entry, InlineChoice, InlineChoicePending, PickerBadge, PickerBadgeTone, UiPicker,
 };
 use crate::{
     app::{
-        machines_cli::whose_value,
+        machines_client::labels::whose_value,
         machines_sync::{mode_allows, Allows, Decision, Setting, Standing, Unreadable, View},
     },
     tui::inline_choice::InlineChoiceOption,
@@ -112,7 +113,11 @@ impl App {
             SyncUpdate::SetUp { view, failure } => self.show_set_up(view, failure),
             SyncUpdate::Read(read) => {
                 let again = std::mem::take(&mut self.sync_read) == SyncRead::ReadingOld;
+                let known = (self.daemon_settings.as_ref()).and_then(DaemonSettings::sync);
                 match read {
+                    // Rebuilding the page would forget the first press of a
+                    // double click.
+                    Ok(view) if known == Some(&*view) => {}
                     Ok(view) => {
                         self.take_sync_reading(SyncReading::Read(view));
                         self.refresh_open_config_page();

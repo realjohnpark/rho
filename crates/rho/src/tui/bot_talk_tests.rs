@@ -40,22 +40,48 @@ fn past(end: PastEnd) -> SessionEvent {
 
 fn said(name: &str, text: &str, by: Speaker) -> Said {
     let (name, text) = (name.into(), text.into());
-    Said { name, text, by }
+    Said {
+        name,
+        text,
+        by,
+        post: None,
+    }
 }
 
 fn message(text: &str, by: Speaker) -> DaemonView {
     DaemonView::Said(said("Pip", text, by))
 }
 
+fn prompt() -> SessionEvent {
+    SessionEvent::UserMessage {
+        message: MessageId::new("p"),
+        content: Vec::new(),
+        steer: None,
+    }
+}
+
+/// What `event` says of a turn the person wrote in.
+fn unsent(talk: &mut BotTalk, event: &SessionEvent) -> Option<DaemonView> {
+    talk.heard(
+        &prompt(),
+        /*origin*/ None,
+        /*about*/ None,
+        /*prompt*/ None,
+    );
+    talk.unsent(event)
+}
+
 // Covers: a message shown as sent that was refused, or not shown at all
 // Owner: tui bot talk
 #[test]
 fn a_message_shows_once_it_is_sent() {
-    let mut talk = BotTalk::with(SavedTalk::chat_with("Pip"));
+    let mut talk = BotTalk::with(crate::tui::bot_talk::chat_with("Pip"));
     let mut calls = |id, text, status| talk.call(&call(id, text, status));
 
     assert_eq!(calls("1", Some("hi"), ToolStatus::Pending), Some(vec![]));
-    let shown = Some(vec![message("hi", Speaker::Bot)]);
+    let mut sent = said("Pip", "hi", Speaker::Bot);
+    sent.post = Some(Box::new(Post::new(ToolCallId::new("1"))));
+    let shown = Some(vec![DaemonView::Said(sent)]);
     assert_eq!(calls("1", None, ToolStatus::Completed), shown);
     assert_eq!(calls("2", Some("no"), ToolStatus::Pending), Some(vec![]));
     assert_eq!(calls("2", None, ToolStatus::Failed), None);
@@ -91,27 +117,27 @@ fn a_turn_that_sent_nothing_ends_with_what_the_model_wrote() {
             stop: AnswerStop::Command,
         },
     };
-    let mut talk = BotTalk::with(SavedTalk::chat_with("Pip"));
+    let mut talk = BotTalk::with(crate::tui::bot_talk::chat_with("Pip"));
     for event in [wrote("a", "first"), wrote("b", "se"), wrote("b", "cond")] {
-        assert_eq!(talk.unsent(&event), None);
+        assert_eq!(unsent(&mut talk, &event), None);
     }
     assert_eq!(
-        talk.unsent(&past(PastEnd::Answered)),
+        unsent(&mut talk, &past(PastEnd::Answered)),
         Some(message("second", Speaker::Unsent))
     );
     assert_eq!(
-        talk.unsent(&past(PastEnd::Answered)),
+        unsent(&mut talk, &past(PastEnd::Answered)),
         Some(message("", Speaker::Unsent))
     );
-    assert_eq!(talk.unsent(&past(PastEnd::Failed)), None);
-    talk.unsent(&wrote("d", "cut of"));
+    assert_eq!(unsent(&mut talk, &past(PastEnd::Failed)), None);
+    unsent(&mut talk, &wrote("d", "cut of"));
     assert_eq!(
-        talk.unsent(&past(PastEnd::TokenLimit)),
+        unsent(&mut talk, &past(PastEnd::TokenLimit)),
         Some(message("cut of", Speaker::Unsent))
     );
-    assert_eq!(talk.unsent(&command), None);
+    assert_eq!(unsent(&mut talk, &command), None);
     talk.call(&call("1", Some("hi"), ToolStatus::Completed));
-    assert_eq!(talk.unsent(&past(PastEnd::Answered)), None);
+    assert_eq!(unsent(&mut talk, &past(PastEnd::Answered)), None);
     let react = ToolCallUpdate {
         title: Some(REACT.to_owned()),
         raw_input: Some(json!({ "emoji": "👍" })),
@@ -119,7 +145,7 @@ fn a_turn_that_sent_nothing_ends_with_what_the_model_wrote() {
     };
     let shown = Some(vec![message("👍", Speaker::Reaction)]);
     assert_eq!(talk.call(&react), shown);
-    assert_eq!(talk.unsent(&past(PastEnd::Answered)), None);
+    assert_eq!(unsent(&mut talk, &past(PastEnd::Answered)), None);
     for (text, ends) in [
         ("It's out.", Some(message("It's out.", Speaker::Unsent))),
         ("", None),
@@ -127,8 +153,8 @@ fn a_turn_that_sent_nothing_ends_with_what_the_model_wrote() {
         let mut post = call("4", Some("hi"), ToolStatus::Completed);
         post.raw_input = Some(json!({ "destination": "100", "text": "hi" }));
         talk.call(&post);
-        talk.unsent(&wrote("e", text));
-        assert_eq!(talk.unsent(&past(PastEnd::Answered)), ends, "{text}");
+        unsent(&mut talk, &wrote("e", text));
+        assert_eq!(unsent(&mut talk, &past(PastEnd::Answered)), ends, "{text}");
     }
     let silent = Some(message("", Speaker::Unsent));
     for (does, ends) in [("createSurface", None), ("deleteSurface", silent)] {
@@ -140,7 +166,7 @@ fn a_turn_that_sent_nothing_ends_with_what_the_model_wrote() {
             ..call("3", None, ToolStatus::Completed)
         };
         assert_eq!(talk.call(&card), None);
-        assert_eq!(talk.unsent(&past(PastEnd::Answered)), ends, "{does}");
+        assert_eq!(unsent(&mut talk, &past(PastEnd::Answered)), ends, "{does}");
     }
 
     let whole = SessionEvent::TurnEnded {
@@ -150,13 +176,14 @@ fn a_turn_that_sent_nothing_ends_with_what_the_model_wrote() {
             stop: AnswerStop::EndTurn,
         },
     };
-    talk.unsent(&wrote("c", "before a tool"));
+    unsent(&mut talk, &wrote("c", "before a tool"));
     let shown = Some(message("in one piece", Speaker::Unsent));
-    assert_eq!(talk.unsent(&whole), shown);
+    assert_eq!(unsent(&mut talk, &whole), shown);
 
+    // In a channel, whoever began the turn.
     let mut talk = BotTalk::with(SavedTalk {
         channel: Some("agents".into()),
-        ..SavedTalk::chat_with("Pip")
+        ..crate::tui::bot_talk::chat_with("Pip")
     });
     talk.unsent(&wrote("a", "for the owner"));
     assert_eq!(
@@ -165,31 +192,195 @@ fn a_turn_that_sent_nothing_ends_with_what_the_model_wrote() {
     );
 }
 
-// Covers: a reaction under the bot's own message, what the person wrote to it
-// since, or an older @
+// Covers: the bot's notes to itself, in a turn that another session, Rho or
+// news of its work began, shown to the person as unsent messages; or its
+// answer to them lost since something else began the turn, or they acted on a
+// surface; or its note that nothing is needed, once it was reminded
+// Owner: tui bot talk
+#[test]
+fn only_a_turn_the_person_had_a_part_in_says_that_it_sent_nothing() {
+    let session = MessageOrigin::session(SessionId::new("s"), /*title*/ None);
+    let restart = MessageOrigin::rho(rho_protocol::RhoNotice::Restart);
+    let card = || SessionEvent::Card {
+        title: "Ready?".into(),
+        markdown: String::new(),
+        plain: String::new(),
+        tone: rho_protocol::CardTone::Neutral,
+        display: None,
+    };
+    let process = NotificationSubject::Process { id: "p1".into() };
+    let news = (card(), None, Some(process));
+    let answer = (card(), None, Some(NotificationSubject::Answer));
+    let reminder = (card(), None, Some(NotificationSubject::Reminder));
+    let from_session = (prompt(), Some(session), None);
+    let from_person = (prompt(), None, None);
+    let mut talk = BotTalk::with(crate::tui::bot_talk::chat_with("Pip"));
+    for (heard, joined) in [
+        (vec![news.clone()], false),
+        (vec![from_person.clone()], true),
+        (vec![from_person.clone(), reminder.clone()], false),
+        (vec![from_person.clone(), reminder, from_person], true),
+        // The turn before was theirs, this one isn't.
+        (vec![from_session.clone()], false),
+        (vec![(prompt(), Some(restart), None)], false),
+        (vec![from_session, (prompt(), None, None)], true),
+        (vec![news, answer], true),
+    ] {
+        for (event, origin, about) in &heard {
+            talk.heard(event, origin.as_ref(), about.as_ref(), /*prompt*/ None);
+        }
+        talk.unsent(&wrote("a", "Nothing new."));
+        let shown = joined.then(|| message("Nothing new.", Speaker::Unsent));
+        assert_eq!(talk.unsent(&past(PastEnd::Answered)), shown, "{heard:?}");
+    }
+}
+
+// Covers: a private reaction exposing a model note, or a reply hiding an unsent answer.
+// Owner: tui bot talk
+#[test]
+fn only_written_messages_need_an_answer() {
+    use rho_protocol::{AboutAuthor, PromptAbout, SearchLocation};
+    let post = SearchLocation::ToolCall {
+        id: ToolCallId::new("1"),
+    };
+    let reaction = PromptAbout::reaction(post.clone(), "Ready?", "👍");
+    let removed = PromptAbout::reaction_removed(post.clone(), "Ready?", "👍");
+    let reply = PromptAbout::reply(post, AboutAuthor::Bot, "Ready?");
+    let mut talk = BotTalk::with(chat_with("Pip"));
+    for (prompts, owed) in [
+        (vec![&reaction], false),
+        (vec![&removed], false),
+        (vec![&reply], true),
+        (vec![&reply, &reaction], true),
+    ] {
+        for about in prompts {
+            talk.heard(
+                &prompt(),
+                /*origin*/ None,
+                /*about*/ None,
+                Some(about),
+            );
+        }
+        talk.unsent(&wrote("a", "Not sent."));
+        let shown = owed.then(|| message("Not sent.", Speaker::Unsent));
+        assert_eq!(talk.unsent(&past(PastEnd::Answered)), shown);
+    }
+}
+
+fn lines(app: &App, entries: &[Entry]) -> Vec<String> {
+    let settings = app.info.runtime.history_render_settings(40, 0);
+    let (mut cache, mut lines) = (HistoryLineCache::default(), Vec::new());
+    let all = HistoryLineSlice {
+        start: 0,
+        count: 100,
+    };
+    cache.extend_visible_lines(entries, settings, all, &mut lines, &|_, _| Vec::new());
+    let text = |line: ratatui::text::Line<'_>| line.to_string().trim_end().to_owned();
+    lines.into_iter().map(text).collect::<Vec<_>>()
+}
+
+// Covers: reacting to an earlier message instead of a follow-up, or to the bot itself.
 // Owner: tui bot talk
 #[test]
 fn a_reaction_stands_under_the_message_that_asked() {
-    let row = |name, text, by| Entry::Said(said(name, text, by));
-    let mut rows = vec![
-        row("john", "@Pip is it done?", Speaker::Other),
-        row("Pip", "Yes.", Speaker::Bot),
-        row("john", "@Pip thanks", Speaker::Other),
-        row("Pip", "You're welcome.", Speaker::Bot),
-        Entry::User("and the docs?".into()),
-    ];
     let mut app = test_app();
-    app.history.set_entries(rows.clone());
-
+    app.show_bot_talk(Some(SavedTalk {
+        bot: "Pip".into(),
+        channel: Some("docs".into()),
+    }));
+    app.history.set_entries(vec![
+        Entry::Said(said("john", "@Pip thanks", Speaker::Other)),
+        Entry::User("and the docs?".into()),
+        Entry::Said(said("Pip", "All done.", Speaker::Bot)),
+    ]);
     app.insert_reaction(said("Pip", "👍", Speaker::Reaction));
+    assert_eq!(
+        lines(&app, app.history.entries()),
+        [
+            " john",
+            "   @Pip thanks",
+            "",
+            "   👍 Pip",
+            "",
+            " and the docs?",
+            "",
+            " Pip",
+            "   All done.",
+            ""
+        ]
+    );
+}
 
-    rows.insert(3, row("Pip", "👍", Speaker::Reaction));
-    let shown = |rows: &[Entry]| {
-        rows.iter()
-            .map(|row| format!("{row:?}"))
-            .collect::<Vec<_>>()
+// Covers: duplicate marks, a quote wrapping into the reply and losing a reaction to an unloaded post.
+// Owner: tui bot talk
+#[test]
+fn marks_stay_with_the_post_and_quotes_with_the_reply() {
+    use rho_protocol::{AboutAuthor, PromptAbout, SearchLocation};
+    let mut app = test_app();
+    app.show_bot_talk(Some(chat_with("Pip")));
+    let mut talk = BotTalk::with(chat_with("Pip"));
+    let sent = talk
+        .call(&call("1", Some("Ready?"), ToolStatus::Completed))
+        .unwrap();
+    let [DaemonView::Said(post)] = sent.as_slice() else {
+        panic!("missing post")
     };
-    assert_eq!(shown(app.history.entries()), shown(&rows));
+    app.insert_entry(&Entry::Said(post.clone()));
+    let post = SearchLocation::ToolCall {
+        id: ToolCallId::new("1"),
+    };
+    for emoji in ["👍", "🎉"] {
+        app.show_about(
+            format!("{emoji} to \"Ready?\""),
+            PromptAbout::reaction(post.clone(), "Ready?", emoji),
+        );
+    }
+    app.show_about(
+        "Go ahead.".into(),
+        PromptAbout::reply(post.clone(), AboutAuthor::Bot, "Ready?\nAll set."),
+    );
+    assert_eq!(
+        lines(&app, app.history.entries()),
+        [
+            " Pip",
+            "   Ready?",
+            "   You 🎉",
+            "",
+            " │ Ready? All set.",
+            " Go ahead.",
+            ""
+        ]
+    );
+    app.show_about(
+        "Took back 🎉".into(),
+        PromptAbout::reaction_removed(post, "Ready?", "🎉"),
+    );
+    app.show_about(
+        "👍 to an earlier message".into(),
+        PromptAbout::reaction(
+            SearchLocation::ToolCall {
+                id: ToolCallId::new("0"),
+            },
+            "Earlier",
+            "👍",
+        ),
+    );
+    app.insert_reaction(said("Pip", "👌", Speaker::Reaction));
+    assert_eq!(
+        lines(&app, app.history.entries()),
+        [
+            " Pip",
+            "   Ready?",
+            "",
+            " │ Ready? All set.",
+            " Go ahead.",
+            "",
+            "   👌 Pip",
+            "",
+            " 👍 to an earlier message",
+            ""
+        ]
+    );
 }
 
 // Covers: the bot's work shown among its messages, an error hidden with it,
@@ -198,7 +389,7 @@ fn a_reaction_stands_under_the_message_that_asked() {
 #[test]
 fn only_the_details_show_the_work() {
     let mut app = test_app();
-    app.show_bot_talk(Some(SavedTalk::chat_with("Pip")));
+    app.show_bot_talk(Some(crate::tui::bot_talk::chat_with("Pip")));
     let entries = [
         Entry::User("what's left?".into()),
         Entry::Reasoning(ReasoningEntry::new("hmm")),
@@ -209,18 +400,7 @@ fn only_the_details_show_the_work() {
         Entry::Said(said("Pip", "The docs again", Speaker::Unsent)),
         Entry::Error("no network".into()),
     ];
-    let lines = |app: &App| {
-        let settings = app.info.runtime.history_render_settings(40, 0);
-        let (mut cache, mut lines) = (HistoryLineCache::default(), Vec::new());
-        let all = HistoryLineSlice {
-            start: 0,
-            count: 100,
-        };
-        cache.extend_visible_lines(&entries, settings, all, &mut lines, &|_, _| Vec::new());
-        let text = |line: ratatui::text::Line<'_>| line.to_string().trim_end().to_owned();
-        lines.into_iter().map(text).collect::<Vec<_>>()
-    };
-
+    let lines = |app: &App| lines(app, &entries);
     let messages = lines(&app);
     assert_eq!(
         messages,

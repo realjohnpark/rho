@@ -9,7 +9,7 @@ use super::{
     buffer::{REPLAY_BUFFER_BYTES, SAVED_REPLAY_BUFFER_BYTES},
     Feed, ReplayedFrom, ResumeFrom, TURN_START_EVICTED,
 };
-use crate::{
+use rho_sessions::{
     app::{
         session_events::{LiveEvents, SavedTurn},
         session_runtime::SessionTools,
@@ -51,6 +51,7 @@ fn saved_texts(texts: &[&str]) -> Vec<ProjectedMessage> {
         .map(|text| ProjectedMessage {
             in_turn: true,
             message_origin: None,
+            about: None,
             output: None,
             origin: Some(DisplayRowOrigin {
                 node: NodeId::from_string(*text).unwrap(),
@@ -955,13 +956,16 @@ fn events_json_cannot_hold_are_dropped_live_and_saved() {
 
     // A saved read in a workspace whose path is not UTF-8 opens with a
     // location JSON cannot hold.
-    let config = crate::config::Config::default();
+    let config = rho_sessions::config::Config::default();
     let tool_set = AppToolSet::new(
+        crate::tools::sessions::host(),
         &config,
-        crate::diagnostics::RuntimeDiagnostics::new(&config),
-        crate::tools::sdk_registry::ToolSetOptions::new(crate::agent::AgentCapabilities::new(
-            [crate::agent::ToolCapability::ReadFile].into(),
-        )),
+        rho_sessions::diagnostics::RuntimeDiagnostics::new(&config, crate::usage::ledger()),
+        rho_sessions::tools::sdk_registry::ToolSetOptions::new(
+            rho_sessions::agent::AgentCapabilities::new(
+                [rho_sessions::agent::ToolCapability::ReadFile].into(),
+            ),
+        ),
     );
     let workspace = PathBuf::from(OsStr::from_bytes(b"/work/\xff"));
     let read = |id: &str| {
@@ -974,6 +978,7 @@ fn events_json_cannot_hold_are_dropped_live_and_saved() {
     let unsaved = |message| ProjectedMessage {
         in_turn: true,
         message_origin: None,
+        about: None,
         output: None,
         origin: None,
         message,
@@ -987,6 +992,7 @@ fn events_json_cannot_hold_are_dropped_live_and_saved() {
         ProjectedMessage {
             in_turn: true,
             message_origin: None,
+            about: None,
             output: None,
             origin: Some(DisplayRowOrigin {
                 node: NodeId::from_string("saved").unwrap(),

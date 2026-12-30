@@ -128,7 +128,7 @@ pub(super) fn resolve_markdown_image_path(path: &str, cwd: &Path) -> Option<Path
     let (base, named) = if let Some(rest) = path.strip_prefix("file://") {
         // Asked here too, as the URL parser folds the slashes after the host.
         let after_host = &rest[rest.find(['/', '\\'])?..];
-        if crate::paths::names_another_computer(Path::new(after_host)) {
+        if rho_sessions::paths::names_another_computer(Path::new(after_host)) {
             return None;
         }
         let named = url::Url::parse(path).ok()?.to_file_path().ok()?;
@@ -136,12 +136,12 @@ pub(super) fn resolve_markdown_image_path(path: &str, cwd: &Path) -> Option<Path
     } else if path.contains("://") {
         return None;
     } else if let Some(rest) = path.strip_prefix("~/") {
-        (crate::paths::home_dir()?, PathBuf::from(rest))
+        (rho_other_agents::paths::home_dir()?, PathBuf::from(rest))
     } else {
         (cwd.to_path_buf(), PathBuf::from(path))
     };
     // An absolute path replaces the base.
-    (!crate::paths::names_another_computer(&named)).then(|| base.join(named))
+    (!rho_sessions::paths::names_another_computer(&named)).then(|| base.join(named))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

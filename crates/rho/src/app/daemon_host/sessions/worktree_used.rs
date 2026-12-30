@@ -1,7 +1,6 @@
 //! What keeps a folder from every removal nobody asked for
 //! ([`Sessions::keeps_unasked`]): commits that nothing else names, and a
-//! session that worked in it lately, as the files git ignores go with it, and
-//! a session other than its owner can't open there again.
+//! session that worked in it lately, as the files git ignores go with it.
 //!
 //! When sessions worked in it is asked of the jobs, and of what is saved,
 //! which alone has a session run outside the daemon. Sessions open in a folder
@@ -28,8 +27,8 @@ use super::{
     worktree_folder::kept_by_changes,
     Sessions,
 };
-use crate::{
-    app::daemon_host::jobs::{unix_now, JobRecord, JobSubject, Presence, Removed},
+use crate::app::daemon_host::jobs::{unix_now, JobRecord, JobSubject, Presence, Removed};
+use rho_sessions::{
     session::Session as StoredSession,
     worktree::{
         git_dir_of, identify, is_opening_in, on_no_branch, survey, Allowed, Folder, Head, Made,
@@ -75,7 +74,7 @@ impl Sessions {
         });
         let (rho_home, folder) = (self.rho_home.clone(), path.to_owned());
         let saved = store_blocking("tell when sessions last worked in a worktree", move || {
-            let folder = crate::paths::canonicalize(&folder)?;
+            let folder = rho_other_agents::paths::canonicalize(&folder)?;
             let changed = StoredSession::changed_since(&rho_home, since)?;
             Ok(changed
                 .into_iter()
@@ -83,7 +82,7 @@ impl Sessions {
                 .any(|(_, workspace)| {
                     // As saved too: what it worked in may be gone since.
                     workspace.starts_with(&folder)
-                        || crate::paths::canonicalize(&workspace)
+                        || rho_other_agents::paths::canonicalize(&workspace)
                             .is_ok_and(|workspace| workspace.starts_with(&folder))
                 }))
         });

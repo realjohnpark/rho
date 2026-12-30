@@ -2,7 +2,7 @@
 //! another runtime, each turn: its session definition's text, how to write
 //! for rho's clients, how to use the tools of rho's the turn serves it, and
 //! the AGENTS.md files and skills it does not find itself
-//! ([`crate::prompt::agent_session`]).
+//! ([`rho_sessions::prompt::agent_session`]).
 //!
 //! A runtime that takes a resumed session's system prompt anew (agy) gets
 //! them as each run's system prompt. One that keeps the system prompt the
@@ -25,9 +25,9 @@
 
 use std::path::Path;
 
-use crate::{
+use rho_other_agents::cli_runtime::{after_compaction::AfterCompaction, PromptKind};
+use rho_sessions::{
     app::agent_binding::{ExternalLaunch, ResumedInstructions, SessionInstructions},
-    cli_runtime::{after_compaction::AfterCompaction, PromptKind},
     prompt::{agent_session::ServedToolGuide, UnreadInstructions},
 };
 
@@ -52,7 +52,7 @@ pub(super) fn instruct(
     artifacts: &Path,
     served: Option<&ServedToolGuide>,
 ) -> Instructed {
-    let home = crate::paths::home_dir();
+    let home = rho_other_agents::paths::home_dir();
     let SessionInstructions {
         text: instructions,
         resumed,
@@ -93,7 +93,7 @@ pub(super) fn instruct(
 
 /// Writes `text` to `path`, in the session's folder.
 fn write(path: &Path, text: &str) {
-    if let Err(error) = crate::config_writer::write_bytes_atomically(path, text.as_bytes()) {
+    if let Err(error) = rho_atomic_file::write_bytes_atomically(path, text.as_bytes()) {
         tracing::warn!(
             path = %path.display(),
             %error,
@@ -147,6 +147,6 @@ fn after_compaction(again: Option<String>, rereads: bool) -> Option<String> {
 fn updated(instructions: &str) -> String {
     format!(
         "rho updated your instructions for this session. They replace the ones it started with:\n\n{}",
-        crate::prompt::agent_session::in_prompt(instructions)
+        rho_sessions::prompt::agent_session::in_prompt(instructions)
     )
 }

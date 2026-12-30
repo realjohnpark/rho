@@ -26,11 +26,15 @@ use rmcp::{
 use serde_json::{Map, Value};
 
 use super::{check_url, Remote};
-use crate::{
-    app::{
-        mcp_server::lasts::Lasts,
-        session_control::{messaged, wait_arguments, Action, ControlError, WaitResult},
-    },
+use crate::app::{
+    mcp_server::lasts::Lasts,
+    session_control::{messaged, ControlError},
+};
+use rho_sessions::session::command::{
+    params::{wait_arguments, WaitResult},
+    Action,
+};
+use rho_sessions::{
     caller_context::CallerContext,
     tools::mcp::bearer_client::{connect_bearer, BearerError},
 };

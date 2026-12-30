@@ -33,6 +33,7 @@
 //! 5 it only deletes the files left.
 
 use std::{
+    ffi::OsStr,
     io,
     path::{Component, Path, PathBuf},
     sync::PoisonError,
@@ -54,15 +55,13 @@ use super::{
     worktree_used::used_at,
     Sessions,
 };
-use crate::{
-    app::daemon_host::{
-        jobs::{unix_now, JobRecord, JobSubject, Removed, RemovedWorktree},
-        wire::session_to_wire,
-    },
-    worktree::{
-        forget_all, identify, is_held_open, left_of, remove_tree, survey, Aside, Folder, Head,
-        NotForgotten, Survey, Unfit, Unowned, WorktreeError,
-    },
+use crate::app::daemon_host::{
+    jobs::{unix_now, JobRecord, JobSubject, Removed, RemovedWorktree},
+    wire::session_to_wire,
+};
+use rho_sessions::worktree::{
+    forget_all, identify, is_held_open, left_of, remove_tree, survey, Aside, Folder, Head,
+    NotForgotten, Survey, Unfit, Unowned, WorktreeError,
 };
 
 /// A folder nothing else checks, deletes or opens a session of its own in
@@ -81,6 +80,10 @@ impl Held<'_> {
         }
     }
 }
+
+/// Where processes work, looked up by the first check that asks. A list's
+/// checks share one: it reads every process, and a delete looks again.
+type Cwds = tokio::sync::OnceCell<Option<Vec<PathBuf>>>;
 
 /// What a check found a folder to be.
 pub(super) struct Checked {
@@ -132,14 +135,20 @@ enum Unforgotten {
 pub(super) type AtStep = std::sync::Mutex<Option<Box<dyn Fn(Step) + Send>>>;
 
 impl Sessions {
-    /// Every folder in the worktree directory, by name, with what deleting
-    /// it loses, and, when asked to `measure`, its size. Refused once the
+    /// Every folder in the worktree directory, or only those of `names`, by
+    /// name, with what deleting it loses, and, when asked to `measure`, its
+    /// size. Refused once the
     /// daemon stops: the checks remove nothing, and those of hundreds of
     /// folders would hold up its stop.
     pub(in crate::app::daemon_host) async fn list_worktree_folders(
         &self,
         measure: bool,
+        names: Option<&[String]>,
     ) -> Result<Vec<WorktreeFolder>, RpcError> {
+        let wanted = |name: &OsStr| match names {
+            Some(names) => names.iter().any(|asked| name == &**asked),
+            None => true,
+        };
         let failed = |error: io::Error| {
             RpcError::new(
                 ErrorCode::InternalError,
@@ -152,13 +161,17 @@ impl Sessions {
         let mut names = Vec::new();
         for entry in std::fs::read_dir(&root).map_err(failed)? {
             let entry = entry.map_err(failed)?;
-            if entry.file_type().map_err(failed)?.is_dir() && !Aside::is(&entry.path()) {
+            if wanted(&entry.file_name())
+                && entry.file_type().map_err(failed)?.is_dir()
+                && !Aside::is(&entry.path())
+            {
                 names.push(entry.file_name());
             }
         }
         names.sort();
+        let cwds = Cwds::new();
         let checks = join_all(names.into_iter().map(|name| {
-            let path = root.join(&name);
+            let (path, cwds) = (root.join(&name), &cwds);
             async move {
                 let checking = self.worktrees.checks.acquire().await;
                 let mut folder = match name.into_string() {
@@ -168,7 +181,7 @@ impl Sessions {
                         if !path.exists() {
                             return None;
                         }
-                        let checked = self.check_folder(&path, held.job()).await;
+                        let checked = self.check_folder_among(&path, held.job(), cwds).await;
                         self.describe_folder(name, &path, held.job(), checked)
                             .await?
                     }
@@ -189,7 +202,7 @@ impl Sessions {
                     // takes long.
                     drop(checking);
                     let _measuring = self.worktrees.sizes.acquire().await;
-                    folder.bytes = Some(crate::worktree::size(&path).await);
+                    folder.bytes = Some(rho_sessions::worktree::size(&path).await);
                 }
                 Some(folder)
             }
@@ -294,7 +307,10 @@ impl Sessions {
         std::fs::rename(path, &aside).map_err(not_renamed)?;
         self.reached(Step::SetAside);
         let mut again = found.clone();
-        let checked = match self.check_contents(path, &aside, &mut again).await {
+        let checked = match self
+            .check_contents(path, &aside, &mut again, &Cwds::new())
+            .await
+        {
             Ok(survey) if survey.seen == seen => Ok(()),
             Ok(survey) => Err(NotTaken::Changed(survey)),
             Err(why) => Err(NotTaken::Refused(why)),
@@ -458,7 +474,7 @@ impl Sessions {
         // What an older daemon left of a single worktree once git forgot it,
         // which it didn't mark: worktrees still in there are none of the
         // session's, and must not be recorded in place of its own.
-        let linked = crate::worktree::present(&deleted.join(".git"));
+        let linked = rho_sessions::worktree::present(&deleted.join(".git"));
         let linked = linked.map_err(|error| error.to_string())?;
         if matches!(recorded, Some(Removed::Worktree(_))) && !linked {
             self.sweep_later(deleted.to_owned());
@@ -541,7 +557,7 @@ impl Sessions {
     /// The worktree directory, canonical as the paths of the worktrees added
     /// there are; `None` before the first one is.
     fn worktree_root(&self) -> io::Result<Option<PathBuf>> {
-        match crate::paths::canonicalize(&self.worktrees.root) {
+        match rho_other_agents::paths::canonicalize(&self.worktrees.root) {
             Ok(root) => Ok(Some(root)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -597,6 +613,15 @@ impl Sessions {
     /// Checks the folder at `path`, which the caller holds and `job`'s
     /// session, if any, owns.
     pub(super) async fn check_folder(&self, path: &Path, job: Option<&JobRecord>) -> Checked {
+        self.check_folder_among(path, job, &Cwds::new()).await
+    }
+
+    async fn check_folder_among(
+        &self,
+        path: &Path,
+        job: Option<&JobRecord>,
+        cwds: &Cwds,
+    ) -> Checked {
         let unknown = |why| Checked {
             folder: None,
             unowned: None,
@@ -609,7 +634,7 @@ impl Sessions {
         self.reached(Step::Identified);
         let mut unowned = None;
         if let (Folder::Worktree(..), None) = (&found, job) {
-            unowned = match crate::worktree::read(path.to_owned()).await {
+            unowned = match rho_sessions::worktree::read(path.to_owned()).await {
                 Ok(read) => Some(read),
                 Err(error) => return unknown(refusal(error.into())),
             };
@@ -629,7 +654,7 @@ impl Sessions {
                 return unknown(why);
             }
         }
-        let deletion = self.check_contents(path, path, &mut found).await;
+        let deletion = self.check_contents(path, path, &mut found, cwds).await;
         Checked {
             folder: Some(found),
             unowned,
@@ -644,6 +669,7 @@ impl Sessions {
         path: &Path,
         at: &Path,
         found: &mut Folder,
+        cwds: &Cwds,
     ) -> Result<Survey, WorktreeRefusal> {
         if self.is_open_in(path) {
             return Err(WorktreeRefusal::InUse);
@@ -662,11 +688,18 @@ impl Sessions {
             }
             Folder::Worktree(..) | Folder::Leftover => {}
         }
-        match crate::process_cwds::scan().await {
+        let works_here = |cwds: &Vec<PathBuf>| {
+            cwds.iter()
+                .any(|cwd| cwd.starts_with(path) || cwd.starts_with(at))
+        };
+        match cwds.get_or_init(rho_sessions::process_cwds::scan).await {
             Some(cwds) => {
-                if cwds
-                    .iter()
-                    .any(|cwd| cwd.starts_with(path) || cwd.starts_with(at))
+                // A shared look may have met the git of this very check, which
+                // is done by now.
+                if works_here(cwds)
+                    && rho_sessions::process_cwds::scan()
+                        .await
+                        .is_none_or(|cwds| works_here(&cwds))
                 {
                     return Err(WorktreeRefusal::Occupied);
                 }
@@ -859,12 +892,12 @@ async fn no_longer_registered(path: &Path, job: &JobRecord) -> Result<(), Worktr
     // It was a folder of worktrees, of repositories below its origin: git
     // keeps none at the folder itself.
     let was_folder = matches!(job.removed_worktree(), Some(Removed::Folder(_)))
-        || !crate::worktree::in_repository(origin).await
-            && crate::worktree::holds_repositories(origin);
+        || !rho_sessions::worktree::in_repository(origin).await
+            && rho_sessions::worktree::holds_repositories(origin);
     if was_folder {
         return Ok(());
     }
-    let error = match crate::worktree::lists(origin, path).await {
+    let error = match rho_sessions::worktree::lists(origin, path).await {
         Ok(false) => return Ok(()),
         Ok(true) => format!(
             "its `.git` file is lost, but git still keeps the worktree; run `git worktree repair` in {}",
@@ -904,12 +937,13 @@ async fn removed_as(found: &Folder, job: &JobRecord) -> Option<Removed> {
             let found = async {
                 // Else it was a folder of worktrees, whose branches aren't
                 // known any more: one of them alone would be another folder.
-                let place = crate::worktree::place_in_repository(&worktree.origin).await?;
+                let place = rho_sessions::worktree::place_in_repository(&worktree.origin).await?;
                 if worktree.path.join(place) != job.workspace {
                     return Ok(None);
                 }
-                let tip = crate::worktree::tip_of(&worktree.origin, &worktree.branch).await?;
-                let git_dir = crate::worktree::git_dir_of(&worktree.origin).await?;
+                let tip =
+                    rho_sessions::worktree::tip_of(&worktree.origin, &worktree.branch).await?;
+                let git_dir = rho_sessions::worktree::git_dir_of(&worktree.origin).await?;
                 Ok::<_, WorktreeError>(tip.map(|commit| (commit, git_dir)))
             };
             match found.await {

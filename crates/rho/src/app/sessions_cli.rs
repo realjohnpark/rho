@@ -7,15 +7,21 @@ use std::{
     time::Duration,
 };
 
-use rho_protocol::{methods::SessionDelete, DeleteWork, SessionDeleteParams, SessionId};
+use rho_protocol::{
+    methods::{Method, SessionDelete, SessionRename},
+    DeleteWork, SessionDeleteParams, SessionId, SessionRenameParams,
+};
 use serde::Serialize;
 
-use super::daemon_cli::{self, Reach};
+use super::daemon_connect::{self, Reach};
 use crate::{
     cli::SessionsCommand,
     daemon::ConnectAs,
     export::{self, ExportWriteOptions},
-    presentation::label::{format_updated_ago, short_id},
+};
+use rho_other_agents::presentation::format_updated_ago;
+use rho_sessions::{
+    presentation::label::short_id,
     session::{is_cross_project, DeleteOptions, Session, SessionSummary},
 };
 
@@ -52,7 +58,7 @@ pub(super) async fn run(command: &SessionsCommand) -> anyhow::Result<()> {
             cleanup_missing_workspaces(*force, *yes).await?;
         }
         SessionsCommand::Rename { id_prefix, title } => {
-            rename_one(&cwd, id_prefix, &title.join(" "))?;
+            rename_one(&cwd, id_prefix, &title.join(" ")).await?;
         }
     }
     Ok(())
@@ -109,7 +115,7 @@ fn print_session_list(
                 .iter()
                 .map(|session| SessionListItem {
                     id: &session.id,
-                    cwd: crate::paths::display(&session.cwd),
+                    cwd: rho_other_agents::paths::display(&session.cwd),
                     created_at: session.created_at,
                     updated_at: session.updated_at,
                     message_count: session.message_count,
@@ -132,7 +138,7 @@ fn print_session_list(
         return Ok(());
     }
 
-    let now = export::now_unix_secs();
+    let now = rho_other_agents::subagent::unix_now_secs();
     let id_width = sessions
         .iter()
         .map(|session| short_id(&session.id).len())
@@ -148,7 +154,7 @@ fn print_session_list(
 
     for session in sessions {
         // `--json` keeps the messages as saved.
-        let title = crate::title::session_name(session)
+        let title = rho_sessions::title::session_name(session)
             .as_deref()
             .map(one_line)
             .unwrap_or_else(|| "(untitled)".into());
@@ -158,7 +164,7 @@ fn print_session_list(
                 "{:<id_width$}  {:<updated_width$}  {}  {}",
                 short_id(&session.id),
                 updated,
-                crate::paths::display(&session.cwd),
+                rho_other_agents::paths::display(&session.cwd),
                 title,
             );
         } else {
@@ -179,7 +185,8 @@ fn session_matches(session: &SessionSummary, query: &str) -> bool {
     let contains = |text: &str| text.to_ascii_lowercase().contains(&query);
     let message = |message: &Option<String>| {
         message.as_deref().is_some_and(|message| {
-            contains(message) || crate::title::label(message).is_some_and(|plain| contains(&plain))
+            contains(message)
+                || rho_sessions::title::label(message).is_some_and(|plain| contains(&plain))
         })
     };
     if contains(&session.id)
@@ -189,45 +196,58 @@ fn session_matches(session: &SessionSummary, query: &str) -> bool {
     {
         return true;
     }
-    contains(&crate::paths::display(&session.cwd))
+    contains(&rho_other_agents::paths::display(&session.cwd))
 }
 
-fn rename_one(cwd: &Path, id_prefix: &str, title: &str) -> anyhow::Result<()> {
+/// Saves the title, with or without a daemon, then has one that runs save it
+/// again, which tells its clients and names the session's job.
+async fn rename_one(cwd: &Path, id_prefix: &str, title: &str) -> anyhow::Result<()> {
     let updated = Session::set_title(cwd, id_prefix, title)?;
     println!(
         "renamed session {} ({}) to {}",
         short_id(&updated.id),
-        crate::paths::display(&updated.cwd),
+        rho_other_agents::paths::display(&updated.cwd),
         one_line(&updated.title),
     );
+    tell_daemon::<SessionRename>(&SessionRenameParams {
+        session: SessionId::new(updated.id),
+        title: updated.title,
+    })
+    .await;
     Ok(())
 }
 
-/// How long a delete waits for a daemon that does not answer. Not a
-/// measurement: one that runs answers in milliseconds, and nothing is lost
-/// when it does not.
+/// How long a command waits for a daemon that does not answer. Not a
+/// measurement: one that runs answers in milliseconds, and nothing saved is
+/// lost when it does not.
 const TELL_DAEMON_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Asks a daemon that runs for `M`, once the command did its own work on the
+/// saved sessions. Best effort: that work stands whatever the daemon answers.
+async fn tell_daemon<M: Method>(params: &M::Params) {
+    let tell = async {
+        let connection = daemon_connect::connect_with(Reach::Running, ConnectAs::Command).await;
+        if let Ok(connection) = connection {
+            let _ = connection.client.request::<M>(params).await;
+        }
+    };
+    let _ = tokio::time::timeout(TELL_DAEMON_TIMEOUT, tell).await;
+}
 
 /// Has a daemon that runs forget the sessions just deleted now, also after
 /// a failure, which may have deleted a session's children. Asked to delete
 /// a session nothing is saved under, it looks for every one deleted without
 /// it, so the request names a new id: a deleted one may also be saved in
-/// another workspace, whose session would go. Best effort: the daemon also
-/// looks by itself.
-async fn tell_daemon() {
-    let tell = async {
-        let connection = daemon_cli::connect_with(Reach::Running, ConnectAs::Command).await;
-        if let Ok(connection) = connection {
-            let params = SessionDeleteParams {
-                session: SessionId::new(rho_sdk::SessionId::new().as_str()),
-                unless_attached: true,
-                work: DeleteWork::Refuse,
-            };
-            // It answers that it found none.
-            let _ = connection.client.request::<SessionDelete>(&params).await;
-        }
-    };
-    let _ = tokio::time::timeout(TELL_DAEMON_TIMEOUT, tell).await;
+/// another workspace, whose session would go. The daemon also looks by
+/// itself.
+async fn tell_daemon_of_deletes() {
+    // It answers that it found none.
+    tell_daemon::<SessionDelete>(&SessionDeleteParams {
+        session: SessionId::new(rho_sdk::SessionId::new().as_str()),
+        unless_attached: true,
+        work: DeleteWork::Refuse,
+    })
+    .await;
 }
 
 /// Deletes the sessions `ids` name. Every id is resolved, and confirmed
@@ -263,7 +283,7 @@ async fn delete_sessions(cwd: &Path, ids: &[String], force: bool, yes: bool) -> 
         println!(
             "deleted session {} ({}){}{}",
             short_id(&deleted.id),
-            crate::paths::display(&deleted.cwd),
+            rho_other_agents::paths::display(&deleted.cwd),
             counted(deleted.deleted_child_sessions.len(), "child session"),
             counted(deleted.deleted_run_count, "related run"),
         );
@@ -272,11 +292,11 @@ async fn delete_sessions(cwd: &Path, ids: &[String], force: bool, yes: bool) -> 
         eprintln!(
             "could not delete session {} ({}): {}",
             short_id(&failure.id),
-            crate::paths::display(&failure.cwd),
+            rho_other_agents::paths::display(&failure.cwd),
             failure.error
         );
     }
-    tell_daemon().await;
+    tell_daemon_of_deletes().await;
     if !outcome.failures.is_empty() {
         anyhow::bail!(
             "could not delete {} of {} session(s)",
@@ -320,14 +340,14 @@ async fn cleanup_missing_workspaces(force: bool, yes: bool) -> anyhow::Result<()
         eprintln!(
             "could not delete session {} ({}): {}",
             short_id(&failure.id),
-            crate::paths::display(&failure.cwd),
+            rho_other_agents::paths::display(&failure.cwd),
             failure.error
         );
     }
 
     let deleted = outcome.deleted.len();
     if !outcome.failures.is_empty() {
-        tell_daemon().await;
+        tell_daemon_of_deletes().await;
         anyhow::bail!(
             "cleanup deleted {deleted} session(s), but {} failed",
             outcome.failures.len()
@@ -341,7 +361,7 @@ async fn cleanup_missing_workspaces(force: bool, yes: bool) -> anyhow::Result<()
     } else {
         println!("deleted {deleted} session(s) for missing workspace directories");
     }
-    tell_daemon().await;
+    tell_daemon_of_deletes().await;
     Ok(())
 }
 
@@ -349,7 +369,7 @@ fn confirm_missing_workspace_cleanup(
     directories: &BTreeMap<PathBuf, usize>,
     session_count: usize,
 ) -> anyhow::Result<()> {
-    if !crate::stdio::stdin_is_terminal() {
+    if !rho_sessions::stdio::stdin_is_terminal() {
         anyhow::bail!(
             "cleanup would delete {session_count} session(s) from {} missing workspace director{}; pass --yes to confirm",
             directories.len(),
@@ -358,7 +378,10 @@ fn confirm_missing_workspace_cleanup(
     }
     eprintln!("Sessions will be deleted for these missing workspace directories:");
     for (cwd, count) in directories {
-        eprintln!("  {}  ({count} session(s))", crate::paths::display(cwd));
+        eprintln!(
+            "  {}  ({count} session(s))",
+            rho_other_agents::paths::display(cwd)
+        );
     }
     eprint!("Delete {session_count} session(s)? [y/N] ");
     io::stderr().flush()?;
@@ -385,7 +408,7 @@ pub(super) fn resolve_candidate(cwd: &Path, id_prefix: &str) -> anyhow::Result<S
                     format!(
                         "  {}  {}",
                         short_id(&session.id),
-                        crate::paths::display(&session.cwd)
+                        rho_other_agents::paths::display(&session.cwd)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -401,17 +424,17 @@ pub(super) fn resolve_candidate(cwd: &Path, id_prefix: &str) -> anyhow::Result<S
 }
 
 fn confirm_cross_project(session: &SessionSummary) -> anyhow::Result<()> {
-    if !crate::stdio::stdin_is_terminal() {
+    if !rho_sessions::stdio::stdin_is_terminal() {
         anyhow::bail!(
             "session {} belongs to workspace {}; pass --yes to delete cross-project sessions without a prompt",
             short_id(&session.id),
-            crate::paths::display(&session.cwd)
+            rho_other_agents::paths::display(&session.cwd)
         );
     }
     eprint!(
         "Delete session {} from workspace {}? [y/N] ",
         short_id(&session.id),
-        crate::paths::display(&session.cwd)
+        rho_other_agents::paths::display(&session.cwd)
     );
     io::stderr().flush()?;
     let mut line = String::new();

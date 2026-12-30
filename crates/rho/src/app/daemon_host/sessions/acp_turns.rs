@@ -53,26 +53,28 @@ use super::{
     turn::{DaemonView, Ran},
     LoadedSession,
 };
-use crate::{
+use crate::app::daemon_host::{jobs::JobRecord, subagents::failure_kind, wire::state_event};
+use rho_other_agents::{
+    ambient::Ambient,
+    cli_runtime::{CliPrompt, PromptKind},
+    permission::PermissionMode,
+    run_artifacts::{AttachmentReader, PromptRecord},
+    subagent::{self, RunState, RunStatus, ATTACHMENT_FILE_NAME, RESULT_FILE_NAME},
+};
+use rho_sessions::{
     added_dirs::{saved_dirs, AddedDirs, METADATA_KEY},
     app::{
         agent_binding::ExternalAgent,
-        daemon_host::{jobs::JobRecord, subagents::failure_kind, wire::state_event},
         prompt_content::{Prompt, PromptContext},
         session_options::available_auths,
         session_runtime::{first_user_message, stamp_origin, TitleJob, TitleState},
         subagent_pool::ChildObserver,
         title_agent::TitleRequest,
     },
-    cli_runtime::{CliPrompt, PromptKind},
-    permission::PermissionMode,
-    run_artifacts::{AttachmentReader, PromptRecord},
     session::{
         tree::{MessageKey, ProjectedMessage},
         DeleteOptions, Session as StoredSession, SessionEngine, SessionOrigin, SessionProvenance,
     },
-    session_environment::Ambient,
-    subagent::{self, RunState, RunStatus, ATTACHMENT_FILE_NAME, RESULT_FILE_NAME},
 };
 
 mod attendance;
@@ -181,6 +183,8 @@ pub(super) struct AcpTurns {
     added_dirs: AddedDirs,
     /// The agent's status and attach journal.
     artifacts: PathBuf,
+    /// The previous run may still be writing these files after its turn ended.
+    writer: Option<tokio::sync::watch::Receiver<RunStatus>>,
     commands: AgentCommands,
     /// The conversation the file holds: each prompt, and each reply.
     history: Vec<Message>,
@@ -234,6 +238,7 @@ impl AcpTurns {
             added_dirs: AddedDirs::default(),
             commands: AgentCommands::in_folder(&artifacts),
             artifacts,
+            writer: None,
             history: Vec::new(),
             agent_session: None,
             prompted: false,
@@ -265,7 +270,7 @@ impl AcpTurns {
                 permission_mode,
                 ..
             } => (
-                artifacts.directory(&crate::paths::rho_dir()?),
+                artifacts.directory(&rho_other_agents::paths::rho_dir()?),
                 permission_mode,
             ),
             SessionEngine::Acp { .. } | SessionEngine::Unknown => {
@@ -308,6 +313,7 @@ impl AcpTurns {
             added_dirs: AddedDirs::default(),
             commands: AgentCommands::in_folder(&artifacts),
             artifacts,
+            writer: None,
             history,
             prompted: agent_session.is_some(),
             agent_session,
@@ -388,7 +394,7 @@ impl AcpTurns {
     }
 
     /// The runtime the agent runs on.
-    pub(super) fn runtime(&self) -> crate::agent::AgentRuntime {
+    pub(super) fn runtime(&self) -> rho_other_agents::agent_runtime::AgentRuntime {
         self.agent.runtime()
     }
 
@@ -404,7 +410,7 @@ impl AcpTurns {
     /// Rewires the tools the session serves its agent for its mode, with
     /// the classifier models of `config`, as a client set the mode (see
     /// [`ServedTools::reapply`]).
-    pub(super) async fn reapply_served_mode(&mut self, config: crate::config::Config) {
+    pub(super) async fn reapply_served_mode(&mut self, config: rho_sessions::config::Config) {
         if let Some(tools) = &mut self.tools {
             tools.reapply(self.agent.permission_mode(), config).await;
         }
@@ -653,13 +659,14 @@ impl AcpTurns {
         }
         Some(TitleJob::new(
             TitleRequest {
+                session_host: crate::tools::sessions::host(),
                 config,
                 config_path: session.settings.agent_path().to_path_buf(),
                 cwd: self.workspace.clone(),
                 added_dirs: self.added_dirs.clone(),
                 environment: session.environment.clone(),
                 session: self.id.clone(),
-                input: crate::title::session_input(first),
+                input: rho_sessions::title::session_input(first),
             },
             self.file.id().to_owned(),
         ))

@@ -5,50 +5,64 @@ use ratatui::{
 use rho_protocol::{QueuedMessage, SessionQueue};
 
 use super::*;
-use crate::presentation::label::plural;
 use crate::tui::{
     idle_input::HeldOrigin,
-    message_history::render_user_entry,
     render::{display_width, truncate_one_line},
     sent_message::sender_name,
     theme::Theme,
 };
+use rho_sessions::presentation::label::plural;
 
 /// How many rows each of the held turns, the steers and the queue shows.
 const MAX_VISIBLE_ITEMS: usize = 3;
 
 const FOCUSED_HINT: &str = "  ↑↓ select · Enter edit · Backspace remove · Esc close";
 
+/// [`FOCUSED_HINT`] on a message the person did not send.
+const REMOVE_HINT: &str = "  ↑↓ select · Backspace remove · Esc close";
+
 impl App {
     pub(in crate::tui) fn pending_input_height(&self) -> usize {
-        // Under a header each.
-        let section = |count: usize| match count {
-            0 => 0,
-            count => 1 + count.min(MAX_VISIBLE_ITEMS),
+        let selected = self.pending.input_panel().selected;
+        let section = |start, count| {
+            if count == 0 {
+                return 0;
+            }
+            let rows = visible(selected.saturating_sub(start), count);
+            let quotes = self
+                .pending_rows()
+                .skip(start + rows.start)
+                .take(rows.len())
+                .filter(|message| quote(message).is_some())
+                .count();
+            1 + rows.len() + quotes
         };
-        let listed = section(self.pending.steers()) + section(self.pending.queue().messages.len());
+        let steers = self.pending_steers();
+        let listed = section(0, steers) + section(steers, self.pending_rows().count() - steers);
         let hint = usize::from(listed > 0 && self.pending.input_panel().focused);
         self.held_turns.len().min(MAX_VISIBLE_ITEMS) + listed + hint
     }
 
     pub(in crate::tui) fn pending_input_lines(&mut self, width: usize) -> Vec<Line<'static>> {
         let mut lines = self.held_input_lines(width);
-        if self.pending.is_empty() {
+        let count = self.pending_rows().count();
+        if count == 0 {
             self.pending.input_panel_mut().focused = false;
             return lines;
         }
-        self.clamp_pending_input_selection(self.pending.len());
+        self.clamp_pending_input_selection(count);
         let PendingInputPanel { focused, selected } = *self.pending.input_panel();
         let keybindings = &self.info.runtime.keybindings;
         // On the first header; with the keys, the panel's own go below.
         let mut hint = (!focused).then(|| {
-            format!(
-                "{} edit · {} manage",
-                keybindings.edit_pending_input.chrome_label(),
-                keybindings.manage_pending_input.chrome_label()
-            )
+            let manage = keybindings.manage_pending_input.chrome_label();
+            if self.selects_anothers() {
+                return format!("{manage} manage");
+            }
+            let edit = keybindings.edit_pending_input.chrome_label();
+            format!("{edit} edit · {manage} manage")
         });
-        let steers = self.pending.steers();
+        let steers = self.pending_steers();
         if steers > 0 {
             let header = format!("  pending input · {}", plural(steers, "steer"));
             lines.push(header_line(
@@ -57,30 +71,43 @@ impl App {
                 Theme::text_strong(),
                 hint.take(),
             ));
-            for index in visible(selected, steers) {
-                lines.push(self.steer_line(width, index, index == selected));
+            let rows = visible(selected, steers);
+            for (index, message) in rows.clone().zip(self.pending_rows().skip(rows.start)) {
+                lines.extend(
+                    quote(message).map(|text| crate::tui::message_render::quote_line(text, width)),
+                );
+                lines.push(self.steer_line(width, message, index == selected));
             }
         }
         let queue = self.pending.queue();
-        if !queue.messages.is_empty() {
-            let (header, style) = queue_header(queue);
+        let after = count - steers;
+        if after > 0 {
+            let (header, style) = queue_header(queue, after);
             lines.push(header_line(width, &header, style, hint.take()));
             // A steer is selected otherwise, and the first goes next.
             let selected = selected.checked_sub(steers);
-            for index in visible(selected.unwrap_or(0), queue.messages.len()) {
+            let rows = visible(selected.unwrap_or(0), after);
+            for (index, message) in rows
+                .clone()
+                .zip(self.pending_rows().skip(steers + rows.start))
+            {
+                lines.extend(
+                    quote(message).map(|text| crate::tui::message_render::quote_line(text, width)),
+                );
                 lines.push(message_line(
                     width,
                     index + 1,
-                    &queue.messages[index],
+                    message,
                     selected == Some(index),
                 ));
             }
         }
         if focused {
-            lines.push(Line::styled(
-                truncate_one_line(FOCUSED_HINT, width),
-                Theme::dim(),
-            ));
+            let hint = match self.selects_anothers() {
+                true => REMOVE_HINT,
+                false => FOCUSED_HINT,
+            };
+            lines.push(Line::styled(truncate_one_line(hint, width), Theme::dim()));
         }
         lines
     }
@@ -107,34 +134,41 @@ impl App {
             .collect()
     }
 
-    /// Steer `index`, those the daemon has before those it does not.
-    fn steer_line(&self, width: usize, index: usize, selected: bool) -> Line<'static> {
-        let marker = if selected { "▸ " } else { "  " };
-        let accepted = self.pending.accepted_steering();
-        let (context, prompt) = match accepted.get(index) {
-            Some(steer) if steer.delivered => ("delivered", &steer.prompt),
-            Some(steer) => ("current run", &steer.prompt),
-            None => (
-                "sending",
-                &self.pending.steering_prompts()[index - accepted.len()],
-            ),
+    fn steer_line(&self, width: usize, message: &QueuedMessage, selected: bool) -> Line<'static> {
+        let context = if self.pending.is_delivered(message) {
+            "delivered"
+        } else {
+            "current run"
         };
-        // A steer shows its attachments as the composer labelled them.
-        let prompt = render_user_entry(&prompt.display_prompt, &prompt.media);
         pending_item_line(
             width,
-            marker,
+            if selected { "▸ " } else { "  " },
             "STEER",
             context,
-            &prompt,
+            &whole_line(message),
             Theme::warning(),
             selected,
         )
     }
 }
 
-/// What the queue waits for, and how many when not all show.
-fn queue_header(queue: &SessionQueue) -> (String, Style) {
+fn quote(message: &QueuedMessage) -> Option<&str> {
+    let about = message.about.as_deref()?;
+    matches!(about.act, rho_protocol::AboutAct::Reply).then_some(&about.text)
+}
+
+/// `message` as a steer's row says it.
+fn whole_line(message: &QueuedMessage) -> String {
+    let attachments =
+        (message.attachments > 0).then(|| plural(message.attachments as usize, "attachment"));
+    let text = (!message.text.is_empty()).then(|| message.text.clone());
+    let parts: Vec<_> = text.into_iter().chain(attachments).collect();
+    parts.join(" · ")
+}
+
+/// What the `count` messages for later wait for, and how many when not all
+/// show.
+fn queue_header(queue: &SessionQueue, count: usize) -> (String, Style) {
     if let Some(problem) = &queue.problem {
         return (format!("  {problem}"), Theme::error());
     }
@@ -143,7 +177,6 @@ fn queue_header(queue: &SessionQueue) -> (String, Style) {
     } else {
         "After this turn"
     };
-    let count = queue.messages.len();
     let header = if count > MAX_VISIBLE_ITEMS {
         format!("  {waits_for} · {count} messages")
     } else {

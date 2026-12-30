@@ -1,5 +1,5 @@
 //! What the agent of a session a person attends asks them during a turn
-//! ([`crate::acp_runtime::person`]), as the session's input requests: a
+//! ([`rho_other_agents::acp_runtime::person`]), as the session's input requests: a
 //! tool approval, a plan approval, or questions, which any client answers
 //! with `rho/session/answer` as it would Rho's own. The turn's end
 //! withdraws whatever is still open, and the agent withdraws an ask of its
@@ -41,12 +41,14 @@ use super::{
     budget::ModelSlot,
     LoadedSession,
 };
-use crate::{
+use rho_other_agents::{
     acp_runtime::person::{Asked, AskedCall, PersonAnswer, PersonAsk},
+    permission::PermissionMode,
+};
+use rho_sessions::{
     app::session_runtime::{
         ApprovalId, PlanApprovalId, PlanApprovalRequest, SessionEvent, TurnControl,
     },
-    permission::PermissionMode,
     tools::plan_exit::PlanExitDecision,
 };
 
@@ -263,7 +265,7 @@ impl TurnAsks {
 
     /// Tells the agent the person approved its `plan`: it leaves plan mode,
     /// and the person hears it did
-    /// ([`crate::acp_runtime::person::Heard::LeftPlan`]).
+    /// ([`rho_other_agents::acp_runtime::person::Heard::LeftPlan`]).
     pub(super) fn tell(&self, plan: ApprovedPlan) {
         self.hand_back(plan.waiter, PersonAnswer::Allow);
     }

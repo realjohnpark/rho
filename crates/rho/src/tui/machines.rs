@@ -3,7 +3,7 @@
 //!
 //! The pages are `/config`'s ([`ConfigPage`]), built by `machines_pages`
 //! from what this module keeps; `machines_linking` links a machine. The
-//! work is `app::machines_cli`'s, as `rho machines` does it, and runs as
+//! work is `app::machines_client`'s, as `rho machines` does it, and runs as
 //! background tasks on the daemon connection the settings use. The daemon
 //! doesn't tell of links that change, so they are read when a page opens
 //! and after each change.
@@ -26,13 +26,15 @@ use super::{
     text_input::{TextInput, TextInputTarget},
     App, ComposerMode, Entry, InlineChoice, InlineChoiceModal, InlineChoicePending, UiPicker,
 };
-use crate::{
-    app::{
-        daemon_client::Link,
-        machines_cli::{self, LinkCode, LinkFailure, OfferedKey, Others},
+use crate::app::{
+    daemon_client::Link,
+    machines_client::{
+        host_key::OfferedKey,
+        join::Others,
+        steps::{self, LinkCode, LinkFailure},
     },
-    control_chars::{escape_controls, LineBreaks},
 };
+use rho_other_agents::control_chars::{escape_controls, LineBreaks};
 
 /// How soon the page reads the machines again while one is connecting: a
 /// person watches it, and each read, with the one of what syncs, asks only
@@ -210,7 +212,7 @@ impl App {
             MachinesTask::List,
             async move |link| {
                 tokio::time::sleep(delay).await;
-                let listed = machines_cli::list(link.client()).await;
+                let listed = steps::list(link.client()).await;
                 listed.map_err(|error| error.to_string())
             },
             MachinesOutput::Listed,
@@ -442,9 +444,9 @@ impl App {
         self.spawn_machines(
             MachinesTask::Change,
             async move |link| {
-                machines_cli::change_access(link.client(), &name, &update)
+                steps::change_access(link.client(), &name, &update)
                     .await
-                    .map(|()| format!("changed what {name} may do"))
+                    .map(|_| format!("changed what {name} may do"))
                     .map_err(|error| error.to_string())
             },
             MachinesOutput::Changed,
@@ -535,7 +537,7 @@ impl App {
                     self.spawn_machines(
                         MachinesTask::Change,
                         async move |link| {
-                            let there = machines_cli::unlink_machine(link.client(), &name, &id)
+                            let there = steps::unlink_machine(link.client(), &name, &id)
                                 .await
                                 .map_err(|error| error.to_string())?;
                             Ok::<_, String>(if there {
@@ -570,7 +572,7 @@ fn folders(text: &str) -> Result<Vec<PathBuf>, String> {
     if words.is_empty() {
         return Err("enter at least one".into());
     }
-    let home = crate::paths::home_dir();
+    let home = rho_other_agents::paths::home_dir();
     (words.into_iter())
         .map(|word| {
             let under = match word.as_str() {

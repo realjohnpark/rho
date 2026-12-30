@@ -62,10 +62,10 @@ use rho_protocol::{
 };
 use tokio::sync::Notify;
 
-use crate::{
+use rho_sessions::{
     app::{
-        pull_requests::unix_ms,
         session_events::{defer, FeedEvent, SavedTranscript, SavedTurn},
+        unix_ms,
     },
     tools::ui::SurfaceViewer,
 };
@@ -766,10 +766,10 @@ fn first_message(mut events: impl Iterator<Item = FeedEvent>) -> Option<String> 
 
 /// What a user message of `content` names an untitled session as: its
 /// first line, as plain text, as the job list shows an untitled child
-/// ([`crate::title::placeholder`]); `None` when it has no text, as an
+/// ([`rho_sessions::title::placeholder`]); `None` when it has no text, as an
 /// image alone.
 pub(super) fn message_name(content: &[wire::ContentBlock]) -> Option<String> {
-    crate::title::placeholder(&message_text(content))
+    rho_sessions::title::placeholder(&message_text(content))
 }
 
 /// The text of a user message of `content`: its text blocks, a line apart.
@@ -803,8 +803,9 @@ impl FeedState {
 
     /// Whether Rho's own loop runs the session, not another agent runtime.
     fn run_by_rho(&self) -> bool {
-        self.engine
-            .is_none_or(|engine| engine.runtime == crate::agent::AgentRuntime::Rho)
+        self.engine.is_none_or(|engine| {
+            engine.runtime == rho_other_agents::agent_runtime::AgentRuntime::Rho
+        })
     }
 
     /// The tool output a client that asks `asked` gets left out.

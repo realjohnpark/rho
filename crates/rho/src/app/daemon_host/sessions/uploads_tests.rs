@@ -3,22 +3,20 @@ use std::{collections::BTreeSet, fs, future::pending, path::Path, time::Duration
 use pretty_assertions::assert_eq;
 use rho_protocol::{
     self as wire,
-    methods::{UploadAbort, UploadBegin, UploadFinish, UploadWrite},
+    methods::{NamedUploadFile, UploadAbort, UploadBegin, UploadFinish, UploadWrite},
     BuildId, Client, ClientHello, ClientInfo, DaemonFeature, DaemonInfo, HostService, RestartCost,
-    UploadChunk, UploadDigest, UploadError, UploadFile, UploadSource,
+    UploadBeginParams, UploadChunk, UploadDigest, UploadError, UploadFile, UploadSource,
 };
 use tempfile::TempDir;
 
 use super::super::test_sessions::{load, Load};
 use super::*;
-use crate::app::{
-    daemon_host::{
-        jobs::{JobRegistry, JobStore},
-        wire::session_to_wire,
-    },
-    pull_requests::ScriptedForge,
+use crate::app::daemon_host::{
+    jobs::{JobRegistry, JobStore},
+    wire::session_to_wire,
 };
 use crate::daemon::Ending;
+use rho_pull_requests::ScriptedForge;
 
 struct Receiver(Service);
 impl wire::SettingsService for Receiver {}
@@ -139,10 +137,12 @@ async fn publication_belongs_to_the_session_not_the_connection() {
             .unwrap();
         drop(client);
         assert_eq!(files.len(), 3);
+        assert!(Path::new(files[0].path.as_str()).ends_with("00000000.bin"));
         for (slot, expected) in files.iter().zip([&[][..], &binary, &[]]) {
             let path = Path::new(slot.path.as_str());
             assert!(path.starts_with(
-                crate::paths::without_verbatim_prefix(sessions.rho_home.clone()).join("uploads")
+                rho_other_agents::paths::without_verbatim_prefix(sessions.rho_home.clone())
+                    .join("uploads")
             ));
             assert_eq!(
                 url::Url::parse(&slot.uri).unwrap().to_file_path().unwrap(),
@@ -346,7 +346,13 @@ async fn eviction_wins_before_publication() {
     let caller = Caller::new(ConnectionId::new(1), client_info());
     let service = Service(Arc::downgrade(&sessions));
     let upload = service
-        .begin(caller.clone(), manifest(&session, 0))
+        .begin_named(
+            caller.clone(),
+            NamedUploadBeginParams::new(
+                session_to_wire(session.id.clone()),
+                vec![NamedUploadFile::new(0)],
+            ),
+        )
         .await
         .unwrap()
         .upload;
@@ -450,7 +456,13 @@ async fn cancellation_and_commit_have_exactly_one_winner() {
     let service = Service(Arc::downgrade(&sessions));
     for cancel_first in [true, false] {
         let upload = service
-            .begin(caller.clone(), manifest(&session, 0))
+            .begin_named(
+                caller.clone(),
+                NamedUploadBeginParams::new(
+                    session_to_wire(session.id.clone()),
+                    vec![NamedUploadFile::new(0)],
+                ),
+            )
             .await
             .unwrap()
             .upload;
@@ -573,11 +585,11 @@ async fn incomplete_cleanup_does_not_refund_the_charge() {
         .unwrap();
     done.cancelled().await;
     assert!(client.request::<UploadBegin>(&params).await.is_err());
-    let mut inventory = crate::session::uploads::Inventory::default();
+    let mut inventory = rho_sessions::session::uploads::Inventory::default();
     assert!(inventory.refresh(&sessions.rho_home, |n| n + 1).is_err());
     staging.rmdir("obstacle").unwrap();
     drop(staging);
-    crate::session::uploads::reconcile(&sessions.rho_home).unwrap();
+    rho_sessions::session::uploads::reconcile(&sessions.rho_home).unwrap();
     assert!(dir.names().unwrap().is_empty());
 }
 
@@ -777,7 +789,7 @@ async fn retirement_failure_does_not_veto_restart_or_remove_saved_files() {
         if defer {
             assert!(marker(&sessions, &unsaved).is_file());
             fs::remove_dir(obstacle).unwrap();
-            crate::session::uploads::reconcile(&sessions.rho_home).unwrap();
+            rho_sessions::session::uploads::reconcile(&sessions.rho_home).unwrap();
         }
         assert_eq!(fs::read(&paths[0]).unwrap(), [42]);
         assert_eq!(paths[1].exists(), denied);
@@ -846,7 +858,7 @@ async fn retirement_precedes_stop_and_only_applies_to_upload_owners() {
         .start_turn(
             &session.job,
             TurnRecord::starting(/*key*/ None),
-            crate::caller_context::CallerContext::ROOT,
+            rho_sessions::caller_context::CallerContext::ROOT,
         )
         .unwrap();
     let cancel = session.turn().cancel.clone();

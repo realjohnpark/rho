@@ -1,4 +1,4 @@
-//! The machine's bot as its sessions see it (see `crate::app::bot`).
+//! The machine's bot as its sessions see it (see `rho_bot`).
 
 use std::{
     future::Future,
@@ -22,18 +22,20 @@ use super::{
     reopen::{parse_session, saved_workspace, FirstTurn},
     ForgeRegistry, LoadedSession, Sessions,
 };
-use crate::{
-    agent::{BOT_AGENT_ID, LEAD_AGENT_ID},
-    app::{
-        bot::{Asker, BotRegistry, BotSession, Bots, ChannelSession, Refused},
-        session_runtime::SessionRuntime,
-    },
+use rho_bot::paths::{bot_address, bot_place, BotPlace, BotRoot};
+use rho_bot::{Asker, BotRegistry, BotSession, Bots, ChannelSession, Refused};
+use rho_sessions::agent::{BOT_AGENT_ID, LEAD_AGENT_ID};
+use rho_sessions::{
+    app::session_runtime::SessionRuntime,
     caller_context::CallerContext,
     credential_store::UntrackedCredentialStore,
     hooks::{Presence, Watch},
-    paths::{bot_address, bot_place, BotPlace, BotRoot},
+};
+use rho_sessions::{
+    prompt::{HostPrompt, HostPromptMode},
     quiet_compaction::AGENT_LIFETIME,
     session::SessionOrigin,
+    tools::channel_shell,
     workspace::{HooksSaid, ProjectTrust},
 };
 
@@ -48,15 +50,22 @@ fn open(rho_home: &Path, jobs: &Arc<JobRegistry>) -> Bots {
             job.agent
                 .as_ref()
                 .is_some_and(|agent| agent.id == LEAD_AGENT_ID)
-                && crate::paths::same(&job.workspace, folder)
+                && rho_other_agents::paths::same(&job.workspace, folder)
         });
         of_folder.filter_map(|job| job.title).next_back()
     };
     Bots::open(
-        &rho_home.join("daemon"),
+        &rho_other_agents::paths::daemon_state_dir(rho_home),
         rho_home,
         Arc::new(UntrackedCredentialStore),
         Box::new(lead_name),
+        rho_bot::DiscordApi {
+            hosts: rho_gateways::discord::Hosts::discord(),
+            upgrade: rho_sessions::web_client::upgrade_builder,
+            version: env!("CARGO_PKG_VERSION"),
+        },
+        crate::app::bot_links::identity,
+        rho_sessions::app::unix_ms,
     )
 }
 
@@ -76,6 +85,11 @@ pub(super) fn quiet_lifetime(engine: &Engine) -> Option<Duration> {
             .agent_compacts_when_quiet()
             .then_some(AGENT_LIFETIME),
     }
+}
+
+pub(super) enum ChatInput<'a> {
+    OwnerPrompt(Option<&'a wire::PromptAbout>),
+    Other,
 }
 
 impl LoadedSession {
@@ -101,6 +115,7 @@ impl LoadedSession {
         &self,
         runtime: &mut SessionRuntime,
         asker: Asker,
+        input: ChatInput<'_>,
     ) -> anyhow::Result<()> {
         let Some(bot) = &self.bot else {
             return Ok(());
@@ -108,8 +123,31 @@ impl LoadedSession {
         self.check_channel_model(&runtime.current_model().provider)
             .map_err(anyhow::Error::msg)?;
         bot.turn_began(asker);
-        let prompt = bot.host_prompt(runtime.seen_files());
-        runtime.set_host_prompt(prompt)
+        if let BotSession::Chat(chat) = bot {
+            // A click or a resumed turn can be the person's without carrying
+            // a message to react to. A pending click also needs an answer
+            // when the only prompt is a reaction.
+            match input {
+                ChatInput::OwnerPrompt(about) => chat.owner_prompt(about),
+                ChatInput::Other => {
+                    if self.jobs.prompted_by(&self.job) == Some(wire::PromptedBy::Person) {
+                        chat.owner_joined();
+                    }
+                }
+            }
+            if self
+                .background
+                .surfaces()
+                .is_some_and(|surfaces| surfaces.has_action())
+            {
+                chat.owner_joined();
+            }
+        }
+        let text = bot.turn_text(runtime.seen_files(), channel_shell::TOOL_NAME);
+        runtime.set_host_prompt(HostPrompt {
+            mode: HostPromptMode::Append,
+            text,
+        })
     }
 }
 

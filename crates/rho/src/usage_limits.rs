@@ -1,3 +1,6 @@
+mod antigravity;
+mod claude_probe;
+mod claude_report;
 pub(crate) mod cliproxyapi;
 mod collector;
 pub(crate) mod probe;
@@ -8,7 +11,7 @@ use std::{future::Future, marker::PhantomData, pin::Pin, sync::Arc, time::System
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::credential_store::renewals::usage_renewal;
+use rho_sessions::credential_store::renewals::usage_renewal;
 
 use {
     rho_providers::auth::{
@@ -161,7 +164,7 @@ async fn decode_usage_payload<T: serde::de::DeserializeOwned>(
         .await
         .map_err(UsageLimitsError::request(provider))?
     {
-        if bytes.len() + chunk.len() > crate::cli_runtime::PROBE_OUTPUT_CAP_BYTES {
+        if bytes.len() + chunk.len() > rho_other_agents::cli_runtime::PROBE_OUTPUT_CAP_BYTES {
             return Err(UsageLimitsError::InvalidReport);
         }
         bytes.extend_from_slice(&chunk);
@@ -335,11 +338,12 @@ impl<P: UsageProvider> TokenUsageSource<P> {
                 // the executor, including Codex's internal persistence.
                 let client = self.endpoint.client().clone();
                 let previous = tokens.clone();
-                let rotated = crate::credential_store::renewals::run_blocking(move || async move {
-                    P::refresh(&client, store.as_ref(), &previous, source).await
-                })
-                .await
-                .ok_or(UsageLimitsError::InvalidReport)??;
+                let rotated =
+                    rho_sessions::credential_store::renewals::run_blocking(move || async move {
+                        P::refresh(&client, store.as_ref(), &previous, source).await
+                    })
+                    .await
+                    .ok_or(UsageLimitsError::InvalidReport)??;
                 let Some(refreshed) = rotated else {
                     return Ok(None);
                 };

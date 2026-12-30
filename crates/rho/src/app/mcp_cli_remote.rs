@@ -13,17 +13,14 @@ use serde_json::{Map, Value};
 
 use super::{serve::open_credential_store, webhook::read_secret};
 use crate::{
-    app::{
-        mcp_server::{
-            remotes::{self, check_name, check_url, Remote, RemoteError, RemoteSet},
-            token_store::{self, Accounts},
-        },
-        session_control::Action,
+    app::mcp_server::{
+        remotes::{self, check_name, check_url, Remote, RemoteError, RemoteSet},
+        token_store::{self, Accounts},
     },
-    caller_context::CallerContext,
     cli::{Cli, McpRemoteCommand},
-    credential_store::UntrackedCredentialStore,
 };
+use rho_sessions::session::command::Action;
+use rho_sessions::{caller_context::CallerContext, credential_store::UntrackedCredentialStore};
 
 /// What `rho mcp remote` and a `rho mcp serve` that has remotes print on
 /// stderr, once: remotes are deprecated, and what replaces them.

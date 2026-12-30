@@ -17,8 +17,8 @@ use crate::{
         webhooks::{self, WebhookSet},
     },
     cli::{Cli, McpWebhookCommand},
-    credential_store::UntrackedCredentialStore,
 };
+use rho_sessions::credential_store::UntrackedCredentialStore;
 
 pub(in crate::app) fn webhook(command: &McpWebhookCommand, cli: &Cli) -> anyhow::Result<()> {
     open_credential_store(cli)?;
@@ -43,7 +43,8 @@ pub(in crate::app) fn webhook(command: &McpWebhookCommand, cli: &Cli) -> anyhow:
         }
         McpWebhookCommand::List { json } => {
             let webhooks = WebhookSet::load(&UntrackedCredentialStore)?;
-            let watches = WatchStore::new(crate::paths::rho_dir()?.join(watch::DIR)).load()?;
+            let watches =
+                WatchStore::new(rho_other_agents::paths::rho_dir()?.join(watch::DIR)).load()?;
             let listing = list(&webhooks, &watches);
             if *json {
                 println!("{}", serde_json::to_string_pretty(&listing)?);
@@ -75,7 +76,7 @@ pub(in crate::app) fn webhook(command: &McpWebhookCommand, cli: &Cli) -> anyhow:
 /// terminal, or when stdin holds nothing but whitespace, as when the
 /// command piping it failed, fails with `hint`, which says how to pipe it.
 pub(super) fn read_secret(hint: &str) -> anyhow::Result<String> {
-    if crate::stdio::stdin_is_terminal() {
+    if rho_sessions::stdio::stdin_is_terminal() {
         anyhow::bail!("{hint}");
     }
     let mut secret = String::new();

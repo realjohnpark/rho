@@ -12,30 +12,27 @@ use super::{
     super::{engine::Engine, queue::tests::message, reopen::FirstTurn},
     *,
 };
-use crate::app::{
-    bot::{
-        test_support::{Fake, CHANNEL, JOHN, OWNER},
-        WorkStop,
+use crate::app::daemon_host::{
+    jobs::{JobRegistry, JobState, JobStore},
+    sessions::test_sessions::{
+        insert, isolated_delete_home, load_on, opened, prompts_shown, shown, until, Load,
+        TEST_BUDGET,
     },
-    daemon_host::{
-        jobs::{JobRegistry, JobState, JobStore},
-        sessions::test_sessions::{
-            insert, isolated_delete_home, load_on, opened, prompts_shown, shown, until, Load,
-            TEST_BUDGET,
-        },
-    },
-    pull_requests::ScriptedForge,
-    session_runtime::HangUntilCancel,
 };
-use crate::session::Session as StoredSession;
-use crate::{agent::BOT_AGENT_ID, caller_context::CallerContext};
+use rho_bot::{
+    test_support::{Fake, CHANNEL, JOHN, OWNER},
+    WorkStop,
+};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{agent::BOT_AGENT_ID, caller_context::CallerContext};
+use rho_sessions::{app::session_runtime::HangUntilCancel, session::Session as StoredSession};
 
 /// A daemon whose bot is in the fake's channel, where a session on
 /// `provider` answers.
 struct Answers {
     sessions: Arc<Sessions>,
     session: Arc<LoadedSession>,
-    bots: crate::app::bot::Bots,
+    bots: rho_bot::Bots,
     fake: Fake,
     _folder: TempDir,
 }
@@ -53,7 +50,7 @@ impl Answers {
         let home = fake.home();
         let jobs = Arc::new(JobRegistry::open(JobStore::open(home).unwrap()));
         let sessions = Sessions::with_bot(jobs, home, forge, bots.clone());
-        let session = open_bot(&sessions, &root, &bots, CHANNEL.place(), provider).await;
+        let session = open_bot(&sessions, &root, &bots, CHANNEL.into(), provider).await;
         Self {
             sessions,
             session,
@@ -74,7 +71,7 @@ impl Answers {
             let runtime = engine.as_mut().and_then(Engine::as_rho_mut).unwrap();
             runtime.leave_prompt_out_for_tests();
         }
-        let bot = Some(self.bots.session_in(CHANNEL.place(), &id));
+        let bot = Some(self.bots.session_in(CHANNEL.into(), &id));
         let session = insert(&self.sessions, LoadedSession { bot, ..session });
         Self { session, ..self }
     }
@@ -96,7 +93,7 @@ impl Answers {
 /// Has `sessions` answer the channels of `bots` until `done`.
 async fn answering(
     sessions: &Arc<Sessions>,
-    bots: &crate::app::bot::Bots,
+    bots: &rho_bot::Bots,
     done: impl std::future::Future<Output = ()>,
 ) {
     tokio::select! {
@@ -144,7 +141,7 @@ async fn open_bot(
 #[tokio::test]
 async fn news_of_other_conversations_comes_once_with_the_owners_message() {
     use super::super::held_context::UnsentContext;
-    use crate::app::prompt_content::PromptContext;
+    use rho_sessions::app::prompt_content::PromptContext;
 
     let provider = scripted([text("ok"), text("ok"), text("ok")]);
     let root = TempDir::new().unwrap();
@@ -155,7 +152,7 @@ async fn news_of_other_conversations_comes_once_with_the_owners_message() {
     let sessions = Sessions::with_bot(jobs, home, ScriptedForge::new(), bots.clone());
     let session = open_bot(&sessions, &root, &bots, BotPlace::Chat, provider.clone()).await;
     let channel = scripted(std::iter::repeat_with(|| text("draft")).take(5));
-    open_bot(&sessions, &root, &bots, CHANNEL.place(), channel.clone()).await;
+    open_bot(&sessions, &root, &bots, CHANNEL.into(), channel.clone()).await;
     for (said, who) in [JOHN, OWNER].into_iter().enumerate() {
         fake.asks_by(&bots, who, 201 + 2 * said as u64);
         let answered = until(|| fake.said().len() > said, "no fallback");
@@ -305,7 +302,9 @@ async fn a_channel_hears_how_its_work_ended_and_no_more() {
         let (sessions, bots) = (&answers.sessions, &answers.bots);
         let other = sessions
             .bots()
-            .create("Robin", wire::BotFace::default(), /*additional*/ true)
+            .create(
+                &rho_protocol::BotAddParams::new("Robin", wire::BotFace::default()).additional(),
+            )
             .unwrap();
         answers.fake.another_in_channel(&other).await;
         let root = TempDir::new().unwrap();
@@ -318,7 +317,7 @@ async fn a_channel_hears_how_its_work_ended_and_no_more() {
         };
         sessions.configure(supervised).await.unwrap();
         let code = TempDir::new().unwrap();
-        let shop = crate::paths::canonicalize(code.path()).unwrap();
+        let shop = rho_other_agents::paths::canonicalize(code.path()).unwrap();
         crate::git::test_git::git(&shop, &["init", "--quiet"]);
         bots.set_can_read(CHANNEL, &shop, /*allowed*/ true).unwrap();
         bots.set_level(CHANNEL, JOHN, BotLevel::Work).await.unwrap();
@@ -373,7 +372,7 @@ async fn news_of_a_pull_request_has_a_turn_that_may_post_nothing() {
     let Answers { sessions, bots, .. } = &answers;
     let id = &answers.session.id;
     let folder = TempDir::new().unwrap();
-    let project = crate::paths::canonicalize(folder.path()).unwrap();
+    let project = rho_other_agents::paths::canonicalize(folder.path()).unwrap();
     let origin = "https://github.com/acme/shop";
     for args in [
         &["init", "--quiet"][..],
@@ -390,7 +389,7 @@ async fn news_of_a_pull_request_has_a_turn_that_may_post_nothing() {
     forge.set_open("acme/shop#12", &["lint"], &[]);
     let now = unix_ms();
     let inbox = sessions.pull_requests.inbox(id, &project);
-    let inbox = inbox.in_channel(channel.clone());
+    let inbox = inbox.restricted_to(channel.projects().await);
     let watched = inbox.watch("#12", now).await.unwrap();
     channel.watch(&ask, watched.pr).unwrap();
     channel.turn_began(Asker::At(ask));
@@ -498,7 +497,7 @@ async fn an_ask_and_its_owners_message_are_answered_in_the_order_they_came() {
 /// A session of the agent `bot`, saved in `home` with a prompt, that works in
 /// `folder`.
 fn saved_in(home: &std::path::Path, folder: &std::path::Path) -> wire::SessionId {
-    let root = crate::session::session_root_in(home);
+    let root = rho_sessions::session::session_root_in(home);
     let saved = StoredSession::create_in_root_with_agent(&root, folder, BOT_AGENT_ID, "any");
     let saved = saved.unwrap();
     saved.append_message(&Message::user_text("hi")).unwrap();
@@ -539,6 +538,22 @@ async fn only_the_owner_prompts_a_channels_session_in_rho() {
         let refused = answers.sessions.steer(steer).await.unwrap_err();
         assert!(refused.message.contains("Only its owner"), "{what}");
     };
+    let person =
+        crate::app::daemon_host::sessions::test_connection::connect_person(&answers.sessions).await;
+    let reaction = prompt(None).about(wire::PromptAbout::reaction(
+        wire::SearchLocation::ToolCall {
+            id: wire::ToolCallId::new("posted"),
+        },
+        "Everyone ready?",
+        "👍",
+    ));
+    let result = person
+        .request::<wire::methods::SessionPromptQueried>(&reaction)
+        .await;
+    assert_eq!(
+        result.err().and_then(|error| error.error_code()),
+        Some(wire::ErrorCode::InvalidParams)
+    );
     refused("open").await;
     answers.sessions.loaded().remove(&answers.session.id);
     refused("closed").await;
@@ -610,7 +625,7 @@ async fn a_channels_session_never_has_an_mcp_tool() {
 
     // The shell and those of the web are offered only where the owner allows them.
     let mut own = [
-        crate::tools::channel_shell::TOOL_NAME,
+        rho_sessions::tools::channel_shell::TOOL_NAME,
         "codemode",
         "fetch_content",
         "get_search_content",
@@ -638,7 +653,7 @@ async fn a_channels_session_never_has_an_mcp_tool() {
         let session = sessions
             .bot_session(
                 sessions.bots().legacy(),
-                CHANNEL.place(),
+                CHANNEL.into(),
                 Presence::NobodyThere,
             )
             .await
@@ -681,7 +696,7 @@ fn a_channel_is_not_told_what_is_wrong_with_a_hook() {
         .enable_all()
         .build()
         .unwrap();
-    let log = crate::logging::journal_lines(|| {
+    let log = rho_sessions::journal::journal_lines(|| {
         runtime.block_on(async {
             let fake = Fake::start_in(home.clone()).await;
             let bots = fake.in_channel().await;
@@ -746,39 +761,39 @@ async fn only_the_bot_opens_a_channels_folder_and_no_other() {
     assert!(
         may(
             &folder,
-            Opener::Bot(crate::paths::BotRoot::Legacy, CHANNEL.place())
+            Opener::Bot(rho_bot::paths::BotRoot::Legacy, CHANNEL.into())
         ) && may(other.path(), Opener::Client)
     );
     assert!(
         may(
             &chat,
-            Opener::Bot(crate::paths::BotRoot::Legacy, BotPlace::Chat)
+            Opener::Bot(rho_bot::paths::BotRoot::Legacy, BotPlace::Chat)
         ) && !may(&chat, Opener::Client)
     );
     assert!(
         !may(&folder, Opener::Client)
             && !may(
                 other.path(),
-                Opener::Bot(crate::paths::BotRoot::Legacy, CHANNEL.place())
+                Opener::Bot(rho_bot::paths::BotRoot::Legacy, CHANNEL.into())
             )
     );
     let second = answers
         .sessions
         .bots()
-        .create("Robin", wire::BotFace::default(), /*additional*/ true)
+        .create(&rho_protocol::BotAddParams::new("Robin", wire::BotFace::default()).additional())
         .unwrap();
-    let named = Opener::Bot(second.root(), CHANNEL.place());
+    let named = Opener::Bot(second.root(), CHANNEL.into());
     assert!(!may(&folder, named));
     assert!(!may(
         &second.folder(CHANNEL),
-        Opener::Bot(answers.bots.root(), CHANNEL.place())
+        Opener::Bot(answers.bots.root(), CHANNEL.into())
     ));
     assert!(!may(&second.chat_folder(), Opener::Client));
     assert!(!may(&second.chat_folder().join("0100"), Opener::Client));
     // One in it goes with the bot, and its session would stay.
-    let home = crate::paths::canonicalize(answers.fake.home()).unwrap();
+    let home = rho_other_agents::paths::canonicalize(answers.fake.home()).unwrap();
     assert!(!may(
-        &home.join(crate::paths::BOT).join("project"),
+        &home.join(rho_bot::paths::BOT).join("project"),
         Opener::Client
     ));
 }

@@ -24,8 +24,8 @@ use tokio::sync::watch;
 
 use super::{attach_response, feed::Feed};
 use crate::app::daemon_host::jobs::{JobState, Moved, TransitionError};
-use crate::app::session_events::Wanted;
-use crate::hooks::Watch;
+use rho_sessions::app::session_events::Wanted;
+use rho_sessions::hooks::Watch;
 
 /// The streams of the runs under way, by the session each writes.
 #[derive(Clone, Default)]
@@ -157,7 +157,7 @@ impl ChildStream {
         &self,
         options: wire::SessionOptions,
         agent: String,
-        runtime: crate::agent::AgentRuntime,
+        runtime: rho_other_agents::agent_runtime::AgentRuntime,
         hooks: Option<Watch>,
     ) {
         self.opened.send_if_modified(|opened| {
@@ -174,7 +174,7 @@ impl ChildStream {
             // A run on an agent runtime defers no tool output, and its
             // replay says the runtime, as a loaded session of it does; a
             // rho run's stream stays as a loaded rho session's.
-            if runtime != crate::agent::AgentRuntime::Rho {
+            if runtime != rho_other_agents::agent_runtime::AgentRuntime::Rho {
                 feed.seed_engine(runtime.into());
             }
             *opened = Some(Opened {

@@ -6,7 +6,7 @@
 //! [`SessionControl`] serves eight actions ([`Action`]): `list`, `read`,
 //! `new`, `prompt`, `steer`, `cancel`, `wait`, and `answer`. Each call
 //! carries its [`Caller`]: the transport's [`Grant`], narrowed by the scope of the
-//! session that calls, and that session's depth (`crate::caller_context`).
+//! session that calls, and that session's depth (`rho_sessions::caller_context`).
 //! The core enforces it: the access the action needs, the workspaces the
 //! grant reaches, the nesting depth a start reaches ([`Limits::max_depth`]),
 //! and how many sessions each holder may have running
@@ -77,7 +77,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
 };
 
@@ -92,19 +92,27 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    daemon_cli::Unreachable,
     daemon_client::{Daemon, DaemonError},
+    daemon_connect::Unreachable,
 };
 use crate::{
-    app::{
-        mesh::{
-            addressed::Addressed,
-            reach::{HopCount, MeshReach},
-            supervisor::LinkUnavailable,
-        },
-        peer_sessions::Registration,
+    app::mesh::{
+        reach::{HopCount, MeshReach},
+        supervisor::LinkUnavailable,
     },
     daemon::ConnectAs,
+};
+use rho_sessions::app::session_address::Addressed;
+use rho_sessions::{
+    app::peer_sessions::Registration,
+    session::command::{
+        params::{
+            self, AnswerParams, AnswerResult, CancelParams, CancelResult, ListParams, NewParams,
+            PromptParams, PromptResult, PromptedTurn, ReadParams, ReadResult, SteerParams,
+            SteerResult, Titled, WaitParams, WaitResult,
+        },
+        Action, News, Ran,
+    },
 };
 
 mod act;
@@ -112,44 +120,27 @@ mod answer;
 mod catalog;
 mod check;
 mod delivery;
-mod dispatch;
 mod driven;
 mod evidence;
 mod follow;
 mod lead_folder;
 mod list;
 mod new;
-mod params;
-mod policy;
 mod prompt;
 mod read;
 mod router;
 mod transcript;
 
-pub(crate) use super::{daemon_cli::Reach, mesh::addressed};
+pub(crate) use super::daemon_connect::Reach;
 pub(crate) use act::{FrontEnds, OutsideCaller, OutsideGrant};
 use check::CheckedCall;
 pub(crate) use check::{ActedOn, Checked};
 pub(crate) use delivery::{messaged, unanswered};
-use dispatch::json;
-pub(crate) use dispatch::{parse_arguments, schema_of};
 pub(crate) use evidence::{Covered, HistoryOn};
 use follow::Via;
 pub(crate) use follow::{look, Connect, Follow, FollowEnd, Followed, Look, NewsKey};
 pub(crate) use lead_folder::{serve_lead_folders, LeadFolders};
-pub(crate) use list::EVERY_MACHINE;
-pub(crate) use params::{
-    wait_arguments, AnswerResult, CancelResult, ListResult, NewResult, PromptResult, PromptedTurn,
-    ReadResult, SteerResult, Titled, WaitResult, MAX_WAIT_SECS,
-};
-use params::{
-    AnswerParams, CancelParams, ListParams, NewParams, PromptParams, ReadParams, SteerParams,
-    WaitParams,
-};
-pub(crate) use policy::{
-    Action, Caller, Grant, Holder, Limits, MachineReach, Refusal, DAEMON_MAX_SESSIONS,
-    DEFAULT_MAX_SESSIONS,
-};
+use rho_sessions::app::session_policy::{Caller, Grant, Holder, Limits, MachineReach, Refusal};
 pub(crate) use router::MachineError;
 use router::{Reached, Routed, Sender, Target};
 
@@ -277,6 +268,12 @@ fn error_code(error: &ControlError) -> Option<ErrorCode> {
     }
 }
 
+impl From<params::InvalidArguments> for ControlError {
+    fn from(error: params::InvalidArguments) -> Self {
+        Self::Invalid(error.0)
+    }
+}
+
 impl From<ClientError> for ControlError {
     fn from(error: ClientError) -> Self {
         Self::Daemon(error.into())
@@ -289,34 +286,15 @@ impl From<Unreachable> for ControlError {
     }
 }
 
-/// What a call did.
-pub(crate) struct Ran {
-    /// Its result, as JSON.
-    pub(crate) result: Value,
-    pub(crate) news: News,
+fn json(result: impl Serialize) -> Result<Value, ControlError> {
+    serde_json::to_value(result)
+        .map_err(|error| ControlError::Invalid(format!("could not encode the result: {error}")))
 }
 
-/// What the calling session hears of the turn its call started or joined,
-/// without asking (see `app::peer_sessions`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum News {
-    /// The call has no turn to tell of, or its caller is told of none here.
-    None,
-    /// It started a turn, which tells of its end and its questions.
-    Started,
-    /// It joined a turn, which tells of its end.
-    Joined,
-    /// It joined a turn, which does not tell of its end on this call's
-    /// account.
-    JoinedUntold,
-}
-
-impl News {
-    fn started(caller: &Caller) -> Self {
-        match &caller.told {
-            Some(_) => Self::Started,
-            None => Self::None,
-        }
+fn started_news(caller: &Caller) -> News {
+    match &caller.told {
+        Some(_) => News::Started,
+        None => News::None,
     }
 }
 
@@ -327,14 +305,18 @@ pub(crate) struct SessionControl {
     /// The sessions each holder started or prompted, on any machine, which
     /// its session cap counts while their turns run.
     driven: Mutex<driven::Driven>,
-    /// Whether a prune of other holders' ended sessions runs
-    /// ([`SessionControl::prune_others`]): one at a time is enough.
+    /// Whether a prune of ended sessions runs
+    /// ([`SessionControl::prune_ended`]): one at a time is enough.
     pruning: AtomicBool,
-    /// Each holder's admission lock, held from its cap's check until the
-    /// turn it admits started, so two of its calls cannot both take its
-    /// last slot. Holders do not wait on each other.
-    admission: Mutex<HashMap<Holder, Arc<tokio::sync::Mutex<()>>>>,
+    /// Each holder's lock for a session, held while it tries to start that
+    /// session's turn: its next message then finds the turn running and joins
+    /// it, where one sent beside the first finds it starting and has to wait
+    /// and try again.
+    admission: Mutex<HashMap<(Holder, Addressed), StartLock>>,
 }
+
+/// Held by the one call that may start a session's turn for its holder.
+type StartLock = Arc<tokio::sync::Mutex<()>>;
 
 /// The core every caller in this process calls through, so each holder's
 /// cap counts its calls whichever front end made them: the daemon's
@@ -368,7 +350,7 @@ impl SessionControl {
                 target,
                 workspace,
             } => {
-                news = News::started(caller);
+                news = started_news(caller);
                 json(self.new_session(caller, params, target, workspace).await?)
             }
             CheckedCall::Prompt { params, at } => {
@@ -378,7 +360,7 @@ impl SessionControl {
                 let prompted = PromptResult {
                     session: at.shown(),
                     turn,
-                    waiting_for_input: turn == PromptedTurn::Joined
+                    waiting_for_input: turn != PromptedTurn::Started
                         && state == Some(JobState::WaitingForInput),
                 };
                 json(Titled {
@@ -502,12 +484,14 @@ impl SessionControl {
     /// start the turn (see `mesh::expected`), and this machine keeps that
     /// the calling session asked it, so that notice is taken when it comes
     /// (see `mesh::received`).
-    async fn start_turn(
+    async fn send_prompt(
         &self,
         caller: &Caller,
         at: &Routed,
         reached: &Reached<'_>,
         content: Vec<ContentBlock>,
+        mut admitted: driven::Admitted<'_>,
+        queue: Option<&crate::app::daemon_client::Link>,
     ) -> Result<(), ControlError> {
         let addressed = at.addressed();
         // An id no session has, as an empty one, starts no turn that would
@@ -553,10 +537,21 @@ impl SessionControl {
         // Unbounded but by the link: a prompt may reopen its session first,
         // which may wait on its MCP servers, and a turn the far machine
         // starts after a timeout here would go uncounted.
-        reached
-            .request_unbounded::<SessionPromptQueried>(&query, "started the turn")
-            .await
-            .map_err(|error| at.message_error(error))?;
+        match queue {
+            Some(link) => {
+                query.queue = true;
+                query.steer = true;
+                link.request::<SessionPromptQueried>(&query)
+                    .await
+                    .map_err(ControlError::from)
+            }
+            None => {
+                reached
+                    .request_unbounded::<SessionPromptQueried>(&query, "started the turn")
+                    .await
+            }
+        }
+        .map_err(|error| at.message_error(error))?;
         drop(registration);
         if let Some(expecting) = expecting {
             expecting.started();
@@ -564,91 +559,74 @@ impl SessionControl {
         if let Some(count) = hop {
             count();
         }
-        if let Some(addressed) = addressed {
-            self.driven
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .add(&caller.grant.holder, addressed);
-        }
+        admitted.started = addressed;
         Ok(())
     }
 
-    /// Checks the session cap for a turn the holder starts on the session
-    /// `adding` names, or on a new one. The guard admits the turn until
-    /// dropped: the holder's other starts wait for it, so two cannot both
-    /// take its last slot. A session it drives on another machine counts
+    /// Checks the session cap for a turn the holder starts on `target`, on the
+    /// session `adding` names or on a new one, and takes a slot for it until
+    /// what this returns is dropped. A session it drives on another machine counts
     /// while that machine lists its turn running, and while that machine
     /// cannot be asked.
     async fn admit(
         &self,
         caller: &Caller,
+        target: &Target,
         adding: Option<&Routed>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ControlError> {
+    ) -> Result<driven::Admitted<'_>, ControlError> {
         let holder = &caller.grant.holder;
-        let lock = {
+        let session = adding.and_then(Routed::addressed);
+        let lock = session.clone().map(|session| {
             let mut admission = self
                 .admission
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             // A lock only this map holds guards nothing.
             admission.retain(|_, lock| Arc::strong_count(lock) > 1);
-            Arc::clone(admission.entry(holder.clone()).or_default())
-        };
-        let admitted = lock.lock_owned().await;
-        let mine = self
-            .driven
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .of(holder);
-        let running = self.running_of(&mine).await?;
-        // Its admission lock keeps the holder's own starts out of
-        // `running`'s blind spot, so its ended sessions leave at once.
-        let mine = self
-            .driven
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keep_running(holder, &running);
-        self.prune_others(holder);
-        // A session whose turn already runs starts no new one: the daemon
-        // refuses that prompt itself.
-        let adds = adding.is_none_or(|at| {
-            at.addressed()
-                .is_none_or(|session| !mine.contains(&session))
+            Arc::clone(admission.entry((holder.clone(), session)).or_default())
         });
-        let asked = u32::try_from(mine.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(u32::from(adds));
-        if let Some(limit) = caller
-            .limits
-            .max_sessions
-            .filter(|limit| adds && asked > *limit)
-        {
-            return Err(Refusal::Sessions {
+        let alone = match lock {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        // Fails once this daemon stops, so that no start is still sent.
+        self.running_of(&HashSet::new()).await?;
+        let limit = caller.limits.max_sessions;
+        let start = || self.driven().start(holder, session.as_ref(), limit);
+        // A start sent to a machine that went quiet holds up this daemon's
+        // stop, and a read does not: ask such a machine what it runs first.
+        if matches!(target, Target::Peer(_)) || start().is_err() {
+            // Those that ended may still be counted.
+            let seen = self.driven().seen(Some(holder));
+            let running = self.running_of(&seen.sessions).await?;
+            self.driven().prune(&seen, &running);
+            start().map_err(|asked| Refusal::Sessions {
                 holder: holder.clone(),
-                limit,
+                limit: limit.unwrap_or(u32::MAX),
                 asked,
-            }
-            .into());
+            })?;
         }
-        Ok(admitted)
+        self.prune_ended();
+        Ok(driven::Admitted {
+            driven: &self.driven,
+            holder: holder.clone(),
+            session,
+            started: None,
+            _alone: alone,
+        })
     }
 
-    /// Drops, in the background, the ended sessions of every holder but
-    /// `holder`, whose admission does its own: a holder that never calls
-    /// again, as a stdio server that exited, so leaves nothing behind. One
-    /// prune runs at a time, off the admission, so no holder waits on
-    /// another's machines.
-    fn prune_others(&self, holder: &Holder) {
-        if self.pruning.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let seen = self
-            .driven
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .others(holder);
-        if seen.is_empty() {
-            self.pruning.store(false, Ordering::Release);
+    fn driven(&self) -> MutexGuard<'_, driven::Driven> {
+        self.driven.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drops the ended sessions of every holder in the background, so that
+    /// one that never calls again, as a stdio server that exited, leaves
+    /// nothing behind, and no holder waits on another's machines. One prune
+    /// runs at a time.
+    fn prune_ended(&self) {
+        let seen = self.driven().seen(None);
+        if seen.sessions.is_empty() || self.pruning.swap(true, Ordering::AcqRel) {
             return;
         }
         // The one core, which every call runs through: [`shared`] alone
@@ -657,17 +635,10 @@ impl SessionControl {
         debug_assert!(std::ptr::eq(self, core), "the one session-control core");
         tokio::spawn(async move {
             let _pruning = driven::Pruning(&core.pruning);
-            let sessions: HashSet<Addressed> = seen
-                .iter()
-                .flat_map(|seen| seen.sessions.iter().cloned())
-                .collect();
             // A list that fails prunes nothing; the next admission tries
             // again.
-            if let Ok(running) = core.running_of(&sessions).await {
-                core.driven
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .prune(seen, &running);
+            if let Ok(running) = core.running_of(&seen.sessions).await {
+                core.driven().prune(&seen, &running);
             }
         });
     }
@@ -757,7 +728,7 @@ impl SessionControl {
     /// worktree is in them when its project is.
     async fn reach_session(&self, caller: &Caller, at: &Routed) -> Result<PathBuf, ControlError> {
         let reached = self.reached(&at.target)?;
-        reach_session_on(&reached, &caller.on(&at.target), &at.session).await
+        reach_session_on(&reached, &at.target.caller(caller), &at.session).await
     }
 
     /// The environment a session `caller` starts or prompts runs with: the
@@ -771,7 +742,7 @@ impl SessionControl {
         caller
             .environment
             .iter()
-            .filter(|(name, _)| !crate::caller_context::ENV_NAMES.contains(name))
+            .filter(|(name, _)| !rho_sessions::caller_context::ENV_NAMES.contains(name))
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .chain(
                 caller

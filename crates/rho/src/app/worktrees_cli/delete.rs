@@ -18,7 +18,7 @@ use rho_protocol::{
 
 use super::human_bytes;
 use crate::{
-    app::daemon_cli::{self, Reach},
+    app::daemon_connect::{self, Reach},
     daemon::ConnectAs,
 };
 
@@ -31,13 +31,14 @@ struct Picked {
 
 pub(super) async fn run(asked: &[String], yes: bool) -> anyhow::Result<()> {
     // What goes is said on stdout: nobody is asked who can't read it.
-    let can_ask = crate::stdio::stdin_is_terminal() && std::io::stdout().is_terminal();
+    let can_ask = rho_sessions::stdio::stdin_is_terminal() && std::io::stdout().is_terminal();
     if !yes && !can_ask {
         anyhow::bail!(
             "deleting worktrees loses uncommitted work; pass --yes to delete them without a question"
         );
     }
-    let connection = daemon_cli::connect_with(Reach::StartIfNeeded, ConnectAs::Frontend).await?;
+    let connection =
+        daemon_connect::connect_with(Reach::StartIfNeeded, ConnectAs::Frontend).await?;
     let client = connection.client;
     anyhow::ensure!(
         client
@@ -45,11 +46,17 @@ pub(super) async fn run(asked: &[String], yes: bool) -> anyhow::Result<()> {
             .contains(&DaemonFeature::WorktreeDelete),
         "the rho daemon is older than this rho and can't delete worktrees; run `rho daemon restart` once its jobs finish, then try again"
     );
+    let cwd = std::env::current_dir().ok();
+    let mut list = WorktreeListParams::new(/*measure*/ false);
+    let names = asked.iter().filter_map(|asked| {
+        let path = path_of(asked, cwd.as_deref());
+        Some(path.file_name()?.to_str()?.to_owned())
+    });
+    list.names = Some(names.collect());
     let folders = client
-        .request::<methods::WorktreeList>(&WorktreeListParams::new(/*measure*/ false))
+        .request::<methods::WorktreeList>(&list)
         .await?
         .folders;
-    let cwd = std::env::current_dir().ok();
     let mut picked: Vec<WorktreeFolder> = Vec::new();
     for asked in asked {
         let folder = find(asked, cwd.as_deref(), &folders)
@@ -116,7 +123,7 @@ async fn delete(
             eprintln!("could not delete {}: {why}", shown(&folder.name));
             round.kept += 1;
         } else if let WorktreeDeletion::Allowed { loss, seen } = folder.deletion.clone() {
-            sizes.push(crate::worktree::size(&folder.path).await);
+            sizes.push(rho_sessions::worktree::size(&folder.path).await);
             picked.push(Picked { folder, loss, seen });
         }
     }
@@ -207,13 +214,17 @@ fn find<'a>(
     if let Some(folder) = folders.iter().find(|folder| folder.name == asked) {
         return Some(folder);
     }
-    let path = match cwd {
-        Some(cwd) => cwd.join(asked),
-        None => PathBuf::from(asked),
-    };
-    let parent = crate::paths::canonicalize(path.parent()?).ok()?;
+    let path = path_of(asked, cwd);
+    let parent = rho_other_agents::paths::canonicalize(path.parent()?).ok()?;
     let path = parent.join(path.file_name()?);
     folders.iter().find(|folder| folder.path == path)
+}
+
+fn path_of(asked: &str, cwd: Option<&Path>) -> PathBuf {
+    match cwd {
+        Some(cwd) => cwd.join(asked),
+        None => PathBuf::from(asked),
+    }
 }
 
 /// What the sessions of `folders` are called.

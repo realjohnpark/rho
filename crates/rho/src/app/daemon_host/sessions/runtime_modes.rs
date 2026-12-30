@@ -21,13 +21,12 @@ use super::{
     open::{config_for_new, session_environment},
     open_agent::bind_session_agent,
 };
-use crate::{
-    acp_runtime::person::Attendance,
-    agent::AgentRuntime,
-    app::session_runtime::config_in_mode,
-    config::Config,
+use rho_other_agents::{
+    acp_runtime::person::Attendance, agent_runtime::AgentRuntime, ambient::Ambient,
     permission::PermissionMode,
-    session_environment::{Ambient, SessionEnvironment},
+};
+use rho_sessions::{
+    app::session_runtime::config_in_mode, config::Config, session_environment::SessionEnvironment,
 };
 
 /// Whether a new session on Rho's own loop that asks for Auto opens in it,
@@ -36,9 +35,10 @@ pub(super) async fn opens_in_auto(
     config: &Config,
     environment: &ClientEnvironment,
 ) -> Result<bool, RpcError> {
-    let credentials = session_environment(environment)?.credentials();
+    let credentials =
+        rho_sessions::credential_store::credentials(&session_environment(environment)?);
     let config = config.clone();
-    crate::credential_store::read_off_workers(move || {
+    rho_other_agents::read_worker::read_off_workers(move || {
         config_in_mode(&config, PermissionMode::Auto, credentials.as_ref()).is_ok()
     })
     .await
@@ -64,12 +64,12 @@ pub(in crate::app::daemon_host) async fn new_session_modes(
             );
         })
         .ok();
-    let home = crate::paths::home_dir();
+    let home = rho_other_agents::paths::home_dir();
     let environment = SessionEnvironment::new(ambient.clone());
     // Rho's own loop runs no agent to bind.
     let takes_auto = config
         .as_deref()
-        .is_none_or(crate::permission_classifier::model_configured);
+        .is_none_or(rho_sessions::permission_classifier::model_configured);
     let own_loop = move || -> Vec<_> {
         PermissionMode::ALL
             .into_iter()

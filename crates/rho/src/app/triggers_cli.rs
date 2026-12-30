@@ -11,14 +11,13 @@ use rho_protocol::{
 use anyhow::Context as _;
 
 use super::{
-    daemon_cli::{self, Reach},
+    daemon_connect::{self, Reach},
     sessions_cli,
-    triggers::{added, facts, ran, time_of, when, why_failed, Standing},
 };
-use crate::{
-    caller_context::SESSION_ID_ENV, cli::TriggersCommand, daemon::ConnectAs,
-    subagent::unix_now_secs,
-};
+use crate::{cli::TriggersCommand, daemon::ConnectAs};
+use rho_other_agents::subagent::unix_now_secs;
+use rho_sessions::app::triggers::{added, facts, ran, time_of, when, why_failed, Standing};
+use rho_sessions::caller_context::SESSION_ID_ENV;
 
 /// Runs `command`; without one, lists, as JSON when `json`.
 pub(super) async fn run(command: Option<TriggersCommand>, json: bool) -> anyhow::Result<()> {
@@ -126,7 +125,8 @@ async fn ask(client: &Client, command: TriggersCommand) -> anyhow::Result<()> {
 
 async fn connect() -> anyhow::Result<Client> {
     // A frontend's connection, which alone may change what runs by itself.
-    let connection = daemon_cli::connect_with(Reach::StartIfNeeded, ConnectAs::Frontend).await?;
+    let connection =
+        daemon_connect::connect_with(Reach::StartIfNeeded, ConnectAs::Frontend).await?;
     let client = connection.client;
     needs(&client, &DaemonFeature::Triggers, "has no triggers")?;
     Ok(client)

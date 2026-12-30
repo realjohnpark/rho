@@ -1,4 +1,4 @@
-//! `rho/bot/*`, answered by the machine's bot (`crate::app::bot`).
+//! `rho/bot/*`, answered by the machine's bot (`rho_bot`).
 
 use std::sync::Arc;
 
@@ -12,13 +12,13 @@ use rho_protocol::{
 };
 
 use super::machine::Machine;
-use crate::app::bot::{id, BotRegistry, Bots, Part, Refused};
+use rho_bot::{id, BotRegistry, Bots, Part, Refused};
 
 fn target(bots: &BotRegistry, id: Option<BotId>) -> Result<Bots, Refused> {
     let Some(id) = id else {
         return bots.single().cloned();
     };
-    let parsed = crate::app::bot::canonical_id(id.as_str()).map_err(|_| Refused::UnknownBot)?;
+    let parsed = rho_bot::canonical_id(id.as_str()).map_err(|_| Refused::UnknownBot)?;
     bots.get(parsed)
 }
 
@@ -101,19 +101,19 @@ impl BotService for Machine {
     }
 
     async fn add(&self, params: BotAddParams) -> Result<BotState, RpcError> {
-        let bot = self
-            .sessions()?
-            .bots()
-            .create(&params.name, params.face, params.additional)?;
+        let bot = self.sessions()?.bots().create(&params)?;
         let legacy = !params.additional;
         Ok(added(&bot, bot.shown(), legacy))
     }
 
     async fn set(&self, params: BotSetParams) -> Result<BotSetResponse, RpcError> {
         let sessions = self.sessions()?;
-        let bot = target(sessions.bots(), params.bot_id)?;
-        bot.set(params.name.as_deref(), params.face)?;
-        sessions.name_bot_chat(&bot).await;
+        let bot = target(sessions.bots(), params.bot_id.clone())?;
+        bot.set(&params)?;
+        // Moving the bot leaves its chat's title as the person has it.
+        if params.name.is_some() {
+            sessions.name_bot_chat(&bot).await;
+        }
         Ok(BotSetResponse::default())
     }
 
@@ -311,8 +311,13 @@ impl BotService for Machine {
         match &params.machine {
             None => bot.set_can_read(channel, &params.path, params.allowed)?,
             Some(machine) => {
-                let setting =
-                    bot.set_can_read_there(channel, machine, &params.path, params.allowed);
+                let setting = bot.set_can_read_there(
+                    channel,
+                    machine,
+                    &params.path,
+                    params.allowed,
+                    crate::app::bot_links::ask::<rho_protocol::methods::BotLinkedFolderAsked>,
+                );
                 setting.await?;
             }
         }

@@ -9,16 +9,14 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobRegistry, JobStore, Presence},
-            sessions::{test_sessions::files, worktree_delete::Step},
-        },
-        pull_requests::ScriptedForge,
+    app::daemon_host::{
+        jobs::{JobRegistry, JobStore, Presence},
+        sessions::{test_sessions::files, worktree_delete::Step},
     },
     git::test_git::{git, hide_edit_git_records_as_none},
-    worktree::Aside,
 };
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::worktree::Aside;
 
 // Covers: a kept worktree turns stale once its session's job has not
 // changed for 14 days, and never while a job uses it or once it is gone
@@ -129,7 +127,7 @@ fn only_the_daemons_own_pass_waits_for_a_quiet_day() {
 fn repository_and_sessions(home: &TempDir) -> (PathBuf, Arc<Sessions>) {
     let repository = home.path().join("repo");
     std::fs::create_dir(&repository).unwrap();
-    let repository = crate::paths::canonicalize(&repository).unwrap();
+    let repository = rho_other_agents::paths::canonicalize(&repository).unwrap();
     git(&repository, &["init", "--quiet", "--initial-branch=main"]);
     git(
         &repository,
@@ -146,11 +144,11 @@ fn repository_and_sessions(home: &TempDir) -> (PathBuf, Arc<Sessions>) {
 /// loaded, whose job was created, and last changed, at `created_at`, which
 /// orders the reports.
 async fn session_worktree(sessions: &Sessions, workspace: &Path, created_at: u64) -> PathBuf {
-    let added = crate::worktree::add(
+    let added = rho_sessions::worktree::add(
         &sessions.worktrees.root,
         workspace,
-        crate::worktree::Start::Head,
-        crate::worktree::Allowed::Nothing,
+        rho_sessions::worktree::Start::Head,
+        rho_sessions::worktree::Allowed::Nothing,
     )
     .await
     .unwrap();
@@ -320,7 +318,7 @@ fn commit_files_and_submodule(repository: &Path) {
 
 /// The path of a worktree no session owns, unused for days.
 fn unowned_worktree(sessions: &Sessions, repository: &Path, name: &str) -> PathBuf {
-    let root = crate::paths::canonicalize(&sessions.worktrees.root).unwrap();
+    let root = rho_other_agents::paths::canonicalize(&sessions.worktrees.root).unwrap();
     let path = root.join(name);
     let at = path.to_str().unwrap();
     git(repository, &["worktree", "add", "--quiet", "-b", name, at]);

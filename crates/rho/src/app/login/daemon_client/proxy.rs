@@ -7,10 +7,9 @@ use rho_protocol::{
     AuthKeyParams, ClientEnvironment, ModelRefreshOutcome, ModelRefreshParams, ModelRefreshTarget,
 };
 
-use crate::{
-    app::{
-        config_repository::ConfigRepository, daemon_cli, endpoint_login::ProxyLogin, secret_input,
-    },
+use crate::app::{daemon_connect, secret_input};
+use rho_sessions::{
+    app::{config_repository::ConfigRepository, endpoint_login::ProxyLogin},
     config::{Config, ProxySetup},
 };
 
@@ -34,7 +33,7 @@ pub(in crate::app::login) async fn configure_proxy(
     let login = ProxyLogin::prepare(repository, setup)?;
     let key = secret_input::read_optional(login.prompt()).await?;
     let needs_store = login.needs_store(&key)?;
-    let connection = daemon_cli::connect().await?;
+    let connection = daemon_connect::connect().await?;
     let client = &connection.client;
     if needs_store {
         super::ensure_store(client).await?;
@@ -84,7 +83,7 @@ pub(in crate::app::login) async fn configure_proxy(
 }
 
 fn answer(label: &str, default: &str) -> anyhow::Result<Option<String>> {
-    if !crate::stdio::stdin_is_terminal() || !io::stderr().is_terminal() {
+    if !rho_sessions::stdio::stdin_is_terminal() || !io::stderr().is_terminal() {
         anyhow::bail!("CLIProxyAPI setup requires an interactive terminal");
     }
     eprint!("{label} [{default}]: ");

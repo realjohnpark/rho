@@ -10,7 +10,10 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{BotWorkApproval, DaemonId, DaemonIdentity, PermissionMode, SecretValue, SessionId};
+use super::{
+    bot_look, BotLook, BotPicture, BotWorkApproval, DaemonId, DaemonIdentity, PermissionMode,
+    SecretValue, SessionId,
+};
 
 /// Read the bots, and follow them: from then on the connection hears
 /// [`BOT_CHANGED`].
@@ -169,7 +172,15 @@ impl BotState {
 #[non_exhaustive]
 pub struct Bot {
     pub name: String,
+    /// The look's matching face or Chat for shapes without one.
     pub face: BotFace,
+    /// Draw `face` if absent, unreadable or of an unknown shape.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bot_look::received"
+    )]
+    pub look: Option<BotLook>,
     /// The session of its private chat; absent until it is first opened, and
     /// once that session was deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,10 +188,15 @@ pub struct Bot {
     /// The bot on Discord; absent for one that isn't there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discord: Option<BotDiscord>,
+    /// Its place among the bots, the earliest first: when it was added, until
+    /// the person moves it. Absent for a bot added before the daemon kept
+    /// it, whose place is [`super::Place::since`] 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<super::Place>,
 }
 
 impl Bot {
-    /// Builds it from each of its fields.
+    /// Builds a bot without a custom look or place.
     pub fn new(
         name: impl Into<String>,
         face: BotFace,
@@ -190,29 +206,21 @@ impl Bot {
         Self {
             name: name.into(),
             face,
+            look: None,
             chat,
             discord,
+            place: None,
         }
+    }
+
+    /// It, at `place` among the bots.
+    #[must_use]
+    pub fn at_place(self, place: Option<super::Place>) -> Self {
+        Self { place, ..self }
     }
 }
 
-/// The drawing a client shows as the bot. Protocol minors may add faces.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum BotFace {
-    #[default]
-    Chat,
-    Cat,
-    Bunny,
-    Cloud,
-    Shield,
-    Sprout,
-    /// A face a newer daemon sends; draw [`Self::Chat`] for it.
-    #[serde(other)]
-    #[schemars(extend("x-rho-other" = true))]
-    Unknown,
-}
+pub use super::bot_look::BotFace;
 
 /// The machine's bot on Discord, and where it stands there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -225,6 +233,9 @@ pub struct BotDiscord {
     /// The link that adds it to a server.
     pub invite: String,
     pub connection: BotConnection,
+    /// Why the latest requested picture has not reached Discord yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_waits: Option<String>,
     /// The servers it is on, by name, as far as Discord told.
     pub servers: Vec<BotServer>,
     /// The channels added, by server and name.
@@ -243,6 +254,7 @@ impl BotDiscord {
             owner: owner.into(),
             invite: invite.into(),
             connection: BotConnection::Connecting,
+            picture_waits: None,
             servers: Vec::new(),
             channels: Vec::new(),
         }
@@ -456,7 +468,22 @@ pub struct BotAddParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub additional: bool,
     pub name: String,
+    /// Required even with a look, for older daemons. Send [`BotLook::face`].
+    ///
+    /// NEXT_MAJOR(rho-protocol): accept either a face or a look when adding a bot.
     pub face: BotFace,
+    /// Requires [`super::DaemonFeature::BotLook`]. When present, the daemon
+    /// derives the face from [`BotLook::face`] instead of using `face`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bot_look::requested"
+    )]
+    pub look: Option<BotLook>,
+    /// PNG of `look` for an empty Discord profile at sign-in. Requires
+    /// `look` and [`super::DaemonFeature::BotDiscordPicture`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BotPicture>,
 }
 
 impl BotAddParams {
@@ -466,11 +493,13 @@ impl BotAddParams {
         self
     }
 
-    /// Builds it from each of its fields.
+    /// Adds a bot with a face alone.
     pub fn new(name: impl Into<String>, face: BotFace) -> Self {
         Self {
             name: name.into(),
             face,
+            look: None,
+            picture: None,
             additional: false,
         }
     }
@@ -485,23 +514,52 @@ pub struct BotSetParams {
     pub bot_id: Option<BotId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A face alone clears the look. Omit both to keep the current drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<BotFace>,
+    /// Requires [`super::DaemonFeature::BotLook`]. Replaces the look and
+    /// sets the face to [`BotLook::face`], overriding any supplied `face`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bot_look::requested"
+    )]
+    pub look: Option<BotLook>,
+    /// PNG of `look`. Requires `look` and [`super::DaemonFeature::BotDiscordPicture`].
+    /// A new look without a picture discards the previous PNG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BotPicture>,
+    /// Replace even a picture uploaded at Discord. Requires `picture`.
+    /// Saving a look without this cancels a waiting upload. Renaming alone does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_discord: bool,
+    /// Where to put it among the bots ([`Bot::place`]). Requires
+    /// [`super::DaemonFeature::CustomOrder`]: an earlier daemon ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<super::Place>,
 }
 
 impl BotSetParams {
+    /// Puts the bot at `place` among the bots.
+    pub fn at_place(place: super::Place) -> Self {
+        Self {
+            place: Some(place),
+            ..Self::default()
+        }
+    }
+
     /// Target exactly this bot on the connected machine.
     pub fn for_bot(mut self, id: BotId) -> Self {
         self.bot_id = Some(id);
         self
     }
 
-    /// Builds it from each of its fields.
+    /// Sets its name, its face or both.
     pub fn new(name: Option<String>, face: Option<BotFace>) -> Self {
         Self {
-            bot_id: None,
             name,
             face,
+            ..Self::default()
         }
     }
 }

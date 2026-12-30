@@ -21,14 +21,12 @@ use super::super::{
     LoadedSession, Sessions,
 };
 use super::rewind_to_wire;
-use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobRegistry, JobStore, TurnRecord},
-            wire::session_to_wire,
-        },
-        pull_requests::ScriptedForge,
-    },
+use crate::app::daemon_host::{
+    jobs::{JobRegistry, JobStore, TurnRecord},
+    wire::session_to_wire,
+};
+use rho_pull_requests::ScriptedForge;
+use rho_sessions::{
     caller_context::CallerContext,
     session::{
         tree::MessageKey,
@@ -391,7 +389,7 @@ async fn a_rewind_held_to_a_tip_the_conversation_left_is_conversation_moved() {
 fn a_rewind_answers_what_became_of_each_file_and_the_conversation() {
     use std::path::PathBuf;
 
-    use crate::{
+    use rho_sessions::{
         app::session_runtime::{RewoundConversation, SelectNodeError, WorkspaceRewind},
         session::{
             tree::NodeId,

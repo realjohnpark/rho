@@ -36,16 +36,16 @@ use super::{
 };
 use crate::{
     app::{
-        bot::asked_by_bot,
-        daemon_cli::{self, Reach},
+        daemon_connect::{self, Reach},
         mesh::{
             routes::{Busy, Route},
             supervisor::PeerLink,
         },
-        session_runtime::IMPLEMENT_PLAN,
     },
     daemon::{ConnectAs, Connection},
 };
+use rho_bot::asked_by_bot;
+use rho_sessions::app::session_runtime::IMPLEMENT_PLAN;
 
 /// Which daemon a follow connects to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,9 +130,11 @@ impl Attached {
             Via::Own(connect) => {
                 let connection = match connect {
                     Connect::Reach(reach) => {
-                        daemon_cli::connect_with(reach, ConnectAs::Agent).await?
+                        daemon_connect::connect_with(reach, ConnectAs::Agent).await?
                     }
-                    Connect::Restarted => daemon_cli::connect_restarted(ConnectAs::Agent).await?,
+                    Connect::Restarted => {
+                        daemon_connect::connect_restarted(ConnectAs::Agent).await?
+                    }
                 };
                 let response = connection.client.request::<SessionObserve>(&params).await?;
                 (Observer::Own(Box::new(connection)), response)

@@ -16,11 +16,9 @@ use super::{
     folder,
     folder::Snapshot,
 };
-use crate::{
-    config_writer::{
-        edit_lock::{acquire_edit_lock, EditFileLock},
-        replace_regular_if_unchanged, ReplacedAccess,
-    },
+use rho_atomic_file::{replace_regular_if_unchanged, ReplacedAccess};
+use rho_sessions::{
+    edit_lock::{acquire_edit_lock, EditFileLock},
     skills::{entry_names, parse_skill, validate_name, SkillSource, UserFolder, SKILL_FILE},
 };
 
@@ -71,7 +69,7 @@ pub(super) fn set(
 
 /// Adds skill `name` in the folder `dir`, which is not there yet.
 fn add(home: &Path, dir: &Path, name: &str, text: &str) -> Result<(), RpcError> {
-    if cfg!(windows) && !crate::paths::is_plain_windows_name(name.as_ref()) {
+    if cfg!(windows) && !rho_other_agents::paths::is_plain_windows_name(name.as_ref()) {
         return Err(invalid(format!(
             "'{name}' cannot be a folder's name on Windows"
         )));

@@ -18,14 +18,14 @@ use super::{
     turn_prompt::TurnPrompt,
     App, DefaultTerminal, Entry,
 };
-use crate::{
-    app::workflow_cli::{
-        discover::{discover_workflow_sources, DiscoveredWorkflow},
-        WorkflowOps,
+use rho_sessions::{
+    app::{
+        session_workflows::ops::WorkflowOps,
+        session_workflows::{discover_workflow_sources, DiscoveredWorkflow},
     },
     tools::workflow_tracker::WorkflowRailSummary,
-    workflow::RunId,
 };
+use rho_workflow::RunId;
 
 impl App {
     /// Sends `command`, a `/workflow:` prompt, for the daemon to start its
@@ -169,11 +169,11 @@ impl WorkflowRuns {
     /// failure or time.
     fn progress(&mut self, run: RunId) -> Option<WorkflowRailSummary> {
         let ops = self.ops.as_ref()?;
-        let revision = ops.run_revision(run).ok()?;
+        let revision = ops.service.store().read_run_revision(run).ok()?;
         if let Some((_, row)) = self.loaded.get(&run).filter(|(at, _)| *at == revision) {
             return Some(row.clone());
         }
-        let stored = ops.load_run_id(run).ok()?;
+        let stored = ops.service.store().load_run(run).ok()?;
         let row = WorkflowRailSummary::from_stored(&stored);
         self.loaded
             .insert(run, (stored.state.state.revision, row.clone()));

@@ -5,16 +5,16 @@ use rho_protocol as wire;
 use rho_sdk::{model::Message, SessionId};
 
 use super::{before_first_turn, replay};
-use crate::{
-    app::daemon_host::{
-        jobs::{JobId, JobRecord, JobState, TurnEnd, TurnRecord},
-        sessions::feed::Feed,
-    },
+use crate::app::daemon_host::{
+    jobs::{JobId, JobRecord, JobState, TurnEnd, TurnRecord},
+    sessions::feed::Feed,
+};
+use rho_other_agents::{
     run_artifacts::AttachmentEvent,
-    session::tree::{DisplayRowOrigin, NodeId, ProjectedMessage},
     subagent::{RunState, RunStatus},
 };
 use rho_protocol::display::{ToolCard, ToolCardStatus, ToolFamily, ToolHeader};
+use rho_sessions::session::tree::{DisplayRowOrigin, NodeId, ProjectedMessage};
 
 /// A session job whose last turn ended as `end`.
 fn ended_job(end: TurnEnd) -> JobRecord {
@@ -284,6 +284,7 @@ fn a_handed_off_sessions_replay_starts_with_what_rho_showed() {
     .map(|(row, message)| ProjectedMessage {
         in_turn: true,
         message_origin: None,
+        about: None,
         output: None,
         origin: Some(DisplayRowOrigin {
             node: node.clone(),

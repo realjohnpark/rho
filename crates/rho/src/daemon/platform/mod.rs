@@ -8,11 +8,10 @@
 //! | Concern | Items |
 //! |---|---|
 //! | Endpoint | [`Listener`], [`Stream`], [`connect`], [`connect_restarting`], [`remove_endpoint`], [`inspect_endpoint`] |
-//! | Local endpoints | [`LocalListener`], [`LocalConnected`], [`connect_local`] |
-//! | Private files | [`DaemonPathError`], [`create_private_dir`], [`prepare_private_dir`], [`create_private_file`], [`sync_dir`], [`open_lock_file`], [`open_log_file`], [`FileIdentity`], [`running_identity`], [`account_lock_path`], [`lock_account_file`] |
+//! | Private files | [`DaemonPathError`], [`rho_atomic_file::prepare_private_dir`], [`create_private_file`], [`open_lock_file`], [`open_log_file`], [`running_identity`], [`account_lock_path`], [`lock_account_file`] |
 //! | Process | [`spawn_detached`], [`MACHINE_VARIABLES`], [`is_variable`], [`request_stop`], [`StopRequests`], [`stderr_is_journal_stream`] |
 //! | Login session | [`login_session`], [`session_of_new_daemon`] |
-//! | Memory | [`release_freed_memory`] |
+//! | Memory | [`limit_memory_arenas`], [`release_freed_memory`] |
 //! | Open files | [`raise_open_file_limit`] |
 //! | Restart | [`relaunch`], [`take_handoff`], [`STARTS_BESIDE_A_STOPPED_ONE`]; on Unix, for any process re-executing itself: `adopt`, `set_close_on_exec`, `reap_exited_children`; on Windows, for a process started by one that exits to make way for it: `wait_for_exit` |
 //! | Install | [`REPLACEABLE_WHILE_RUNNING`], [`stop_service`], [`start_service`], [`reload_services`], [`keep_user_services_running`], [`current_user_sid`], [`end_process`]; on Windows `process_image` |
@@ -22,10 +21,7 @@
 //! - **Endpoint.** Only the user who runs the daemon can connect to what
 //!   [`Listener::bind`] listens on, and [`connect`] only ever reaches a
 //!   daemon of that user. `Ok(None)` from [`connect`] means nothing listens.
-//! - **Local endpoints.** Only the user who runs the daemon can connect to
-//!   what [`LocalListener::bind_private`] listens on, at a fresh address
-//!   nobody else made, and the endpoint is gone once the listener drops.
-//! - **Private files.** A directory [`prepare_private_dir`] accepted and a
+//! - **Private files.** A directory [`rho_atomic_file::prepare_private_dir`] accepted and a
 //!   file the `open_*` functions created are closed to other users.
 //! - **Process.** A daemon started through [`spawn_detached`] outlives the
 //!   client that started it and its terminal and, where the platform can
@@ -55,8 +51,8 @@
 //!   whether any daemon can start before the process of a stopped one is
 //!   gone, which decides how long that one may finish a save.
 //! - **Memory.** [`release_freed_memory`] returns memory the allocator holds
-//!   free to the system where the allocator keeps it otherwise; it may do
-//!   nothing.
+//!   free to the system where the allocator keeps it otherwise, and
+//!   [`limit_memory_arenas`] bounds how much that can be; both may do nothing.
 //! - **Open files.** [`raise_open_file_limit`] lets a process that runs
 //!   agents or serves clients hold the files and connections of all of them
 //!   at once, as far as the system lets it; it may do nothing where nothing limits them.
@@ -81,12 +77,10 @@ mod windows;
 #[cfg(windows)]
 use windows as imp;
 
-pub(crate) use imp::uploads;
 pub(crate) use imp::{
-    account_lock_path, connect_local, create_private_dir, create_private_file, lock_account_file,
-    login_session, prepare_private_dir, raise_open_file_limit, release_freed_memory,
-    session_of_new_daemon, stderr_is_journal_stream, sync_dir, Accepted, DaemonPathError,
-    FileIdentity, LocalConnected, LocalListener, StopRequests, Stream, REPLACEABLE_WHILE_RUNNING,
+    account_lock_path, create_private_file, limit_memory_arenas, lock_account_file, login_session,
+    raise_open_file_limit, release_freed_memory, session_of_new_daemon, stderr_is_journal_stream,
+    Accepted, DaemonPathError, StopRequests, Stream, REPLACEABLE_WHILE_RUNNING,
     STARTS_BESIDE_A_STOPPED_ONE,
 };
 pub(super) use imp::{
@@ -121,4 +115,4 @@ pub(crate) use imp::process_image;
 pub(crate) use imp::wait_for_exit;
 // Re-executing in place hands descriptors on only on Unix.
 #[cfg(unix)]
-pub(crate) use imp::{adopt, login_account, reap_exited_children, set_close_on_exec};
+pub(crate) use imp::{adopt, reap_exited_children, set_close_on_exec};

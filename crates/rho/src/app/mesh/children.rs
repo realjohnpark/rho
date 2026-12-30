@@ -32,10 +32,10 @@ use tokio::sync::watch;
 
 #[path = "children_follow.rs"]
 mod follow;
-use super::state_file;
 pub(super) use follow::follow;
+use rho_atomic_file::state_file;
 
-use crate::app::pull_requests::unix_ms;
+use rho_sessions::app::unix_ms;
 
 /// The file's name in the daemon's state directory.
 const FILE: &str = "remote-children.json";

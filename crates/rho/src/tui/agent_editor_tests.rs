@@ -3,13 +3,15 @@ use std::collections::BTreeMap;
 use pretty_assertions::assert_eq;
 
 use super::*;
-use crate::agent::{
-    AgentDefinition, AgentId, AgentOrigin, AgentRuntimeSpec, AntigravityAgentConfig,
-    AntigravityTool, ClaudeAgentConfig, ClaudeToolPolicy, ModelPolicy, ModelSelection,
-    PromptPolicy, ToolCapability, ToolCapabilitySet, ToolPolicy,
-};
-use crate::model_aliases::ModelAliases;
 use crate::tui::text_input::{AgentField, TextInput};
+use rho_other_agents::antigravity_runtime::tools::AntigravityTool;
+use rho_other_agents::prompt_policy::PromptPolicy;
+use rho_sessions::agent::{
+    AgentDefinition, AgentId, AgentOrigin, AgentRuntimeSpec, AntigravityAgentConfig,
+    ClaudeAgentConfig, ClaudeToolPolicy, ModelPolicy, ModelSelection, ToolCapability,
+    ToolCapabilitySet, ToolPolicy,
+};
+use rho_sessions::model_aliases::ModelAliases;
 
 fn rho_draft() -> AgentDefinition {
     AgentDefinition {
@@ -21,8 +23,8 @@ fn rho_draft() -> AgentDefinition {
             model: ModelPolicy::Inherit,
             reasoning: None,
         },
-        starter_hears: crate::agent::StarterHears::TurnEnds,
-        session_model: crate::agent::SessionModel::StartedSessions,
+        starter_hears: rho_sessions::agent::StarterHears::TurnEnds,
+        session_model: rho_sessions::agent::SessionModel::StartedSessions,
         compact_when_quiet: false,
     }
 }
@@ -39,8 +41,8 @@ fn claude_draft() -> AgentDefinition {
             model: None,
             reasoning: None,
         }),
-        starter_hears: crate::agent::StarterHears::TurnEnds,
-        session_model: crate::agent::SessionModel::StartedSessions,
+        starter_hears: rho_sessions::agent::StarterHears::TurnEnds,
+        session_model: rho_sessions::agent::SessionModel::StartedSessions,
         compact_when_quiet: false,
     }
 }
@@ -55,8 +57,8 @@ fn antigravity_draft() -> AgentDefinition {
             tools: vec![AntigravityTool::ReadFile],
             model: None,
         }),
-        starter_hears: crate::agent::StarterHears::TurnEnds,
-        session_model: crate::agent::SessionModel::StartedSessions,
+        starter_hears: rho_sessions::agent::StarterHears::TurnEnds,
+        session_model: rho_sessions::agent::SessionModel::StartedSessions,
         compact_when_quiet: false,
     }
 }
@@ -563,7 +565,7 @@ fn claude_model_choices_offer_aliases_and_keep_a_configured_model() {
     let default_rows = claude_model_choice_items(&claude_draft(), prefix);
     let expected_labels = std::iter::once("Claude Code default")
         .chain(
-            crate::claude_runtime::models::CLAUDE_MODEL_ALIASES
+            rho_other_agents::claude_runtime::models::CLAUDE_MODEL_ALIASES
                 .iter()
                 .map(|alias| alias.name),
         )

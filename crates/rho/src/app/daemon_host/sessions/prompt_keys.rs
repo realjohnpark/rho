@@ -25,7 +25,7 @@ use super::{
     super::jobs::{JobRecord, TurnRecord},
     PromptStart,
 };
-use crate::{app::session_events::user_message_id, session::tree::MessageKey};
+use rho_sessions::{app::session_events::user_message_id, session::tree::MessageKey};
 
 /// A prompt's or a steer's idempotency key as the session keeps it: a
 /// one-way digest of the session's id and the key, so a key names nothing in another session
@@ -197,7 +197,7 @@ pub(super) struct SentBefore {
 
 impl SentBefore {
     /// A turn that began, inserting `message` if it is known.
-    fn began(id: TurnId, message: Option<MessageId>) -> Self {
+    pub(super) fn began(id: TurnId, message: Option<MessageId>) -> Self {
         // The sender is dropped: the turn began, and nothing changes that.
         let (_, start) = watch::channel(PromptStart::Began);
         let message = PromptMessage::settled_as(message);
@@ -230,6 +230,13 @@ impl PromptKeys {
                 Some((digest, SentBefore::began(turn, Some(user_message_id(key)))))
             })
             .collect();
+        // An agent of another runtime saves what it read under no such key.
+        if let Some(turn) = &job.turn {
+            for digest in &turn.read_queued {
+                let read = || SentBefore::began(turn.id.clone(), /*message*/ None);
+                keys.entry(digest.clone()).or_insert_with(read);
+            }
+        }
         if let Some(TurnRecord {
             id,
             key_digest: Some(digest),
@@ -241,7 +248,10 @@ impl PromptKeys {
             report: _,
             prompter: _,
             steer_keys: _,
+            queued_steers: _,
+            read_queued: _,
             prompted_by: _,
+            written: _,
         }) = job.turn.clone()
         {
             // A saved row of Rho's own loop names the turn's message as well

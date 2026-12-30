@@ -14,13 +14,13 @@ use serde_json::{Map, Value};
 use super::{
     answer::{by_choice_values, not_open, Answerer},
     canonical,
-    dispatch::parse_arguments,
     lead_folder::{self, Asked, LeadFolder, NewWorkspace},
     prompt_content,
     router::{elsewhere, starts_nothing_there, MachineError, Routed, Target},
     Action, AnswerParams, Caller, CancelParams, ControlError, ListParams, NewParams, PromptParams,
     ReadParams, SessionControl, SteerParams, WaitParams,
 };
+use rho_sessions::session::command::parse_arguments;
 
 /// A call that passed [`SessionControl::check`].
 pub(crate) struct Checked {
@@ -193,7 +193,7 @@ impl SessionControl {
                     // caller reaches there, which it is held to here first.
                     (Asked::Named(workspace), Target::Peer(_)) => {
                         let workspace = elsewhere(workspace)?;
-                        caller.on(&target).grant.reach(workspace)?;
+                        target.caller(caller).grant.reach(workspace)?;
                         NewWorkspace::Named(workspace.to_path_buf())
                     }
                 };

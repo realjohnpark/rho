@@ -25,10 +25,11 @@ use super::lasts::{denies, lasts_of, Lasts};
 use crate::{
     app::{
         daemon_client::{Daemon, DaemonError},
-        session_control::{messaged, unanswered, Action, ControlError, OutsideCaller, Reach},
+        session_control::{messaged, unanswered, ControlError, OutsideCaller, Reach},
     },
     daemon::ConnectAs,
 };
+use rho_sessions::session::command::Action;
 
 /// The daemon's session control, as one call reaches it.
 #[derive(Clone)]

@@ -15,15 +15,14 @@ use super::super::{
     started_agent::ClaudeModel,
 };
 use super::{invalid, setting_error, Change};
-use crate::{
-    agent::AgentRuntime,
+use crate::app::daemon_host::runtimes;
+use rho_other_agents::{agent_runtime::AgentRuntime, permission::PermissionMode};
+use rho_sessions::{
     app::{
-        daemon_host::runtimes,
         session_options::reasoning_from_wire,
         session_runtime::{ChildChoice, SessionRuntime, StartedMode, StartedSessionDefaults},
     },
     config::Config,
-    permission::PermissionMode,
 };
 
 /// Applies to `turns`, a new session on `engine`, another runtime than

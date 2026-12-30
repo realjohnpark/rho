@@ -10,6 +10,9 @@
 //! environment its trust; the daemon user's home stands in for an absent
 //! workspace.
 
+use rho_sessions::config::agent_keys::{
+    internal_agent_accepts_claude_runtime, internal_agent_requires_model,
+};
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
@@ -23,12 +26,12 @@ use rho_protocol::{
 };
 
 use super::{configured::Place, settings::ConfigStore};
-use crate::{
+use rho_other_agents::prompt_policy::PromptPolicy;
+use rho_sessions::{
     agent::{
         configured_model::{self, OverrideChange, OverrideRefusal, OverrideState},
-        internal_agent_accepts_claude_runtime, internal_agent_requires_model, session_runtimes,
-        AgentAccess, AgentCatalog, AgentCatalogEntry, AgentOrigin, AgentRuntimeSpec, ModelPolicy,
-        PromptPolicy,
+        session_runtimes, AgentAccess, AgentCatalog, AgentCatalogEntry, AgentOrigin,
+        AgentRuntimeSpec, ModelPolicy,
     },
     app::session_options::{reasoning_from_wire, reasoning_to_wire},
     config::Config,
@@ -56,7 +59,7 @@ pub(super) async fn list(
         .iter()
         .map(|error| {
             SkippedAgentFile::new(
-                crate::paths::without_verbatim_prefix(error.path.clone()),
+                rho_other_agents::paths::without_verbatim_prefix(error.path.clone()),
                 error.field.clone(),
                 error.message.clone(),
             )
@@ -104,7 +107,7 @@ pub(super) async fn set_model(
     let id = params.id.as_str();
     let config = settings
         .edit_agent(|config| {
-            crate::config::set_internal_agent_override(
+            rho_sessions::config::set_internal_agent_override(
                 config,
                 id,
                 params.model.as_ref(),
@@ -146,7 +149,7 @@ pub(super) fn place(
 pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
 ) -> Result<T, RpcError> {
-    super::machine::blocking(work).await?
+    rho_sessions::blocking::host_work(work).await?
 }
 
 /// What an agent request finds where it acts.
@@ -154,7 +157,8 @@ impl Place {
     /// The agents a session here loads, as [`AgentCatalog::discover`] finds
     /// them, with the plugin that ships each plugin agent's file.
     pub(super) fn agents(&self) -> Result<Found, RpcError> {
-        let plugins = crate::plugins::agent_tiers(&self.cwd, self.home.as_deref(), self.trusts);
+        let plugins =
+            rho_sessions::plugins::agent_tiers(&self.cwd, self.home.as_deref(), self.trusts);
         let shipped_by = plugins
             .user
             .iter()
@@ -215,7 +219,7 @@ impl Found {
         };
         let model_override = configured.and_then(|configured| {
             Some(AgentModelOverride::new(
-                crate::config::internal_agent_selection(config, id)?,
+                rho_sessions::config::internal_agent_selection(config, id)?,
                 configured.reasoning.map(reasoning_to_wire),
                 problem,
             ))
@@ -237,7 +241,8 @@ impl Found {
         AgentInfo::new(
             id.to_owned(),
             wire_origin(entry.metadata.origin),
-            path.clone().map(crate::paths::without_verbatim_prefix),
+            path.clone()
+                .map(rho_other_agents::paths::without_verbatim_prefix),
             path.and_then(|path| self.shipped_by.get(&path).cloned()),
             wire_access(AgentAccess::of(entry)),
             definition.runtime.runtime().into(),

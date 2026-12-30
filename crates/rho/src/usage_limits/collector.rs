@@ -13,19 +13,16 @@ use rho_protocol::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    now_unix, CodexUsage, CredentialStore, KimiUsage, OpenCodeGoUsage, ProviderUsageLimits,
-    TokenAuthSource, TokenUsageSource, UsageFailure, UsageProvider, UsageProviderKind, XaiUsage,
+    antigravity as agy, claude_probe as usage_probe, now_unix, CodexUsage, CredentialStore,
+    KimiUsage, OpenCodeGoUsage, ProviderUsageLimits, TokenAuthSource, TokenUsageSource,
+    UsageFailure, UsageProvider, UsageProviderKind, XaiUsage,
 };
-use crate::{
-    antigravity_runtime::usage as agy,
-    claude_runtime::{
-        rate_limit::{self, RateLimitState},
-        usage_probe,
-        window_kind::WindowKind,
-    },
-    credential_store::{self, AppCredentialStore},
-    usage_limits_cache::{Binding, Slot},
+use crate::usage_limits_cache::{Binding, Slot};
+use rho_other_agents::claude_runtime::{
+    rate_limit::{self, RateLimitState},
+    window_kind::WindowKind,
 };
+use rho_sessions::credential_store::{self, AppCredentialStore};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Profiles {
@@ -102,7 +99,7 @@ impl Limits {
         // A passive read is one view: don't combine a file-store row and an
         // OS-store row if the default changes during the credential sweep.
         let resolve = credentials.resolve.clone();
-        let selected = credential_store::read_off_workers(move || resolve())
+        let selected = rho_other_agents::read_worker::read_off_workers(move || resolve())
             .await
             .ok()
             .flatten();
@@ -115,7 +112,7 @@ impl Limits {
         };
         let result = self.collect(None, &snapshot, profiles).await?;
         if backend.is_some() && !credentials.pinned {
-            let current = credential_store::read_off_workers(move || {
+            let current = rho_other_agents::read_worker::read_off_workers(move || {
                 (credentials.resolve)()?.environment_variable(credential_store::ENV_BACKEND)
             })
             .await
@@ -194,7 +191,7 @@ impl Limits {
             // Same per-request bound as Rho's other fixed-host web reads
             // (tools/web/util.rs), including token exchanges and retries.
             let Ok(client) = self.client.get_or_init(|| {
-                crate::web_client::no_redirect_builder()
+                rho_sessions::web_client::no_redirect_builder()
                     .timeout(Duration::from_secs(30))
                     .build()
             }) else {
@@ -249,7 +246,7 @@ async fn configured<P: UsageProvider>(
     credentials: Credentials,
 ) -> Result<Option<(Arc<dyn CredentialStore>, P::Tokens, TokenAuthSource)>, super::UsageLimitsError>
 {
-    credential_store::read_off_workers(move || {
+    rho_other_agents::read_worker::read_off_workers(move || {
         let store = (credentials.resolve)().ok_or(super::UsageLimitsError::StoreUnavailable)?;
         AppCredentialStore::reread_external_logins();
         Ok(P::configured_tokens(store.as_ref())?.map(|(tokens, source)| (store, tokens, source)))

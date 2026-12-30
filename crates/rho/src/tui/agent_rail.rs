@@ -16,10 +16,8 @@ use super::{
     stacked_rail::{RailHit, RailItem, RailPointerPolicy, StackedRail},
     theme::Theme,
 };
-use crate::{
-    subagent::{self, RunState},
-    title::activity_label,
-};
+use rho_other_agents::subagent::{self, RunState};
+use rho_sessions::title::activity_label;
 
 const OPEN_ATTACH_PICKER_ID: &str = "/attach";
 /// The id of the row the finished children fold into.
@@ -281,7 +279,7 @@ impl AgentRail {
     /// rows changed.
     pub(super) fn ingest_runs(
         &mut self,
-        snapshots: Vec<crate::tools::agent::SubagentSnapshot>,
+        snapshots: Vec<rho_sessions::tools::agent::SubagentSnapshot>,
         asking: &HashMap<String, Waits>,
     ) -> bool {
         self.runs = snapshots

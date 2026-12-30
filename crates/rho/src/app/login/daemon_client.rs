@@ -44,10 +44,11 @@ use super::{
     SignIn, Target,
 };
 use crate::{
-    app::{credential_writes, daemon_cli, secret_input},
-    credential_store,
+    app::{daemon_connect, secret_input},
     daemon::Connection,
-    login_prompt_print::eprint_login_prompt,
+};
+use rho_sessions::{
+    app::credential_writes, credential_store, login_prompt_print::eprint_login_prompt,
 };
 
 mod proxy;
@@ -84,7 +85,7 @@ fn refuse_shell_override(
 /// up the prompt.
 async fn save_key(auth: String, entry_label: &str) -> anyhow::Result<()> {
     let key = secret_input::read(entry_label).await?;
-    let Connection { client, .. } = daemon_cli::connect().await?;
+    let Connection { client, .. } = daemon_connect::connect().await?;
     let os_store = ensure_store(&client).await?;
     let saved = client
         .request::<AuthKey>(&AuthKeyParams {
@@ -118,7 +119,7 @@ async fn log_in(auth: String, provider_label: &str, device_auth: bool) -> anyhow
         client,
         mut notifications,
         ..
-    } = daemon_cli::connect().await?;
+    } = daemon_connect::connect().await?;
     let os_store = ensure_store(&client).await?;
     let login = client
         .request::<AuthLogin>(&AuthLoginParams {

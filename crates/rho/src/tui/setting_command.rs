@@ -2,10 +2,10 @@
 //! their arguments parsed: what a command does not take is refused before
 //! the message box lets go of it.
 
-use crate::{
+use rho_other_agents::permission::PermissionMode;
+use rho_sessions::{
     commands::{CommandId, CommandInvocation, COMMANDS},
     config::CodemodeMode,
-    permission::PermissionMode,
 };
 
 /// A setting command. `None` is the command typed bare, which toggles the

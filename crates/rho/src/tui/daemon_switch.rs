@@ -23,7 +23,7 @@ use super::{
     palette::PaletteCaches, program_status::ProgramStatus, request_focus::RequestFocus, App,
     ComposerMode, DaemonSession, DefaultTerminal, InputSubmissionMode,
 };
-use crate::{
+use rho_sessions::{
     drafts::DraftOwner,
     session::{Session, SessionTarget},
 };
@@ -123,7 +123,7 @@ impl App {
         // Part of the draft now.
         self.drafts.aside = None;
         self.drafts.copies = Default::default();
-        let unsent = self.unsent_messages();
+        let unsent = self.held_turns.len();
         self.held_turns.clear();
         self.pending = Default::default();
         let side_chat = self.take_side_chat();
@@ -183,10 +183,6 @@ impl App {
         opened: DaemonSession,
         terminal: &mut DefaultTerminal,
     ) -> anyhow::Result<usize> {
-        anyhow::ensure!(
-            self.take_back_unread(terminal).await?,
-            "the turn is ending; try again in a moment"
-        );
         self.info.session.session_id = opened.saved_id().map(str::to_owned);
         let unsent = self.leave_for(opened);
         self.drop_daemon_inputs();
@@ -262,7 +258,7 @@ impl App {
         if let Some(definition) = &self.info.session.resume_launch.definition {
             Session::validate_launch_agent_of(&target, definition)?;
         }
-        let short = crate::presentation::label::short_id(&target.id);
+        let short = rho_sessions::presentation::label::short_id(&target.id);
         self.switch_daemon_session(
             DaemonTarget::Resume(rho_protocol::SessionId::new(target.id)),
             &format!("resumed session {short}"),

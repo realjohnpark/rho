@@ -6,10 +6,11 @@ use std::sync::atomic::Ordering;
 use rho_protocol::{MessageId, TurnId};
 
 use super::{persist, prompted, JobRegistry, Moved, StartTurnError, UnknownJob, Word};
-use crate::{
-    app::daemon_host::jobs::{Admission, JobEvent, JobId, SentSteer, TurnEnd, TurnRecord},
-    caller_context::CallerContext,
+use crate::app::daemon_host::{
+    jobs::{Admission, JobEvent, JobId, SentSteer, TurnEnd, TurnRecord},
+    sessions::KeyDigest,
 };
+use rho_sessions::caller_context::CallerContext;
 
 impl JobRegistry {
     /// Starts a new turn, `turn`, on session job `id`, asking for `grant`,
@@ -42,7 +43,11 @@ impl JobRegistry {
             .map_err(|_| StartTurnError::Busy)?;
         // The outcome kept was the last turn's.
         record.outcome = None;
-        record.turn = Some(turn);
+        let queued_steers = record.turn.take().map(|last| last.queued_steers);
+        record.turn = Some(TurnRecord {
+            queued_steers: queued_steers.unwrap_or_default(),
+            ..turn
+        });
         prompted::turn_started(record);
         // A session that owes its starter word is at work on it again: a
         // stop it was about to be told of no longer holds (see
@@ -82,10 +87,48 @@ impl JobRegistry {
             if let Some(turn) = current.filter(|current| current.id == *turn && !current.began) {
                 turn.began = true;
                 turn.message = message;
+                if turn.written {
+                    record.work.person_wrote();
+                }
                 record.queue_ran.append(&mut turn.waited_as);
                 persist(&self.store, record);
             }
         }
+        drop(jobs);
+        self.wait_saved(id);
+    }
+
+    /// The messages in job `id`'s session's queue that a turn under way is to
+    /// read are now those keyed `keys`.
+    pub(in crate::app::daemon_host) fn note_queued_steers(&self, id: &JobId, keys: Vec<KeyDigest>) {
+        let mut jobs = self.lock();
+        if let Some(record) = jobs.get_mut(id) {
+            if let Some(turn) = &mut record.turn {
+                turn.queued_steers = keys;
+                persist(&self.store, record);
+            }
+        }
+    }
+
+    /// Records that the turn under way of job `id` read the queue's message
+    /// keyed `key`, which `names` named, and waits until that is on disk, as
+    /// [`Self::turn_began`] does for one whose own turn began.
+    pub(in crate::app::daemon_host) fn turn_read_queued(
+        &self,
+        id: &JobId,
+        key: KeyDigest,
+        mut names: Vec<TurnId>,
+    ) {
+        let mut jobs = self.lock();
+        if let Some(record) = jobs.get_mut(id) {
+            record.queue_ran.append(&mut names);
+            if let Some(turn) = &mut record.turn {
+                turn.read_queued.push(key);
+            }
+            persist(&self.store, record);
+        }
+        drop(jobs);
+        self.wait_saved(id);
     }
 
     /// Job `id`'s last turn, if the daemon stopped, or died, during it and
@@ -113,6 +156,8 @@ impl JobRegistry {
         if let Some(turn) = record.turn.as_mut() {
             turn.steer_keys.push(steer);
             persist(&self.store, record);
+            drop(jobs);
+            self.wait_saved(id);
         }
     }
 }

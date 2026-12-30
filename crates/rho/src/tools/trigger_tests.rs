@@ -3,14 +3,14 @@ use pretty_assertions::{assert_eq, assert_ne};
 use super::*;
 use rho_sdk::CapabilityOperation;
 
-use crate::{
+use rho_other_agents::grant_limits::Workspaces;
+use rho_other_agents::{ambient::Ambient, permission::PermissionMode};
+use rho_sessions::{
     app::triggers::{
         test_support::{triggers_in, triggers_under},
         Opened,
     },
-    caller_context::{Access, CallerContext, Scope, Workspaces},
-    permission::PermissionMode,
-    session_environment::Ambient,
+    caller_context::{Access, CallerContext, Scope},
 };
 
 /// What a call asks the session's permissions for, or why it doesn't.
@@ -269,7 +269,7 @@ async fn an_approval_says_what_the_trigger_does() {
         max_output_bytes: 1_000,
     };
     let elsewhere = TriggerTarget::Workspace {
-        path: crate::paths::canonicalize(folder.path()).unwrap(),
+        path: rho_other_agents::paths::canonicalize(folder.path()).unwrap(),
     };
     let (reviewer, plan) = (Some("reviewer"), Some(PermissionMode::Plan));
     let here = TriggerTarget::Session {

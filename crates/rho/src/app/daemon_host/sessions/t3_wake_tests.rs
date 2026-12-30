@@ -8,7 +8,7 @@ use rho_sdk::{
 use serde_json::{json, Value};
 
 use super::{super::background::Sources, signal::PARENT_ENDED, *};
-use crate::tools::{
+use rho_sessions::tools::{
     mcp::exported_name::namespaced_tool_name,
     process::{ProcessLimits, ProcessManager, ProcessRole},
     sdk_registry::{AppToolSet, StaticToolBundle},
@@ -331,7 +331,9 @@ async fn workflow_completing_but_unpublished_arms_a_watcher() {
     assert!(workflows.register_start("wf-run", "review", "digest", Some("parent".into())));
     workflows.record_event(
         "wf-run",
-        &crate::app::workflow_runtime::RuntimeEvent::Completed,
+        &rho_workflow::driver::RuntimeEvent::Completed {
+            outcome: rho_workflow::WorkflowOutcome::Success,
+        },
     );
 
     fixture.prompt_ended().await;

@@ -1,10 +1,5 @@
-//! `prompt` and `steer`: a message to a session. `prompt` starts the
-//! session's next turn or joins the running one, whichever the daemon takes:
-//! it prompts, steers once the daemon refuses that as busy, and starts over
-//! once no turn takes the steer, as when the turn just ended or has yet to
-//! begin. The message goes in once, since it is sent again only after the
-//! daemon refused it; an answer that was lost fails the call, which then
-//! says that the message may have arrived ([`ControlError::MaybeSent`]).
+//! Local prompts wait only for a saved receipt. Linked machines and older
+//! local daemons still start a turn or steer the one already running.
 
 use std::{sync::Arc, time::Duration};
 
@@ -21,9 +16,8 @@ use super::{
     Caller, ControlError, News, PromptParams, PromptedTurn, Refusal, SessionControl, SteerParams,
     SteerResult,
 };
-use crate::app::{
-    daemon_client::Link, peer_sessions::Registration, session_commands::may_be_command,
-};
+use crate::app::daemon_client::Link;
+use rho_sessions::app::{peer_sessions::Registration, session_commands::may_be_command};
 
 /// The connection checked for this steer. A local daemon can reconnect
 /// and a peer link can be replaced, so never look either up again to send.
@@ -32,7 +26,7 @@ enum SteerRoute<'a> {
     Peer(Reached<'a>),
 }
 
-/// How long `prompt` waits before each further try while the session is busy
+/// How long a linked `prompt` waits before each further try while the session is busy
 /// and its turn takes no input: 30 s in all, `wait`'s default. A turn that
 /// starts or ends does so in milliseconds, one that reopens its session's MCP
 /// servers in seconds, and `/compact` takes up to a minute.
@@ -71,15 +65,33 @@ impl SessionControl {
         let mut pauses = PAUSES.into_iter();
         loop {
             let started = async {
-                // Held for this try alone, so the holder's other starts
-                // never wait out the pauses.
-                let _admitted = self.admit(caller, Some(at)).await?;
+                // Held for this try alone, never through the pauses.
+                let admitted = self.admit(caller, &at.target, Some(at)).await?;
                 let reached = self.reached(&at.target)?;
-                self.start_turn(&caller.on(&at.target), at, &reached, content.clone())
-                    .await
+                let queue = match &reached {
+                    Reached::Local(daemon) if !own => {
+                        let link = daemon.link().await?;
+                        (link.names(DaemonFeature::AgentPromptSteers)
+                            && link.names(DaemonFeature::SteerModeCaps))
+                        .then_some(link)
+                    }
+                    _ => None,
+                };
+                let caller = at.target.caller(caller);
+                self.send_prompt(
+                    &caller,
+                    at,
+                    &reached,
+                    content.clone(),
+                    admitted,
+                    queue.as_deref(),
+                )
+                .await?;
+                Ok(queue.is_some())
             };
             let refused = match started.await {
-                Ok(()) => return Ok((PromptedTurn::Started, News::started(caller))),
+                Ok(true) => return Ok((PromptedTurn::Queued, News::None)),
+                Ok(false) => return Ok((PromptedTurn::Started, super::started_news(caller))),
                 Err(error) if own => return Err(error),
                 Err(error) => error,
             };
@@ -100,7 +112,7 @@ impl SessionControl {
                     Err(error) => return Err(error),
                 }
             }
-            if capped {
+            if capped || at.address().is_none() {
                 return Err(refused);
             }
             let Some(pause) = pauses.next() else {
@@ -191,7 +203,7 @@ impl SteerRoute<'_> {
 
     /// Steers the session `at` names with `text`, under `key`. One to
     /// another machine's session is held to the calling session's
-    /// peer-conversation budget here, as a prompt is (see `start_turn`). The
+    /// peer-conversation budget here, as a prompt is (see `send_prompt`). The
     /// daemon holds it to the permission mode the caller is held to, once
     /// its rho [does](SessionControl::steer_route).
     async fn send_steer(

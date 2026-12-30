@@ -5,10 +5,12 @@ use serde_json::Map;
 
 use super::{act_on, ActError};
 use crate::{
-    app::session_control::{Action, Limits, OutsideCaller, OutsideGrant},
-    caller_context::{Access, CallerContext},
+    app::session_control::{OutsideCaller, OutsideGrant},
     daemon::{test_support::StubHost, Shutdown},
 };
+use rho_sessions::app::session_policy::Limits;
+use rho_sessions::caller_context::{Access, CallerContext};
+use rho_sessions::session::command::Action;
 
 // Covers: a server whose daemon predates `rho/session_control/act`, as one
 // left running across an upgrade of rho, tells the caller to restart it,

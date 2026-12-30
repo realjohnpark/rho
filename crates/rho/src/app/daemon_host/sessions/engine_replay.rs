@@ -25,20 +25,20 @@ use super::{
     reopen::unknown_engine,
     store::{store_blocking, store_failed},
 };
-use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobRecord, JobState, TurnEnd},
-            subagents::{outcome, run_end},
-        },
-        session_events::{external_options, past_turn_end, ExternalEvents},
-    },
+use crate::app::daemon_host::{
+    jobs::{JobRecord, JobState, TurnEnd},
+    subagents::{outcome, run_end},
+};
+use rho_other_agents::{
     run_artifacts::{AttachmentEvent, AttachmentReader},
+    subagent::{self, RunStatus, ATTACHMENT_FILE_NAME, RESULT_FILE_NAME},
+};
+use rho_sessions::{
+    app::session_events::{external_options, past_turn_end, ExternalEvents},
     session::{
         settled_turn::SettledTurn, tree::ProjectedMessage, HandedOff, Session as StoredSession,
         SessionEngine, TurnEngine,
     },
-    subagent::{self, RunStatus, ATTACHMENT_FILE_NAME, RESULT_FILE_NAME},
 };
 
 /// What runs the turns of session `id`, saved in `workspace`, and how a
@@ -73,7 +73,7 @@ pub(super) async fn read(
             permission_mode,
         } => {
             let (status, events) = store_blocking("read the run's events", move || {
-                let directory = artifacts.directory(&crate::paths::rho_dir()?);
+                let directory = artifacts.directory(&rho_other_agents::paths::rho_dir()?);
                 let status = subagent::read_status(&directory.join(RESULT_FILE_NAME))
                     .ok_or_else(|| no_status(&directory))?;
                 Ok((status, read_journal(&directory)?))
@@ -100,7 +100,7 @@ pub(super) async fn read(
         } => {
             let (cwd, session) = (workspace.to_path_buf(), id.clone());
             let (folder, directory, run) = store_blocking("read the session's agent", move || {
-                let directory = artifacts.directory(&crate::paths::rho_dir()?);
+                let directory = artifacts.directory(&rho_other_agents::paths::rho_dir()?);
                 let folder = SessionFolder::read(&directory, &cwd, &session, permission_mode);
                 let run = subagent::read_status(&directory.join(RESULT_FILE_NAME))
                     .map(|status| anyhow::Ok((status, read_journal(&directory)?)))
@@ -200,10 +200,10 @@ impl SessionFolder {
             added_dirs: StoredSession::session_metadata_by_id(
                 cwd,
                 id.as_str(),
-                crate::added_dirs::METADATA_KEY,
+                rho_sessions::added_dirs::METADATA_KEY,
             )
             .map(|encoded| {
-                let mut dirs = crate::added_dirs::saved_dirs(encoded.as_deref());
+                let mut dirs = rho_sessions::added_dirs::saved_dirs(encoded.as_deref());
                 dirs.retain(|dir| dir.is_dir());
                 dirs
             })

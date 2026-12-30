@@ -11,14 +11,11 @@
 use std::{sync::Arc, time::Duration};
 
 use super::{push::grace_period, store::store_blocking, LoadedSession, Sessions};
-use crate::{
-    app::{
-        daemon_host::jobs::{Grace, JobId, Pushes},
-        push::{Notification, PushContext},
-    },
-    session::Session as StoredSession,
-    tools::ui::Found,
+use crate::app::{
+    daemon_host::jobs::{Grace, JobId, Pushes},
+    push::{Notification, PushContext},
 };
+use rho_sessions::{session::Session as StoredSession, tools::ui::Found};
 
 impl Sessions {
     /// Has `session`'s job hear what waits on its surfaces, from now until
@@ -113,9 +110,10 @@ impl Sessions {
         let Some(session) = record.subject.session().cloned() else {
             return false;
         };
-        let rho_home = self.rho_home.clone();
+        let (rho_home, finished_at) = (self.rho_home.clone(), self.finished_at(&session));
         let read = store_blocking("read the session's mark", move || {
-            StoredSession::is_put_away(&rho_home, session.as_str(), record.updated_at)
+            let moved_at = record.updated_at;
+            StoredSession::is_put_away(&rho_home, session.as_str(), moved_at, finished_at)
         });
         read.await.unwrap_or_else(|error| {
             tracing::warn!(%job, %error, "could not read a session's mark; pushing what waits in it");

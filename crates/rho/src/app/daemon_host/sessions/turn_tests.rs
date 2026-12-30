@@ -20,18 +20,19 @@ use crate::app::daemon_host::sessions::{
     },
 };
 use crate::app::daemon_host::settings::ConfigStore;
-use crate::app::prompt_content::Prompt;
-use crate::{
+use crate::app::daemon_host::{
+    jobs::{JobId, JobRecord, JobRegistry, JobState, JobStore, TurnEnd, TurnRecord},
+    sessions::{open::OpenedSession, t3_wake::WakeDir, LoadedSession},
+};
+use rho_pull_requests::{PullRequests, ScriptedForge};
+use rho_sessions::app::prompt_content::Prompt;
+use rho_sessions::{
     app::{
-        daemon_host::{
-            jobs::{JobId, JobRecord, JobRegistry, JobState, JobStore, TurnEnd, TurnRecord},
-            sessions::{open::OpenedSession, t3_wake::WakeDir, LoadedSession},
-        },
-        pull_requests::{unix_ms, PullRequests, ScriptedForge},
         session_runtime::{
             host_woken_runtime_on, unattended_runtime_on, HangUntilCancel, InsertedMessage,
             QuestionSupport, SessionEvent, TurnKeys,
         },
+        unix_ms,
     },
     config::Config,
     session_environment::SessionEnvironment,
@@ -54,11 +55,13 @@ fn message(text: &str, author: rho_protocol::PromptAuthor) -> Arc<Message> {
         shell_of: None,
         triggered: false,
         written_by: None,
-        grant: crate::caller_context::CallerContext::ROOT,
+        grant: rho_sessions::caller_context::CallerContext::ROOT,
         timeout_ms: None,
         answers: false,
         unattended: false,
         kept: false,
+        steers: false,
+        about: None,
         owed: false,
         sent_ms: unix_ms(),
         brought: None,
@@ -85,7 +88,7 @@ fn started_job(jobs: &JobRegistry) -> JobId {
     jobs.start_turn(
         &job,
         TurnRecord::starting(/*key*/ None),
-        crate::caller_context::CallerContext::ROOT,
+        rho_sessions::caller_context::CallerContext::ROOT,
     )
     .unwrap();
     job
@@ -212,8 +215,8 @@ async fn loaded_session_under(
         &WakeDir::in_home(root),
         &Arc::new(ConfigStore::new(
             root,
-            crate::app::agent_concurrency::AgentConcurrency::from_config(Some(
-                crate::config::DEFAULT_AGENT_CONCURRENCY,
+            rho_sessions::app::agent_concurrency::AgentConcurrency::from_config(Some(
+                rho_sessions::config::DEFAULT_AGENT_CONCURRENCY,
             )),
         )),
     ))
@@ -528,7 +531,7 @@ async fn a_cancel_before_the_prompt_begins_saves_nothing() {
     .spawn(
         text_prompt("hello"),
         message("hello", rho_protocol::PromptAuthor::Person),
-        crate::app::bot::Asker::Other,
+        rho_bot::Asker::Other,
     );
     let start = began(start).await;
     // Released once the turn recorded its end.
@@ -608,7 +611,7 @@ async fn a_client_prompt_that_starts_no_workflow_saves_nothing() {
         .spawn(
             text_prompt(&prompt),
             message(&prompt, rho_protocol::PromptAuthor::Client),
-            crate::app::bot::Asker::Other,
+            rho_bot::Asker::Other,
         );
         let start = began(start).await;
         // Released once the turn recorded its end.
@@ -724,7 +727,7 @@ async fn the_daemon_times_a_turn_out_at_its_limit() {
         .spawn(
             text_prompt("hello"),
             message("hello", rho_protocol::PromptAuthor::Person),
-            crate::app::bot::Asker::Other,
+            rho_bot::Asker::Other,
         );
         if case.cancelled_first {
             session.cancel_turn();
