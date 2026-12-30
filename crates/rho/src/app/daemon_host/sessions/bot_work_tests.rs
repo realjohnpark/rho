@@ -33,12 +33,13 @@ use crate::{
         session_runtime::HangUntilCancel,
         triggers::By,
     },
-    caller_context::{CallerContext, ModeCap, Workspaces},
+    caller_context::CallerContext,
     git::test_git::git,
-    permission::PermissionMode,
+    grant_limits::{ModeCap, Workspaces},
     session::Session as StoredSession,
     tools::process::{KeepWarm, ProcessRole},
 };
+use rho_other_agents::permission::PermissionMode;
 
 // Covers: work stopped by a limit or a refusal told as done, or an end told as
 // another kind than it was

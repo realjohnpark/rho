@@ -5,7 +5,7 @@ use pretty_assertions::assert_eq;
 use super::{super::test_support::Fake, *};
 use crate::app::bot::{
     removal::Part,
-    test_support::{CHANNEL, OTHER},
+    test_support::{CHANNEL, OTHER, ROBOT},
 };
 
 use crate::tools::{
@@ -43,7 +43,8 @@ async fn only_the_confirmed_message_leaves_the_chat() {
     };
     let (host, other) = (client(), client());
     let call = |args| ToolHostCall::new(TOOL_NAME, args);
-    let proposal = || call(json!({"text":"@everyone hi", "destination":CHANNEL, "mentions":["3"]}));
+    let proposal =
+        || call(json!({"text":"@everyone hi", "destination":CHANNEL, "mentions":["3", ROBOT]}));
     host.invoke(call(json!({"text":"Example: tell John hi"})))
         .await
         .unwrap();
@@ -67,6 +68,7 @@ async fn only_the_confirmed_message_leaves_the_chat() {
     ] {
         bots.set_chat(&id("chat")).unwrap();
         BotSession::Chat(chat.clone()).turn_began(Asker::Owner);
+        chat.owner_joined();
         let mut owner = Some(chat.owner_turn(|| true));
         let mut run = host.start(proposal()).unwrap();
         while let Some(event) = run.next_event().await {
@@ -117,15 +119,15 @@ async fn only_the_confirmed_message_leaves_the_chat() {
         let link = result.unwrap();
         assert_eq!(link.content(), "https://discord.com/channels/50/100/1");
         let session = BotSession::Chat(chat.clone());
-        assert!(session.reminder().is_some() && session.may_end());
+        assert!(session.reminder().is_some());
         refused_without_asking(&host, proposal()).await;
     }
-    assert_eq!(fake.said(), ["<@3> @everyone hi"]);
+    assert_eq!(fake.said(), ["<@3> <@8> @everyone hi"]);
     let (channel, body) = fake.world().posted[0].clone();
     assert_eq!(channel, CHANNEL);
     assert_eq!(
         body["allowed_mentions"],
-        json!({"parse":[], "users":["3"], "replied_user":false})
+        json!({"parse":[], "users":["3", "8"], "replied_user":false})
     );
     assert!(body.get("message_reference").is_none());
     assert_eq!(body["enforce_nonce"], true);
@@ -226,33 +228,38 @@ fn id(session: &str) -> SessionId {
 }
 
 // Covers: a turn that ends in silence unnoticed, one that is reminded again
-// and again or after its answer, and a count of them that is wrong
+// and again or after its answer, and silence after a reminder taken for the
+// answer to what its owner wrote since
 // Owner: runtime contract
 #[tokio::test]
 async fn a_silent_turn_is_reminded_once() {
     let fake = Fake::start().await;
     let bots = fake.in_channel().await;
     let chat = bots.chat_session(&id("chat"));
-    let session = bots.session_in(BotPlace::Chat, &id("chat"));
-    let count = || {
-        let tally = &bots.0.reminded.chat;
-        let count = |count: &std::sync::atomic::AtomicU64| count.load(Ordering::Relaxed);
-        (count(&tally.needed), count(&tally.failed))
-    };
+    let session = BotSession::Chat(chat.clone());
+    let count = || bots.0.reminded.chat.load(Ordering::Relaxed);
 
+    chat.owner_joined();
     assert!(chat.say(" \n").is_err());
     assert!(chat.reminder().is_some());
     chat.reminded();
     chat.say("Hello").unwrap();
     assert!(chat.reminder().is_none());
-    assert_eq!(count(), (1, 0));
+    assert_eq!(count(), 1);
 
     session.turn_began(Asker::Owner);
+    chat.owner_joined();
     assert!(session.reminder().is_some());
     session.reminded();
-    assert_eq!(count(), (2, 0));
-    assert!(session.reminder().is_none() && session.reminder().is_none());
-    assert_eq!(count(), (2, 1));
+    assert!(session.reminder().is_none());
+    assert_eq!(count(), 2);
+
+    // They wrote again while the reminder was on its way.
+    chat.owner_joined();
+    assert!(session.reminder().is_some());
+    chat.owner_joined();
+    session.reminded();
+    assert!(session.reminder().is_some());
 }
 
 // Covers: a chat that can't be opened again after its session was deleted,
@@ -290,7 +297,7 @@ async fn it_knows_the_session_of_each_channel() {
     let fake = Fake::start().await;
     let bots = fake.in_channel().await;
     let chat = bots.chat_session(&id("chat"));
-    let says = |what: &str| chat.host_prompt(&SeenFiles::default()).text.contains(what);
+    let says = |what: &str| chat.turn_text(&SeenFiles::default()).contains(what);
     assert!(says("Lunar") && !says("0e1f-talk"));
     bots.set_session(CHANNEL, "0e1f-talk").unwrap();
     assert!(says("0e1f-talk"));
@@ -341,7 +348,7 @@ async fn pending_confirmation_belongs_to_one_bot_and_link() {
             let answer =
                 HostInputResponse::new().answer(question.id(), [question.choices()[1].value()]);
             match change {
-                "rename" => first.set(Some("Finch"), None).unwrap(),
+                "rename" => first.set(Some("Finch"), None, None).unwrap(),
                 "relink" => {
                     fake.remove(&first, Part::Channel(CHANNEL)).await;
                     first.add_channel(CHANNEL).await.unwrap();
@@ -350,7 +357,7 @@ async fn pending_confirmation_belongs_to_one_bot_and_link() {
                 "sibling" => registry
                     .get(other.id())
                     .unwrap()
-                    .set(Some("Finch"), None)
+                    .set(Some("Finch"), None, None)
                     .unwrap(),
                 _ => fake.remove(&first, Part::Whole).await,
             }

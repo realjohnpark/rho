@@ -34,7 +34,7 @@ RHO_FIRST_RUN=1 rho
 
 `signin` opens the provider menu. `model` opens the model list. `1` opens whichever step a real first launch would open. On a configured machine that already lists models, `1` goes to the model step. To see the signed-out session, run `/logout` for the active provider.
 
-Set `RHO_LOG` to a tracing env-filter to print spans on stderr. It is off by default. Examples: `RHO_LOG=rho=info` or `RHO_LOG=rho=debug`.
+Set `RHO_LOG` to a tracing env-filter to print spans on stderr. The terminal UI and the view of a workflow run add them to `~/.rho/logs/daemon.log` instead, unless you redirect stderr to a file or a pipe. It is off by default. Examples: `RHO_LOG=rho=info` or `RHO_LOG=rho=debug`.
 
 ```mermaid
 flowchart LR
@@ -208,20 +208,20 @@ If the run is red, fix `main` and start again from step 1.
 
 CI runs `scripts/check_crate_publish_prep.sh` before release packaging. That
 script calls `scripts/crate_publish_prep.py`, which dry-runs `cargo publish` for
-each independently released crate.
+each library crate. The app, `rho-coding-agent`, is not published on crates.io
+(`publish = false`), so it may depend on workspace crates that aren't either. A
+published crate may not.
 
 Internal path dependencies use this registry-boundary rule:
 
 - If every internal dependency's exact workspace version already exists on
   crates.io (including yanked releases), verify against the registry. Do not
   path-patch any dependency.
-- If any direct internal dependency version is not on crates.io yet, path-patch
-  the full transitive internal dependency closure of the package under test.
-  Path-source crates keep `path =` edges to siblings; patching only the
-  unpublished leaf would load a second copy of shared crates such as
-  `rho-sdk` and break type identity. The closure patch keeps one graph so a
-  coordinated same-PR version cut can still package before dependencies are
-  published.
+- If any internal dependency version is not on crates.io yet, path-patch all of
+  them. Path-source crates keep `path =` edges to siblings; patching only the
+  unpublished one could load a second copy of a shared crate such as `rho-sdk`
+  and break type identity. One graph lets a coordinated same-PR version cut
+  package before dependencies are published.
 - crates.io transport or HTTP failures fail the check. A timeout or 500 is not
   treated as "unpublished".
 
@@ -394,7 +394,7 @@ Run performance comparisons ad hoc. Record the commands, source commits, environ
 
 ## Workflow limits and cancellation tests
 
-Workflow planning policy lives in `crates/rho/src/workflow/planning_limits.rs`. Named budgets cover source modules, evaluator work and heap, values, graph structure, schemas, runtime output, templates, prompts, argv, and inputs. Runtime limits are frozen into the plan. Budget errors identify the budget, limit, and requested value.
+Workflow planning policy lives in `crates/rho/internal/rho-workflow/src/planning_limits.rs`. Named budgets cover source modules, evaluator work and heap, values, graph structure, schemas, runtime output, templates, prompts, argv, and inputs. Runtime limits are frozen into the plan. Budget errors identify the budget, limit, and requested value.
 
 The evaluator heap metric matches Starlark's enforced quantity: mutable-heap peak plus frozen-heap allocated bytes. `graph_bytes` covers the entire serialized scoped program, including its root and input schemas, rather than just the root graph. The planner process also has a coarse OS memory backstop: `RLIMIT_AS` on Linux and a Job Object process-memory commit limit on Windows.
 
@@ -443,10 +443,28 @@ The script uses only the Python standard library and reads policy from `scripts/
 - Existing oversized production files are listed explicitly in `legacy_file_budgets`. Their ceilings prevent further growth and should be lowered or removed as the files are split.
 - `crates/rho-providers/src/credentials` must remain independent of `model`, keeping credential storage separate from model runtime metadata (`forbidden_dependencies`).
 - In `crates/rho/src`, settings, credentials, the CLI and updating must not name `app`, which is built on them. This is a `forbidden_source_patterns` entry, whose `roots` may be files, directories or globs, so it covers new `config_*.rs` files too.
+- Settings (`config*`, `provider_config*`, `credential_*` and `toml_text*` in `crates/rho/src`), including tests, must not depend on the application's `tools` module. Settings own the MCP and OpenAPI schemas. Tools turn those values into sessions and requests. The rule does not cover SDK assembly in `sdk_config.rs` or imports of the separate `rho_tools` crate.
 - `crates/rho/src/main.rs` has a 50-line thin-binary budget so application orchestration remains in the library (`thin_binary_budgets`).
 - `crates/rho/src/app` may not name `tui`, except in the few files that open the TUI, so application code also runs without a terminal. `crates/rho/src/terminal_input`, which the TUI and prompts printed outside it share, names neither `tui` nor `app` (`forbidden_source_patterns`).
+- Put private app crates under `crates/rho/internal/` with `publish = false` and a path dependency from the app. Cargo includes them in workspace builds and tests automatically. Do not list them in `workspace.members`: Release Please uses that list to propose version bumps, and counts changes under `crates/rho/` toward the app's release.
+- `rho-workflow` is an unpublished dependency of the application. It owns planning, saved records and execution. The application supplies resolved nodes and executors and delivers hook observations.
+- `rho-git` is an unpublished dependency of the application alone. It owns Git commands, repository discovery, remote URLs and publication checks. The application decides which programs a checkout may run and manages the lifetime of worktrees.
+- Git (`crates/rho/internal/rho-git`), workspace and worktree code (`workspace*` and `worktree*` in `crates/rho/src`), tests included, must not import `config`. Callers pass it the setting values it needs (`forbidden_source_patterns`).
+- Pull request code must not depend on `daemon_host`. Providers own forge selection and execution; the host supplies the machine login and handles RPC deadlines and streams.
+- The pull request tools ask the channel which projects it shares on each call. The inbox checks the target against those projects without depending on the bot.
+- Pull request news supplies the card and ordered events. The turn boundary builds the transcript row and uses the shared notification policy for urgency and IDs.
+- Pull request code must not depend on `daemon`. Forge commands also run standalone, so both callers use `user_login` for account and shell discovery. The daemon still owns account locks.
+- The bot and session control use `grant_limits` for workspace access and mode caps. Scope intersection stays in `caller_context`, which the bot must not import.
+- The bot, mesh and shared setup use `app::state_file` directly for durable JSON. The bot still uses mesh for live peer requests.
+- The bot can read saved state without the daemon. Both use `paths::daemon_state_dir` to locate that state under the supplied Rho home.
+- Bot approvals and a session's own questions share `question_id::QuestionId` across restarts. The bot manages approvals without depending on `self_questions`.
+- The bot and the session prompt parser both use `context_fence` to quote text for the model. The bot must not depend on `prompt_content`.
+- The bot does not depend on the machines command. Both use `paths::shown_folder` with the home directory each caller supplies.
+- The bot writes turn text and decides when to remind the model. The session host supplies the registered shell tool name, appends the text to the prompt and builds the reminder transcript row. The bot supplies individual chat news lines. Only the session host turns them into model context for a private turn.
+- `rho-gateways::discord` owns Discord IDs, mentions, transport, replies, history and read positions. The bot decides who may start work, what to send, what fits in a prompt and when to save progress.
 - `forbidden_source_patterns` match sequences of tokens. The scanner returns only identifiers, `::`, `{`, `}`, `;` and `,`, so a sequence that names anything else, such as `<`, `.` or `(`, could never match and is an error.
 - Package dependency boundaries are also declared in `forbidden_package_dependencies` so lower-level crates cannot depend on the application or reverse the intended layering. `crates/rho-protocol` depends on no other rho crate, so an SDK or application major release cannot break frontends that only speak the daemon protocol. `crates/rho-a2ui` depends on no other rho crate either, so clients such as Rho UI can use the A2UI core without the rest of rho. `crates/rho-browser` depends on no other rho crate, so the browser driver stays generic: tools, permissions and sessions build on it.
+- The private `rho-other-agents` crate owns outbound ACP and CLI runtimes, their launch inputs, and delegated run records. The application chooses the session, instructions, credentials, and approvals. It also owns usage probes and supervised commands. Host tools share `cli_runtime::child_termination` and `acp_runtime::elicitation_form` with the adapters.
 
 Current legacy file budgets are: none.
 

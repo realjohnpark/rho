@@ -34,7 +34,7 @@ the model with the `codemode` result.
 | `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` | Click a referenced element or a viewport coordinate, optionally holding keys such as `shift` |
 | `hover` | Move the pointer over a referenced element or a viewport coordinate |
 | `type` | Type text at the focus |
-| `key` | Press a key (`Enter`), a chord (`ctrl+a`) or a sequence (`Backspace Backspace`), up to 100 times |
+| `key` | Press a key (`Enter`), a chord (select all with `meta+a` on macOS or `ctrl+a` elsewhere) or a sequence (`Backspace Backspace`), up to 100 times |
 | `form_input` | Set a text field, checkbox, radio button or select directly |
 | `wait` | Wait up to 30 seconds, such as for a page to update |
 | `new_tab`, `list_tabs`, `switch_tab`, `close_tab` | Manage the session's tabs |
@@ -288,6 +288,10 @@ A mouse button or a key you still hold down then is released, before the agent's
 next input or that of a person who takes over from you. rho cancels a drag and
 drop, and releases the button outside the page, so that it clicks nothing. A page
 that handles drags itself, such as a map or a slider, sees your drag end there.
+
+What you drag out of a frame that runs in a process of its own, as each frame from
+another site does, or into one, isn't dropped. An image you drag reaches the
+page without its file.
 
 When the page you drive crashed, its last picture stays, and a click, a key or
 text is refused with "This page crashed. Reload to bring it back." The client's

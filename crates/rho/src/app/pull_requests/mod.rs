@@ -3,6 +3,7 @@
 //! - [`model`]: what a PR is, and what one batched read asks and answers.
 //! - [`gh_query`]: the GraphQL query for a read, and its parser.
 //! - [`forge`]: the provider interface for reads and machine operations.
+//! - [`provider`]: machine operations using the login captured by the host.
 //! - [`gh`]: `GhCli`, which runs `gh` for GitHub.
 //! - [`adapter`]: programs that connect other forges, run as another one.
 //! - [`registry`]: [`ForgeRegistry`], which forge serves a host.
@@ -43,6 +44,7 @@ mod model;
 mod news;
 mod patch;
 mod poller;
+pub(crate) mod provider;
 mod reader;
 mod reads;
 mod record;
@@ -72,10 +74,10 @@ pub(crate) use self::{
     model::{Mergeable, PrId, PrState, Rollup, GITHUB},
     news::updates as news_updates,
     patch::{quoted, Changes, Cut, Cutter},
-    poller::WATCH_POLL,
+    poller::{LINKED_POLL, WATCH_POLL},
     record::LinkOrigin,
     registry::{no_forge, ForgeRegistry, ReadForges, Served},
-    service::{unix_ms, AllMerged, PullRequests, ShowRead, ShowTarget},
+    service::{unix_ms, PullRequests, ShowRead, ShowTarget, Standing},
     state::{Gate, News},
     target::adapter_url as url_on_adapter,
 };
@@ -83,4 +85,5 @@ pub(crate) use self::{
 pub(crate) use self::{
     model::{BranchId, Head, RepoId},
     test_forge::ScriptedForge,
+    watch::READ_FAILURE_LIMIT,
 };
