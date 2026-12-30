@@ -1,6 +1,7 @@
 //! The `message_channel` and `react` tools: the only ways a bot channel's
 //! session answers there (see `app::bot`).
 
+use rho_gateways::discord::post::LONGEST;
 use std::sync::Arc;
 
 use rho_sdk::tool::{
@@ -10,7 +11,7 @@ use rho_sdk::tool::{
 use serde::{de::DeserializeOwned, Deserialize};
 
 use super::{code_mode::ContextExposure, sdk_registry::ToolBundle};
-use crate::app::bot::{ChannelSession, ChatSession, WorkTarget, LONGEST, LONGEST_TASK, POSTS};
+use crate::app::bot::{ChannelSession, ChatSession, WorkTarget, LONGEST_TASK, POSTS};
 
 pub(crate) const TOOL_NAME: &str = "message_channel";
 pub(crate) const REACT: &str = "react";
@@ -31,33 +32,6 @@ pub(super) fn bundle(channel: ChannelSession) -> AloneBundle {
         }),
         Arc::new(StartWork { channel }),
     ])
-}
-
-/// Emit literal text and each whole @name. Consume the longest match first.
-pub(crate) fn inline_parts<T: Copy>(
-    mut text: &str,
-    mut names: Vec<(&str, T)>,
-    mut emit: impl FnMut(&str, Option<T>),
-) {
-    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    while let Some((before, after)) = text.split_once('@') {
-        let boundary = !before.ends_with(word) && !before.ends_with('<');
-        let matched = names.iter().find_map(|&(name, recipient)| {
-            let (candidate, rest) = after.split_at_checked(name.len())?;
-            let tail = rest.strip_prefix(['.', '-']).unwrap_or(rest);
-            (boundary && candidate.eq_ignore_ascii_case(name) && !tail.starts_with(word))
-                .then_some((recipient, rest))
-        });
-        if let Some((recipient, rest)) = matched {
-            emit(before, Some(recipient));
-            text = rest;
-        } else {
-            emit(&text[..=before.len()], None);
-            text = after;
-        }
-    }
-    emit(text, None);
 }
 
 struct MessageChannel {
@@ -185,7 +159,7 @@ impl Tool for StartWork {
         rho_sdk::model::ToolSpec {
             name: START_WORK.into(),
             description: format!(
-                "Request one task under the channel’s work approval setting. New sessions run in the mode the owner chose for the channel, or in a stricter one. Choose exactly one: folder for new Git work with results, or target=lead to send context to the designated existing lead, whose reply you are told if it sends one. Use the latter only when the current human directly asks you to contact that lead. Never infer a destination from a folder. A task can have {LONGEST_TASK} characters."
+                "Request one task under the channel’s work approval setting. New sessions run in the mode the owner chose for the channel, or in a stricter one. Choose exactly one: folder for new Git work with results, or target=lead to send context to the designated existing lead, whose reply you are told if it sends one. Use the latter only when whoever @ed you now directly asks you to contact that lead. Never infer a destination from a folder. A task can have {LONGEST_TASK} characters."
             ),
             input_schema: serde_json::json!({
                 "type": "object",
@@ -267,7 +241,7 @@ impl Tool for MessageChat {
                     "mentions": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Member IDs to notify, only with destination"
+                        "description": "IDs of the server members to notify, people or other bots, only with destination"
                     }
                 },
                 "required": ["text"],

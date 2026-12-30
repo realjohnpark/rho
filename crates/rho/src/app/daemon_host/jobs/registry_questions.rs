@@ -6,8 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{persist, JobRecord, JobRegistry};
-use crate::app::{
-    daemon_host::jobs::JobId, mesh::addressed::Addressed, self_questions::QuestionId,
+use crate::{
+    app::{daemon_host::jobs::JobId, mesh::addressed::Addressed},
+    question_id::QuestionId,
 };
 
 /// One question as the job keeps it ([`JobRecord::questions`]).
@@ -111,14 +112,18 @@ impl JobRegistry {
     }
 
     /// Changes job `id`'s questions with `change`, saving the record when
-    /// it says it changed them.
+    /// it says it changed them, before anyone is told: one asked would else
+    /// never be answered, and one answered be asked again.
     fn change_questions(&self, id: &JobId, change: impl FnOnce(&mut Vec<SavedQuestion>) -> bool) {
         let mut jobs = self.lock();
         if let Some(record) = jobs.get_mut(id) {
             if change(&mut record.questions) {
                 persist(&self.store, record);
+                self.work_moved(id);
             }
         }
+        drop(jobs);
+        self.wait_saved(id);
     }
 }
 

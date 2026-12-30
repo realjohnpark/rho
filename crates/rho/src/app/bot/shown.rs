@@ -1,5 +1,6 @@
 //! The bot as clients see it.
 
+use rho_gateways::discord::ids::{AccountId, ApplicationId};
 use rho_protocol::{
     Bot, BotAccount, BotChannel, BotDiscord, BotFolder, BotLevel, BotServer, BotState,
     BotWorkApproval, SessionId,
@@ -7,7 +8,6 @@ use rho_protocol::{
 
 use super::{
     folders,
-    ids::{AccountId, ApplicationId},
     record::{self, Account},
     service::{Bots, Live, State, Why, HISTORY},
     there::FolderThere,
@@ -66,7 +66,7 @@ impl Bots {
         let bot = record.bot.as_ref().map(|bot| {
             let discord = bot.discord.as_ref().map(on_discord);
             let chat = bot.chat.clone().map(SessionId::new);
-            Bot::new(&bot.name, bot.face, chat, discord)
+            Bot::new(&bot.name, bot.face, chat, discord).at_place(bot.place.clone())
         });
         let removal_waits = record.removal.as_ref();
         let removal_waits = removal_waits.and_then(|_| live.removal_failed.clone());

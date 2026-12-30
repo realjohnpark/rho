@@ -16,8 +16,7 @@ use super::{
 };
 use crate::{
     agent::{
-        AgentCapabilities, AgentDefinition, AgentId, AgentRuntimeSpec, ModelPolicy, PromptPolicy,
-        ToolPolicy,
+        AgentCapabilities, AgentDefinition, AgentId, AgentRuntimeSpec, ModelPolicy, ToolPolicy,
     },
     app::{
         agent_binding::{AgentBinder, AgentInvocation, AgentRole, BoundAgent},
@@ -27,10 +26,11 @@ use crate::{
     },
     config::Config,
     diagnostics::RuntimeDiagnostics,
-    permission::Away,
+    permission_policy::Away,
     session::Session as StoredSession,
     tools::{mcp::McpAuthorizationMode, sdk_registry::AppToolSet},
 };
+use rho_other_agents::prompt_policy::PromptPolicy;
 
 /// A plain root agent, `rho`, with every host tool, bound on `config`.
 pub(super) fn root_agent(config: &Config) -> BoundAgent {
@@ -419,6 +419,13 @@ impl SessionRuntime {
                     advisor: None,
                 },
             ));
+    }
+
+    /// Has its turns run as `bot`'s, as those of a session opened there do,
+    /// and gives it surfaces.
+    pub(in crate::app) fn answer_as_for_tests(&mut self, bot: crate::app::bot::BotSession) {
+        self.build.host.bot = Some(bot);
+        self.built.tools.set_surfaces_for_tests(Default::default());
     }
 
     /// The session's live history, for host tests that compare it with what

@@ -8,6 +8,32 @@
 use rho_browser::cdp::input::{DispatchKeyEvent, KeyEventKind, Modifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+    "meta+a"
+} else {
+    "ctrl+a"
+};
+
+// CDP bypasses AppKit, which normally supplies the editing command on macOS.
+pub(super) fn dispatch(event: DispatchKeyEvent) -> DispatchKeyEvent {
+    let commands = if cfg!(target_os = "macos")
+        && event.kind == KeyEventKind::RawKeyDown
+        && event.modifiers == Modifiers::META
+    {
+        match event.key.as_str() {
+            "a" | "A" => vec!["selectAll"],
+            "c" | "C" => vec!["copy"],
+            "x" | "X" => vec!["cut"],
+            "v" | "V" => vec!["paste"],
+            "z" | "Z" => vec!["undo"],
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    DispatchKeyEvent { commands, ..event }
+}
+
 /// One key, pressed with `modifiers` held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Chord {
@@ -64,6 +90,7 @@ impl Key {
             text,
             windows_virtual_key_code: self.key_code,
             modifiers,
+            commands: Vec::new(),
         }
     }
 }
@@ -246,7 +273,9 @@ pub(super) fn sequence(text: &str) -> Result<Vec<Chord>, String> {
         .map(chord)
         .collect::<Result<Vec<_>, _>>()?;
     if chords.is_empty() {
-        return Err("text names no key; write one such as \"Enter\" or \"ctrl+a\"".to_owned());
+        return Err(format!(
+            "text names no key; write one such as \"Enter\" or \"{SELECT_ALL}\""
+        ));
     }
     Ok(chords)
 }

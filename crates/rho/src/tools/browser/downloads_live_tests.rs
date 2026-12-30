@@ -5,10 +5,11 @@
 use super::super::session_tabs;
 use crate::browser::config::BrowserConfig;
 use crate::browser::Browsers;
-use crate::permission::{PermissionMode, SessionWriteLog};
+use crate::permission_policy::{ModePolicy, SessionWriteLog};
 use crate::session_temp_dir::{temp_root, SessionTempDir};
 use crate::tools::sdk_registry::ToolBundle;
 use pretty_assertions::assert_eq;
+use rho_other_agents::permission::PermissionMode;
 use rho_sdk::{SessionId, ToolHost, ToolHostCall, Workspace};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -97,9 +98,12 @@ async fn replies_say_where_downloads_were_saved() {
     let tabs = session_tabs(browser);
     let bundle = tabs.agent_bundle(/*max_output_bytes*/ 50_000, &config);
     let host_of = |bundle: &dyn ToolBundle| {
-        let policy = PermissionMode::Supervised
-            .workspace_policy(SessionWriteLog::default(), None)
-            .expect("a checked mode");
+        let policy = ModePolicy::for_mode(
+            PermissionMode::Supervised,
+            SessionWriteLog::default(),
+            /*search_path*/ None,
+        )
+        .expect("a checked mode");
         let mut host = ToolHost::builder()
             .workspace(Workspace::new(home.path()).unwrap())
             .workspace_policy(policy);
@@ -191,17 +195,15 @@ async fn replies_say_where_downloads_were_saved() {
 // downloads, as for the page itself. Otherwise the file goes on arriving, and
 // keeps the browser open, for a tab that is gone.
 // Owner: browser tools, as a session runs them
-#[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs chrome-headless-shell in RHO_BROWSER_EXECUTABLE"]
 async fn closing_a_tab_cancels_the_downloads_of_its_isolated_frames() {
-    use crate::tools::browser::recipient::live_tests::isolating;
     use crate::tools::browser::tabs::{SessionTabs, CALL_LIMIT};
     let executable = std::env::var_os("RHO_BROWSER_EXECUTABLE")
         .expect("needs chrome-headless-shell in RHO_BROWSER_EXECUTABLE");
     let home = tempfile::tempdir().unwrap();
     let config = BrowserConfig {
-        executable: Some(isolating(executable.as_ref(), home.path())),
+        executable: Some(executable.into()),
         ..BrowserConfig::default()
     };
     let browsers = Browsers::for_tests(home.path(), config);
