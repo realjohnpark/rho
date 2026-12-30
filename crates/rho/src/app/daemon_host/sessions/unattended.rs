@@ -65,11 +65,14 @@ use super::{
 };
 use crate::{
     app::{mesh::addressed::Addressed, session_options, session_runtime::CurrentModel},
-    caller_context::{CallerContext, ModeCap},
-    permission::PermissionMode,
+    caller_context::CallerContext,
+};
+use crate::{
     workspace::{ProjectTrust, ProjectTrusts},
     worktree::Allowed,
 };
+use rho_other_agents::grant_limits::ModeCap;
+use rho_other_agents::permission::PermissionMode;
 
 /// What a session's job keeps of its last opening, to open it again with no
 /// client. No field can hold a variable, a server or a credential. A field
@@ -281,7 +284,7 @@ impl SavedOpening {
     /// Who lets git start what its repository names, for a worktree of the
     /// session that rho adds back while it trusts hooks as `trust` says.
     pub(super) fn allowed(&self, trust: ProjectTrust) -> Allowed {
-        Allowed::to_session(trust, Some(self.permission_mode.0))
+        crate::permission_policy::worktree_programs(trust, Some(self.permission_mode.0))
     }
 
     /// The mode the session was last in.
@@ -326,6 +329,20 @@ impl SavedOpening {
 }
 
 impl Sessions {
+    /// A plain prompt or attach brings no setup for future turns. Keep the
+    /// previous one, but always record this opening's trust and mode.
+    pub(super) fn opening_to_save(&self, session: &LoadedSession) -> SavedOpening {
+        if session.setup == SessionSetup::default() {
+            SavedOpening::of_setup(
+                &self.last_setup(&session.id),
+                session.environment.project_trust(),
+                mode_of(&session.feed.options()),
+            )
+        } else {
+            SavedOpening::of(session)
+        }
+    }
+
     /// The mode session `id` is in, while it is loaded here.
     pub(super) fn loaded_mode(&self, id: &SessionId) -> Option<PermissionMode> {
         let session = self.loaded().get(id).cloned()?;

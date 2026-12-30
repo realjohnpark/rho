@@ -18,25 +18,23 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{unix_now, JobId, JobRegistry, JobStore, RemovedWorktree},
-            sessions::{
-                grant::OpenWith,
-                reopen::FirstTurn,
-                test_sessions::{files, isolated_delete_home},
-                unattended::SavedOpening,
-                Pass, Prune,
-            },
+    app::daemon_host::{
+        jobs::{unix_now, JobId, JobRegistry, JobStore, Presence, RemovedWorktree},
+        sessions::{
+            grant::OpenWith,
+            reopen::FirstTurn,
+            test_sessions::{files, isolated_delete_home},
+            unattended::SavedOpening,
+            Pass, Prune,
         },
-        pull_requests::ScriptedForge,
     },
     caller_context::{CallerContext, Scope},
     git::test_git::git,
-    permission::PermissionMode,
     workspace::{ProjectTrust, ProjectTrusts},
     worktree::{Aside, Kind, Made},
 };
+use rho_other_agents::permission::PermissionMode;
+use rho_pull_requests::ScriptedForge;
 
 const NAME: &str = "shop-1a2b3c4d";
 const BRANCH: &str = "rho/shop-1a2b3c4d";
@@ -89,7 +87,7 @@ impl Shop {
     /// Unused for days, with no session.
     fn unowned() -> Self {
         let home = TempDir::new().unwrap();
-        let root = crate::paths::canonicalize(home.path()).unwrap();
+        let root = rho_other_agents::paths::canonicalize(home.path()).unwrap();
         let shop = Self {
             sessions: daemon(&home),
             home,
@@ -211,7 +209,9 @@ fn commit(worktree: &Path, name: &str) -> String {
 }
 
 async fn listed(sessions: &Sessions) -> WorktreeFolder {
-    let folders = sessions.list_worktree_folders(/*measure*/ false).await;
+    let folders = sessions
+        .list_worktree_folders(/*measure*/ false, /*names*/ None)
+        .await;
     let mut folders = folders.unwrap();
     assert_eq!(folders.len(), 1, "{folders:?}");
     folders.remove(0)
@@ -737,7 +737,7 @@ async fn a_checkout_still_being_made_is_left_alone() {
     // Where husky has them: git finds those from the repository alone.
     let hook = shop.repository("web").join(".husky/post-checkout");
     std::fs::create_dir(hook.parent().unwrap()).unwrap();
-    crate::executable::write_program(&hook, "#!/bin/sh\ntouch ../../hooked\n");
+    rho_tui_pty::write_program(&hook, "#!/bin/sh\ntouch ../../hooked\n");
     git(
         &shop.repository("web"),
         &["config", "core.hooksPath", ".husky"],
@@ -1012,7 +1012,7 @@ async fn work_done_while_a_failing_hook_ran_is_not_lost() {
         delete(&shop.sessions, seen).await;
         let hook = shop.repository("web").join(".git/hooks/post-checkout");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        crate::executable::write_program(&hook, &format!("#!/bin/sh\n{during}\nexit 1\n"));
+        rho_tui_pty::write_program(&hook, &format!("#!/bin/sh\n{during}\nexit 1\n"));
 
         // Only there does the repository's own hook run.
         let failed = reopen_in(&shop.sessions, PermissionMode::Bypass).await;

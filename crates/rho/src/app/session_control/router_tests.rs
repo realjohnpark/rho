@@ -9,8 +9,9 @@ use crate::{
         mesh::{addressed::Addressed, supervisor::LinkUnavailable},
         session_control::{ControlError, Grant, Holder, MachineReach},
     },
-    caller_context::{Access, Scope, Workspaces},
+    caller_context::{Access, Scope},
 };
+use rho_other_agents::grant_limits::Workspaces;
 
 // Covers: a session of another machine is shown qualified by that machine's
 // name and counted by its address, and one of this machine bare and by id.

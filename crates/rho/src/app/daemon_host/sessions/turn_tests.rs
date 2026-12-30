@@ -19,23 +19,23 @@ use crate::app::daemon_host::sessions::{
         approval, approval_withdrawn, plan, plan_withdrawn, question, question_withdrawn,
     },
 };
-use crate::app::daemon_host::settings::ConfigStore;
-use crate::app::prompt_content::Prompt;
+use crate::app::{daemon_host::settings::ConfigStore, prompt_content::Prompt};
 use crate::{
     app::{
         daemon_host::{
             jobs::{JobId, JobRecord, JobRegistry, JobState, JobStore, TurnEnd, TurnRecord},
             sessions::{open::OpenedSession, t3_wake::WakeDir, LoadedSession},
         },
-        pull_requests::{unix_ms, PullRequests, ScriptedForge},
         session_runtime::{
             host_woken_runtime_on, unattended_runtime_on, HangUntilCancel, InsertedMessage,
             QuestionSupport, SessionEvent, TurnKeys,
         },
+        unix_ms,
     },
     config::Config,
     session_environment::SessionEnvironment,
 };
+use rho_pull_requests::{PullRequests, ScriptedForge};
 
 /// A prompt of `text` alone.
 fn text_prompt(text: &str) -> Prompt {
@@ -59,6 +59,7 @@ fn message(text: &str, author: rho_protocol::PromptAuthor) -> Arc<Message> {
         answers: false,
         unattended: false,
         kept: false,
+        steers: false,
         owed: false,
         sent_ms: unix_ms(),
         brought: None,
@@ -528,7 +529,7 @@ async fn a_cancel_before_the_prompt_begins_saves_nothing() {
     .spawn(
         text_prompt("hello"),
         message("hello", rho_protocol::PromptAuthor::Person),
-        crate::app::bot::Asker::Other,
+        rho_bot::Asker::Other,
     );
     let start = began(start).await;
     // Released once the turn recorded its end.
@@ -608,7 +609,7 @@ async fn a_client_prompt_that_starts_no_workflow_saves_nothing() {
         .spawn(
             text_prompt(&prompt),
             message(&prompt, rho_protocol::PromptAuthor::Client),
-            crate::app::bot::Asker::Other,
+            rho_bot::Asker::Other,
         );
         let start = began(start).await;
         // Released once the turn recorded its end.
@@ -724,7 +725,7 @@ async fn the_daemon_times_a_turn_out_at_its_limit() {
         .spawn(
             text_prompt("hello"),
             message("hello", rho_protocol::PromptAuthor::Person),
-            crate::app::bot::Asker::Other,
+            rho_bot::Asker::Other,
         );
         if case.cancelled_first {
             session.cancel_turn();

@@ -6,23 +6,21 @@ use rho_protocol::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::app::{
-    bot::{
-        test_support::{Fake, CHANNEL, JOHN},
-        Part,
+use crate::app::daemon_host::{
+    jobs::{JobRegistry, JobStore},
+    sessions::{
+        bot_work::WorkEnd,
+        feed::ResumeFrom,
+        inputs::AgentAnswerer,
+        test_sessions::{insert, opened_unsaved, until},
     },
-    daemon_host::{
-        jobs::{JobRegistry, JobStore},
-        sessions::{
-            bot_work::WorkEnd,
-            feed::ResumeFrom,
-            inputs::AgentAnswerer,
-            test_sessions::{insert, opened_unsaved, until},
-        },
-        wire::session_to_wire,
-    },
-    pull_requests::ScriptedForge,
+    wire::session_to_wire,
 };
+use rho_bot::{
+    test_support::{Fake, CHANNEL, JOHN},
+    Part,
+};
+use rho_pull_requests::ScriptedForge;
 
 struct Asking {
     sessions: Arc<Sessions>,
@@ -129,7 +127,7 @@ fn lines(session: &LoadedSession) -> Vec<String> {
 async fn only_the_person_answers_and_once() {
     let asking = Asking::new().await;
     let session = asking.session(BotPlace::Chat).await;
-    let channel = asking.session(CHANNEL.place()).await;
+    let channel = asking.session(CHANNEL.into()).await;
     asking.asks().await;
     assert_eq!(open(&channel), []);
     let [(id, _)] = open(&session)[..] else {
@@ -279,7 +277,7 @@ async fn a_linked_machine_names_nothing_of_this_one() {
     // As two at once can be, which each asked before the other was saved.
     let started = elsewhere.started(under_way);
     assert!(matches!(started, Err(Refused::OtherWork)));
-    let crate::app::bot::Target::Project(work) = &elsewhere.target else {
+    let rho_bot::Target::Project(work) = &elsewhere.target else {
         unreachable!()
     };
     sessions.discard_work(work, &here).await;
@@ -296,7 +294,7 @@ async fn approvals_stay_in_their_own_chat() {
     let other = asking
         .sessions
         .bots()
-        .create("Robin", wire::BotFace::default(), /*additional*/ true)
+        .create(&rho_protocol::BotAddParams::new("Robin", wire::BotFace::default()).additional())
         .unwrap();
     asking.fake.another_in_channel(&other).await;
     let second = asking.seat(&other, BotPlace::Chat).await;

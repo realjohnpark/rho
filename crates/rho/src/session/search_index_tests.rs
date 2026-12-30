@@ -1,7 +1,11 @@
-use std::{cell::RefCell, sync::mpsc, time::Duration};
+use std::{
+    cell::RefCell,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
 
 use pretty_assertions::assert_eq;
-use rho_protocol::{MessageId, ToolCallId};
+use rho_protocol::MessageId;
 use rho_providers::model::Message;
 use tempfile::TempDir;
 
@@ -378,7 +382,7 @@ fn version_7_is_upgraded_without_reading_transcripts() {
 fn an_upgrade_that_stops_halfway_leaves_version_7() {
     let root = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
-    let cwd = home.path().join(crate::paths::BOT);
+    let cwd = home.path().join(rho_bot::paths::BOT);
     fs::create_dir(&cwd).unwrap();
     let session = Session::create_in_root(root.path(), &cwd).unwrap();
     session.append_message(&Message::user_text("kept")).unwrap();
@@ -414,7 +418,7 @@ fn an_upgrade_that_stops_halfway_leaves_version_7() {
 fn an_upgrade_shows_a_bots_channel_to_its_chat_alone() {
     let home = TempDir::new().unwrap();
     let root = home.path().join("sessions");
-    let channel = home.path().join(crate::paths::BOT).join("100");
+    let channel = home.path().join(rho_bot::paths::BOT).join("100");
     let project = TempDir::new().unwrap();
     fs::create_dir_all(&channel).unwrap();
     fs::create_dir_all(&root).unwrap();
@@ -744,11 +748,11 @@ fn stored_rows(connection: &Connection) -> Vec<Columns> {
         .unwrap()
 }
 
-// Covers: the rows an update keeps must equal the new evidence in every
-// column, and rowids must stay in transcript order, which a read's next and
-// previous anchors follow. Owner: search index evidence rows.
+// Covers: an update must keep the rows whose anchors match, those after one that
+// is gone too, and no other, and rowids must stay in transcript order, which a
+// read's next and previous anchors follow. Owner: search index evidence rows.
 #[test]
-fn an_update_rewrites_evidence_from_the_first_difference() {
+fn an_update_keeps_the_evidence_that_stays_in_order() {
     let root = TempDir::new().unwrap();
     let row = |text: &str| Evidence {
         anchor: format!("anchor {text}"),
@@ -761,49 +765,27 @@ fn an_update_rewrites_evidence_from_the_first_difference() {
         saved_at: Some(1),
     };
     let before = [row("a"), row("b"), row("c")];
-    let with_b = |change: fn(&mut Evidence)| {
-        let mut after = before.clone();
-        change(&mut after[1]);
-        after.to_vec()
-    };
-    let tail = &["-b", "-c", "+b", "+c"][..];
     let cases = [
         ("unchanged", before.to_vec(), &[][..]),
         ("shorter", before[..2].to_vec(), &["-c"][..]),
+        ("one gone", vec![row("a"), row("c")], &["-b"][..]),
         (
             "inserted",
             vec![row("a"), row("x"), row("b"), row("c")],
             &["-b", "-c", "+x", "+b", "+c"][..],
         ),
-        ("anchor", with_b(|b| b.anchor = "other".into()), tail),
-        ("role", with_b(|b| b.role = "assistant"), tail),
         (
-            "text",
-            with_b(|b| b.text = "y".into()),
+            "changed",
+            vec![row("a"), row("y"), row("c")],
             &["-b", "-c", "+y", "+c"][..],
-        ),
-        ("omitted", with_b(|b| b.omitted_blocks = 1), tail),
-        ("saved_at", with_b(|b| b.saved_at = None), tail),
-        (
-            "at_id",
-            with_b(|b| {
-                b.at = Some(SearchLocation::Message {
-                    id: MessageId::new("other"),
-                });
-            }),
-            tail,
-        ),
-        (
-            "at_kind",
-            with_b(|b| {
-                b.at = Some(SearchLocation::ToolCall {
-                    id: ToolCallId::new("m"),
-                });
-            }),
-            tail,
         ),
     ];
     let mut connection = open(root.path()).unwrap();
+    let plan = format!("explain query plan {}", search_evidence::STORED_SQL);
+    let step: String = connection
+        .query_row(&plan, ["key"], |row| row.get("detail"))
+        .unwrap();
+    assert!(step.contains("COVERING INDEX"), "it reads the text: {step}");
     log_writes(&connection);
     for (name, after, expected) in cases {
         let transaction = begin(&mut connection).unwrap();
@@ -843,9 +825,9 @@ fn locate_meanwhile(rows: &[ProjectedMessage]) -> Vec<Option<SearchLocation>> {
 
 // Covers: a refresh reading a transcript must not hold the write lock, or
 // other refreshes fail on their busy timeout; and what others do meanwhile
-// must not lose evidence. A newer read another refresh finished stands, and
-// a transcript that changed under the read keeps its earlier evidence until
-// it is read again. A transcript another refresh left to have its scope
+// must not lose evidence. A newer read another refresh finished stands. A
+// transcript that changed under the read has what was read, or one a session
+// saves to all the time is never found, and is read again. A transcript another refresh left to have its scope
 // resolved stays due for that. Refreshes in this process wait their turn
 // instead, or each search at once would hold its own parsed copy in memory.
 // Owner: search index refresh.
@@ -864,7 +846,7 @@ fn others_write_while_a_transcript_is_read() {
             Meanwhile::SavesAndRefreshesWithoutScope,
             (Some(MAX_COUNTED_ATTEMPTS), [1, 1, 1]),
         ),
-        (Meanwhile::Saves, (Some(1), [1, 0, 0])),
+        (Meanwhile::Saves, (Some(MAX_COUNTED_ATTEMPTS), [1, 1, 0])),
     ];
     for (meanwhile, expected) in cases {
         let root = TempDir::new().unwrap();
@@ -910,7 +892,6 @@ fn others_write_while_a_transcript_is_read() {
                             spelling.stored_root(),
                             &spelling.to_stored(other.path()),
                             row_locations,
-                            &CancellationToken::new(),
                             &mut Refresh::default(),
                         )
                         .unwrap();
@@ -941,6 +922,100 @@ fn others_write_while_a_transcript_is_read() {
             ),
             expected
         );
+    }
+}
+
+/// The ways a transcript changes.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    Says,
+    Compacts,
+    Moves,
+    /// Rewrites the last records in place.
+    SetsMetadata,
+    /// Leaves half a record, as a crash does.
+    Tears,
+    /// Takes the last record back, as a save that failed does.
+    TakesBack,
+}
+
+impl Change {
+    fn make(self, session: &Session) {
+        match self {
+            Self::Says => session.append_message(&Message::user_text("said")).unwrap(),
+            Self::Compacts => session
+                .replace_history(&[Message::user_text("summary")])
+                .unwrap(),
+            Self::Moves => {
+                let tree = session.session_tree().unwrap();
+                let first = tree.nodes_in_storage_order().next().unwrap().id();
+                session.set_leaf(first).unwrap();
+            }
+            Self::SetsMetadata => {
+                let saved = session.replace_session_metadata(&[("key", "value")]);
+                assert!(saved.unwrap());
+            }
+            Self::Tears => {
+                let mut file = File::options().append(true).open(session.path()).unwrap();
+                std::io::Write::write_all(&mut file, br#"{"type":"node","id":"#).unwrap();
+            }
+            Self::TakesBack => {
+                let saved = fs::read(session.path()).unwrap();
+                let (_, before) = saved.split_last().unwrap();
+                let end = before.iter().rposition(|&byte| byte == b'\n').unwrap() + 1;
+                let file = File::options().write(true).open(session.path()).unwrap();
+                file.set_len(end as u64).unwrap();
+            }
+        }
+    }
+}
+
+// Covers: a message missing from the index for good, or one in it that the file
+// doesn't hold, after a change under a read that was written all the same, or as
+// the tree an open session keeps took the place of its file.
+// Owner: search index refresh.
+#[test]
+fn an_open_session_is_indexed_as_its_file_is() {
+    use Change::*;
+    for change in [Says, Compacts, Moves, SetsMetadata, Tears, TakesBack] {
+        let (root, cwd) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let session = Session::create_in_root(root.path(), cwd.path()).unwrap();
+        Says.make(&session);
+        let mut kept = open(root.path()).unwrap();
+        for during_a_read in [true, false] {
+            Says.make(&session);
+            if during_a_read {
+                let session = session.clone();
+                let make = Box::new(move || change.make(&session));
+                MEANWHILE.with(|slot| *slot.borrow_mut() = Some(make));
+                refreshed(&mut kept, root.path(), locate_meanwhile).unwrap();
+                MEANWHILE.with(|slot| assert!(slot.borrow().is_none(), "it read nothing"));
+            } else {
+                change.make(&session);
+            }
+            refreshed(&mut kept, root.path(), row_locations).unwrap();
+
+            // Not open there, so read from the file.
+            let copied = TempDir::new().unwrap();
+            let copy = copied
+                .path()
+                .join(session.path().strip_prefix(root.path()).unwrap());
+            fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            fs::copy(session.path(), copy).unwrap();
+            let mut fresh = open(copied.path()).unwrap();
+            refreshed(&mut fresh, copied.path(), row_locations).unwrap();
+            assert_eq!(
+                stored_rows(&kept),
+                stored_rows(&fresh),
+                "{change:?}, during a read: {during_a_read}"
+            );
+        }
+        crate::session::tree_reader::with_tree_at(session.path(), |_| {
+            let is_the_sessions = session.write_lock.try_lock().is_err();
+            assert!(is_the_sessions, "read from the file, though it is open");
+            Ok(())
+        })
+        .unwrap();
     }
 }
 
@@ -1080,7 +1155,6 @@ fn what_was_seen_before_the_lock_is_checked_under_it() {
             spelling.stored_root(),
             &path,
             row_locations,
-            &CancellationToken::new(),
             &mut Refresh::default(),
         )
         .unwrap();
@@ -1096,7 +1170,7 @@ fn what_was_seen_before_the_lock_is_checked_under_it() {
         outcomes,
         [
             ("unchanged", true, 1),
-            ("new", true, 0),
+            ("new", true, 1),
             ("missing", true, 1)
         ]
     );
@@ -1152,10 +1226,10 @@ fn waiting_for_a_turn_ends() {
     cancelled.cancel();
 
     let gave_up = take_turn(&turns, Duration::ZERO, &CancellationToken::new()).unwrap_err();
-    let stopped = take_turn(&turns, Duration::ZERO, &cancelled).unwrap_err();
+    let stopped = take_turn(&turns, Duration::MAX, &cancelled).unwrap_err();
 
     let busy = |error: &anyhow::Error| crate::sqlite_support::is_lock_contention(error.as_ref());
-    assert_eq!((busy(&gave_up), busy(&stopped)), (true, false));
+    assert_eq!((busy(&gave_up), busy(&stopped)), (true, true));
 }
 
 // Covers: a refresh must not wait for one of another index, whose files it
@@ -1168,6 +1242,41 @@ fn a_refresh_does_not_wait_for_another_index() {
     let mut connection = open(root.path()).unwrap();
 
     refreshed(&mut connection, root.path(), row_locations).unwrap();
+}
+
+// Covers: each of many searches at once running a refresh of its own, in turn,
+// though one that began after they asked holds all they wait for; or that one
+// standing in for a reconcile, which looks at more.
+// Owner: search index refresh.
+#[test]
+fn a_refresh_covers_all_who_asked_before_it_began() {
+    let (root, cwd) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut connection = open(root.path()).unwrap();
+    let session = Session::create_in_root(root.path(), cwd.path()).unwrap();
+    session.append_message(&Message::user_text("late")).unwrap();
+    let turns = turns_of(RootSpelling::of(root.path()).stored_root());
+    let mut checked = |reconcile| {
+        let live = CancellationToken::new();
+        refresh(
+            &mut connection,
+            root.path(),
+            reconcile,
+            row_locations,
+            &live,
+        )
+        .unwrap()
+        .files_checked
+    };
+
+    let later = Instant::now() + Duration::from_secs(3600);
+    turns.lock().unwrap().ended(later, /*reconcile*/ false);
+    assert_eq!([checked(false), checked(true)], [0, 1]);
+    session
+        .append_message(&Message::user_text("later"))
+        .unwrap();
+    assert_eq!(checked(false), 1, "it asked after the last one began");
+    turns.lock().unwrap().ended(later, /*reconcile*/ true);
+    assert_eq!([checked(false), checked(true)], [0, 0]);
 }
 
 thread_local! {
@@ -1191,11 +1300,13 @@ pub(super) fn before_file() {
 #[test]
 fn a_refresh_keeps_its_turn_until_it_is_done() {
     let (root, cwd) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut connection = open(root.path()).unwrap();
+    // Nobody waits for the first one.
+    refreshed(&mut connection, root.path(), row_locations).unwrap();
     for text in ["firstneedle", "secondneedle"] {
         let session = Session::create_in_root(root.path(), cwd.path()).unwrap();
         session.append_message(&Message::user_text(text)).unwrap();
     }
-    let mut connection = open(root.path()).unwrap();
     let turns = turns_of(RootSpelling::of(root.path()).stored_root());
     let (path, got_in) = (root.path().to_owned(), Arc::new(Mutex::new(Vec::new())));
     let (entries, (started, newcomer)) = (Arc::clone(&got_in), mpsc::channel());
@@ -1228,4 +1339,75 @@ fn a_refresh_keeps_its_turn_until_it_is_done() {
 
     assert_eq!(*got_in.lock().unwrap(), [false, false]);
     assert_eq!((first.files_checked, second.files_checked), (2, 0));
+}
+
+// Covers: a session an older Rho indexed with a checklist restatement as a
+// person's message still found by it after an upgrade, or every other
+// transcript read again to get rid of it. Owner: search index SQLite migration.
+#[test]
+fn an_upgrade_forgets_checklist_restatements() {
+    let root = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    let [holding, _other] = ["held", "other"].map(|text| {
+        let session = Session::create_in_root(root.path(), cwd.path()).unwrap();
+        session.append_message(&Message::user_text(text)).unwrap();
+        session
+    });
+    let mut connection = open(root.path()).unwrap();
+    refreshed(&mut connection, root.path(), row_locations).unwrap();
+    let Message::User(blocks) = crate::tools::todo::restated_for_tests("noteneedle") else {
+        panic!("a restatement is a user message");
+    };
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block {
+            rho_providers::model::ContentBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    connection
+        .execute(
+            "insert into evidence(session,anchor,role,text,omitted)
+             select key,'restated','user',?1,0 from files where id=?2",
+            params![text, holding.id()],
+        )
+        .unwrap();
+    connection.pragma_update(None, "user_version", 9).unwrap();
+    drop(connection);
+
+    let mut connection = open(root.path()).unwrap();
+    assert_eq!(matching(&connection, "noteneedle"), 1);
+    let refresh = refreshed(&mut connection, root.path(), row_locations).unwrap();
+
+    assert_eq!(
+        (
+            matching(&connection, "noteneedle"),
+            matching(&connection, "held"),
+            refresh.files_updated
+        ),
+        (0, 1, 1)
+    );
+}
+
+// Covers: a log that a long refresh left large must not slow every later one.
+// Owner: search index storage
+#[test]
+fn a_large_log_is_cut_once_it_is_in_the_index() {
+    let root = TempDir::new().unwrap();
+    let connection = open(root.path()).unwrap();
+    let log = root.path().join("search.sqlite3-wal");
+    connection
+        .execute_batch(&format!(
+            "pragma wal_autocheckpoint=0;
+             create table filler(bytes);
+             insert into filler values(zeroblob({LOG_LIMIT}));"
+        ))
+        .unwrap();
+    assert!(fs::metadata(&log).unwrap().len() > LOG_LIMIT);
+
+    connection
+        .execute_batch("pragma wal_checkpoint(restart); insert into filler values(1);")
+        .unwrap();
+    assert_eq!(fs::metadata(&log).unwrap().len(), LOG_LIMIT);
 }

@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -12,8 +13,8 @@ use pretty_assertions::assert_eq;
 use rho_sdk::model::Message;
 
 use super::{
-    find_in_root, list_in_root, owned_in_root, reconcile_when_due, retain_listable, CatalogError,
-    CatalogPage, Cursor, DEFAULT_PAGE_SIZE,
+    find_in_root, list_in_root, owned_in_root, reconcile_when_due, retain_listable,
+    top_after_in_root, CatalogError, CatalogPage, Cursor, DEFAULT_PAGE_SIZE,
 };
 use crate::session::{
     index, layout::session_dir_in_root, Session as StoredSession, SessionOrigin, SessionProvenance,
@@ -153,6 +154,90 @@ fn following_cursors_lists_each_resumable_session_once() {
     assert_eq!((pages, listed), (3, expected));
 }
 
+// Covers: a client that puts workers under the session that started them needs
+// the rows a person sees at once with the first page, even below more workers
+// than a page holds: the later main rows that are not put away, and the starters
+// of that page and of sessions at work, each as its own page has it; and none
+// when a page can't hold them all.
+// Owner: session catalog paging
+#[test]
+fn the_first_page_brings_the_top_sessions_of_later_ones() {
+    let home = tempfile::tempdir().unwrap();
+    let (root, cwd) = (home.path().join("sessions"), home.path().join("a"));
+    std::fs::create_dir_all(&cwd).unwrap();
+    // Fills the index, before the rows below stand in for saved sessions.
+    list(&root, None).unwrap();
+    let index = index::open_index(&root).unwrap();
+    for (age, (id, agent, starter, mark, origin)) in [
+        ("solo", "default", "", "", "daemon"),
+        ("worker-1", "default", "middle", "", "daemon"),
+        ("worker-2", "default", "solo", "", "daemon"),
+        ("worker-3", "default", "solo", "", "daemon"),
+        ("worker-4", "default", "script", "", "daemon"),
+        ("worker-5", "default", "solo", "", "daemon"),
+        ("script", "default", "", "", "run"),
+        ("resting", "default", "of-resting", "", "daemon"),
+        ("started-lead", "lead", "solo", "", "daemon"),
+        ("pinned-worker", "default", "solo", "pinned", "daemon"),
+        ("orphan", "default", "script", "", "daemon"),
+        ("put-away", "default", "", "done", "daemon"),
+        ("middle", "default", "bottom", "", "daemon"),
+        ("at-work", "default", "of-working", "", "daemon"),
+        ("of-working", "default", "solo", "", "daemon"),
+        ("of-resting", "default", "solo", "", "daemon"),
+        ("bottom", "default", "solo", "", "daemon"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = home.path().join(id);
+        std::fs::write(&path, "").unwrap();
+        let starter = Some(starter).filter(|id| !id.is_empty());
+        let agent = serde_json::json!({"read_at": [0, 0], "agent": agent, "started_by": starter});
+        let row = (
+            id,
+            cwd.to_str().unwrap(),
+            path.to_str().unwrap(),
+            1000 - age as i64,
+            agent.to_string(),
+            (!mark.is_empty()).then(|| format!(r#"{{"kind":"{mark}","at":5000}}"#)),
+            format!("\"{origin}\""),
+        );
+        let insert = "insert into sessions (workspace_key, id, cwd, path, created_at, updated_at,
+                          message_count, agent_starter, mark, origin)
+                      values (?2, ?1, ?2, ?3, 0, ?4, 2, ?5, ?6, ?7)";
+        index.lock().unwrap().execute(insert, row).unwrap();
+    }
+
+    let limit = NonZeroUsize::new(6).unwrap();
+    let mut pages: Vec<CatalogPage> = Vec::new();
+    loop {
+        let cursor = pages
+            .last()
+            .map(|page| page.next_cursor.as_deref().unwrap());
+        let page = list_in_root(&root, None, cursor, limit, &HashMap::new()).unwrap();
+        let is_last = page.next_cursor.is_none();
+        pages.push(page);
+        if is_last {
+            break;
+        }
+    }
+
+    let at_work = HashSet::from([rho_sdk::SessionId::from_string("at-work").unwrap()]);
+    let top = |page, limit| {
+        top_after_in_root(&root, page, &at_work, None, limit, &HashMap::new()).unwrap()
+    };
+    let short = NonZeroUsize::new(4).unwrap();
+    let page = list_in_root(&root, None, None, short, &HashMap::new()).unwrap();
+    assert_eq!(top(&page, short), []);
+    let (first, last) = (top(&pages[0], limit), top(&pages[2], limit));
+    let listed: Vec<_> = pages.into_iter().flat_map(|page| page.sessions).collect();
+    let row = |id: &str| listed.iter().find(|row| row.id == id).unwrap().clone();
+    let expected = ["started-lead", "orphan", "middle", "of-working", "bottom"];
+    let expected = expected.map(row).to_vec();
+    assert_eq!((listed.len(), first, last), (16, expected, vec![]));
+}
+
 // Covers: a list must not wait for a look at every session's file, which took
 // minutes on a slow disk, or for a writer of the index; yet a session whose row
 // was never written, as by a process killed while it saved, is listed once a
@@ -163,7 +248,7 @@ fn following_cursors_lists_each_resumable_session_once() {
 fn a_list_reads_only_the_index_once_it_was_filled() {
     let root = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let cwd = crate::paths::canonicalize(folder.path()).unwrap();
+    let cwd = rho_other_agents::paths::canonicalize(folder.path()).unwrap();
     let ids = || {
         let page = list(root.path(), None).unwrap();
         let mut ids: Vec<_> = page.sessions.into_iter().map(|row| row.id).collect();
@@ -205,7 +290,7 @@ fn a_list_reads_only_the_index_once_it_was_filled() {
 fn a_home_that_moved_away_and_back_lists_its_sessions() {
     let base = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let cwd = crate::paths::canonicalize(folder.path()).unwrap();
+    let cwd = rho_other_agents::paths::canonicalize(folder.path()).unwrap();
     let [home, away] = ["home", "away"].map(|name| base.path().join(name));
     let saved = saved_session(&home, &cwd);
     let ids = |root: &Path| -> Vec<_> {
@@ -232,7 +317,7 @@ fn a_home_that_moved_away_and_back_lists_its_sessions() {
 fn a_page_is_filled_past_a_deleted_file_and_without_an_index() {
     let root = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let cwd = crate::paths::canonicalize(folder.path()).unwrap();
+    let cwd = rho_other_agents::paths::canonicalize(folder.path()).unwrap();
     for id in ["deleted", "kept"] {
         saved(root.path(), &cwd, id, SessionOrigin::Daemon.into());
     }
@@ -269,8 +354,8 @@ fn a_page_is_filled_past_a_deleted_file_and_without_an_index() {
 fn a_lookup_by_id_finds_what_the_list_shows_or_lacks() {
     let root = tempfile::tempdir().unwrap();
     let (here, gone) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let cwd = crate::paths::canonicalize(here.path()).unwrap();
-    let gone_dir = crate::paths::canonicalize(gone.path()).unwrap();
+    let cwd = rho_other_agents::paths::canonicalize(here.path()).unwrap();
+    let gone_dir = rho_other_agents::paths::canonicalize(gone.path()).unwrap();
     for id in ["twin", "unwritten", "behind"] {
         saved(root.path(), &cwd, id, SessionOrigin::Daemon.into());
     }
@@ -307,7 +392,7 @@ fn a_lookup_by_id_finds_what_the_list_shows_or_lacks() {
 fn a_look_behind_a_list_runs_when_it_is_due() {
     let root = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let cwd = crate::paths::canonicalize(folder.path()).unwrap();
+    let cwd = rho_other_agents::paths::canonicalize(folder.path()).unwrap();
     let (due, row_missed, start) = (Mutex::new(None), AtomicBool::new(false), Instant::now());
     let at = |seconds| start + Duration::from_secs(seconds);
     let look = |seconds| reconcile_when_due(root.path(), &due, &row_missed, at(seconds));
@@ -375,7 +460,7 @@ fn listed_store_sessions_open_by_their_listed_id() {
     let root = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     // As a session names its workspace, which is how the catalog looks it up.
-    let cwd = crate::paths::canonicalize(workspace.path()).unwrap();
+    let cwd = rho_other_agents::paths::canonicalize(workspace.path()).unwrap();
     let saved_id = saved_session(root.path(), &cwd);
     drop(StoredSession::create_in_root(root.path(), &cwd).unwrap());
 
@@ -498,9 +583,9 @@ fn an_owner_lists_the_sessions_it_owns_and_no_others() {
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
     );
-    let here = crate::paths::canonicalize(here.path()).unwrap();
-    let there = crate::paths::canonicalize(there.path()).unwrap();
-    let gone_dir = crate::paths::canonicalize(gone.path()).unwrap();
+    let here = rho_other_agents::paths::canonicalize(here.path()).unwrap();
+    let there = rho_other_agents::paths::canonicalize(there.path()).unwrap();
+    let gone_dir = rho_other_agents::paths::canonicalize(gone.path()).unwrap();
     let owner = SessionTarget::new("owner", &here);
     let subagent = SessionTarget::new("subagent", &here);
     let owned_by = |origin, parent: &SessionTarget| SessionProvenance {

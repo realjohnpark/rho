@@ -232,19 +232,36 @@ pub struct SessionListDetailedResponse {
     /// [`super::DaemonFeature::MachineStarter`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_by_holder: Vec<super::HolderRemoteSession>,
+    /// On the first page only: of the later pages, every session a client that
+    /// puts each under the one that started it needs to show what a person
+    /// sees at once. Those are the main rows, unless their mark puts them
+    /// away: leads, and those no listed session started; and the starters, at
+    /// any depth, of this page's sessions and of those at work. Newest first;
+    /// empty when they are more than [`SessionListParams::limit`], and from an
+    /// earlier daemon. Each comes again on its own page, and that row wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<DetailedSessionSummary>,
 }
 
 impl SessionListDetailedResponse {
-    /// Builds it from each of its fields but [`Self::remote`] and
-    /// [`Self::remote_by_holder`], which [`Self::with_remote`] and
-    /// [`Self::with_remote_by_holder`] set.
+    /// Builds it from each of its fields but [`Self::remote`],
+    /// [`Self::remote_by_holder`] and [`Self::top`], which
+    /// [`Self::with_remote`], [`Self::with_remote_by_holder`] and
+    /// [`Self::with_top`] set.
     pub fn new(sessions: Vec<DetailedSessionSummary>, next_cursor: Option<String>) -> Self {
         Self {
             sessions,
             next_cursor,
             remote: Vec::new(),
             remote_by_holder: Vec::new(),
+            top: Vec::new(),
         }
+    }
+
+    /// It, listing `top` ([`Self::top`]).
+    #[must_use]
+    pub fn with_top(self, top: Vec<DetailedSessionSummary>) -> Self {
+        Self { top, ..self }
     }
 
     /// It, listing `remote_by_holder` ([`Self::remote_by_holder`]).
@@ -391,6 +408,14 @@ pub struct DetailedSessionSummary {
     /// absent while it has no mark, and from a daemon that keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<SessionMark>,
+    /// Where the person put a pinned session among the pinned ones, the
+    /// latest place on top. Absent while they never moved it, and from a
+    /// daemon that does not name [`super::DaemonFeature::CustomOrder`]: its
+    /// place is then [`super::Place::since`] it was pinned.
+    ///
+    /// NEXT_MAJOR(rho-protocol): move the place into SessionMark::Pinned and remove DetailedSessionSummary::place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<super::Place>,
     /// What runs the session's turns, for a sidebar's runtime chip: rho's
     /// own loop, or an agent of another runtime. Absent from a daemon that
     /// predates it, whose sessions all run on rho's own loop.
@@ -425,10 +450,17 @@ impl DetailedSessionSummary {
             parent_address: None,
             started_by_machine: None,
             mark,
+            place: None,
             engine: None,
             seen: super::SessionSeen::default(),
             bot_channel: None,
         }
+    }
+
+    /// It, put at `place` among the pinned sessions ([`Self::place`]).
+    #[must_use]
+    pub fn with_place(self, place: Option<super::Place>) -> Self {
+        Self { place, ..self }
     }
 
     /// It, answering in the Discord channel `channel`

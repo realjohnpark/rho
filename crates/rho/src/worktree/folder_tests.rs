@@ -9,7 +9,7 @@ use crate::git::test_git::{git, hide_edit_git_records_as_none};
 /// A repository with `tracked.txt` and `other.txt` committed on `main`, and
 /// the canonical path a worktree of it is added at.
 fn repository_with_worktree(home: &TempDir) -> (PathBuf, PathBuf) {
-    let home = crate::paths::canonicalize(home.path()).unwrap();
+    let home = rho_other_agents::paths::canonicalize(home.path()).unwrap();
     let repository = home.join("repo");
     std::fs::create_dir(&repository).unwrap();
     git(&repository, &["init", "--quiet", "--initial-branch=main"]);
@@ -30,6 +30,44 @@ fn repository_with_worktree(home: &TempDir) -> (PathBuf, PathBuf) {
 /// What the folder at `dir` is and what deleting it loses.
 async fn loss(dir: &Path) -> Result<WorktreeLoss, Unfit> {
     Ok(survey(dir, &mut identify(dir).await?).await?.loss)
+}
+
+// Covers: git removes a worktree only once no other of its repository is
+// being removed, and doesn't wait for one of another repository.
+// Owner: deleting a worktree (having git forget it).
+#[tokio::test]
+async fn worktrees_of_one_repository_are_removed_in_turn() {
+    let (home, other_home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (_, worktree) = repository_with_worktree(&home);
+    let (_, elsewhere) = repository_with_worktree(&other_home);
+    let linked = async |path: &Path| match identify(path).await.unwrap() {
+        Folder::Worktree(linked, _) => linked,
+        folder => panic!("{folder:?} is no worktree"),
+    };
+    let (of_worktree, of_elsewhere) = (linked(&worktree).await, linked(&elsewhere).await);
+    for path in [&worktree, &elsewhere] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    let another = REMOVING.lock(&of_worktree.common).await;
+    of_elsewhere.forget(&elsewhere).await.unwrap();
+    let mut removing = std::pin::pin!(of_worktree.forget(&worktree));
+    let queued = async {
+        while !REMOVING.is_waited_for(&of_worktree.common) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = &mut removing => panic!("removed it while another was being removed"),
+        () = queued => {}
+    }
+    let kept = || [&of_worktree, &of_elsewhere].map(|linked| linked.admin.exists());
+    let meanwhile = kept();
+    drop(another);
+    removing.await.unwrap();
+
+    assert_eq!((meanwhile, kept()), ([true, false], [false, false]));
 }
 
 // Covers: files a sparse checkout left out, which are marked as hidden

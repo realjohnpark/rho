@@ -9,14 +9,15 @@ use http::{HeaderName, HeaderValue};
 
 use super::{
     super::{
-        config::{McpServerConfig, McpSignIn, McpTransport},
         oauth::{self, McpAuthorizationMode, McpHttpClient, Prepared},
         secrets::{self, StoredSecrets},
-        validate, McpSessionOptions,
+        McpSessionOptions,
     },
     MCP_SERVER_STARTUP_BUDGET,
 };
-use crate::session_environment::Ambient;
+use crate::config::mcp::validate;
+use crate::config::mcp::{McpServerConfig, McpSignIn, McpTransport};
+use rho_other_agents::ambient::Ambient;
 
 /// Resolve the HTTP client a remote session runs on. A stdio server has none.
 ///

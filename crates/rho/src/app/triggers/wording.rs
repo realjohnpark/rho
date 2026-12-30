@@ -10,7 +10,7 @@ use rho_protocol::{
 };
 
 use super::limits::{runs_a_day, LimitReached, RUNS_A_DAY};
-use crate::{
+use rho_other_agents::{
     control_chars::{escape_controls, LineBreaks},
     permission::PermissionMode,
 };
@@ -258,7 +258,7 @@ pub(crate) fn facts<Z: TimeZone>(listed: &ListedTrigger, now: u64, zone: &Z) -> 
     let place = match &listed.trigger.target {
         TriggerTarget::Session { session } => format!("session {}", short(session)),
         TriggerTarget::Workspace { path } => {
-            format!("new sessions in {}", crate::paths::display(path))
+            format!("new sessions in {}", rho_other_agents::paths::display(path))
         }
         _ => "elsewhere".to_owned(),
     };

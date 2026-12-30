@@ -2,19 +2,17 @@ use std::{path::Path, sync::Arc};
 
 use super::*;
 use crate::{
-    app::{
-        bot::test_support::{Fake, CHANNEL},
-        daemon_host::{
-            jobs::{JobRegistry, JobStore},
-            sessions::{
-                test_sessions::{isolated_delete_home, load, sessions_folder, Load, TEST_BUDGET},
-                LoadedSession,
-            },
+    app::daemon_host::{
+        jobs::{JobRegistry, JobStore},
+        sessions::{
+            test_sessions::{isolated_delete_home, load, sessions_folder, Load, TEST_BUDGET},
+            LoadedSession,
         },
-        pull_requests::ScriptedForge,
     },
     session::Session as StoredSession,
 };
+use rho_bot::test_support::{Fake, CHANNEL};
+use rho_pull_requests::ScriptedForge;
 
 fn sessions(home: &Path, bots: Bots) -> Arc<Sessions> {
     let jobs = Arc::new(JobRegistry::open(JobStore::open(home).unwrap()));
@@ -143,9 +141,8 @@ async fn removing_one_bot_preserves_the_other_bots_conversations() {
     let second = daemon
         .bots()
         .create(
-            "Robin",
-            rho_protocol::BotFace::default(),
-            /*additional*/ true,
+            &rho_protocol::BotAddParams::new("Robin", rho_protocol::BotFace::default())
+                .additional(),
         )
         .unwrap();
     fake.another_in_channel(&second).await;

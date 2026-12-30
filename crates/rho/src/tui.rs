@@ -300,7 +300,6 @@ mod tool_search;
 mod tree_actions;
 mod triggers_view;
 mod turn_prompt;
-mod unread_steers;
 mod usage_cost;
 mod view;
 mod view_composer;
@@ -365,8 +364,8 @@ use {
     crate::commands::{self, CommandId, CommandInvocation},
     crate::herdr::{HerdrReporter, HerdrState},
     crate::keybindings::Keybindings,
-    crate::permission::PermissionMode,
     crate::session::Session,
+    rho_other_agents::permission::PermissionMode,
     rho_providers::credentials::CredentialStore,
     rho_providers::model::{
         catalog::{self, LoginTarget, ModelSelection},
@@ -405,7 +404,7 @@ pub struct RuntimeModelView {
     pub show_reasoning_output: bool,
     pub zen_mode: bool,
     /// The talk with the bot that this session is.
-    pub(crate) bot: Option<crate::app::bot::SavedTalk>,
+    pub(crate) bot: Option<rho_bot::SavedTalk>,
     /// Show the bot's work in such a talk, not only its messages.
     pub bot_details: bool,
     /// Offer the advisor tool, backed by the `advisor` internal agent's model.

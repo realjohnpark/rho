@@ -9,7 +9,7 @@
 //! ([`JobRegistry::delivered`]): a daemon restart before then tells it
 //! again as the starter loads.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -141,7 +141,7 @@ impl JobRegistry {
     /// completed, as the latest job of its turns recorded them. One whose
     /// last turn ended otherwise was told so.
     pub(in crate::app::daemon_host) fn reporters(&self) -> Vec<Reporter> {
-        latest_session_jobs(&self.lock())
+        latest_session_jobs(self.lock().values())
             .into_iter()
             .filter(|(_, record)| matches!(record.state, JobState::Ended(TurnEnd::Completed)))
             .filter_map(|(session, record)| {
@@ -238,9 +238,17 @@ impl JobRegistry {
     ) {
         let mut jobs = self.lock();
         if let Some(record) = jobs.get_mut(id) {
+            let reports = record.reports_to.is_some();
             let current = record.turn.as_mut();
             if let Some(turn) = current.filter(|current| current.id == *turn) {
-                if turn.prompter.take().is_some() {
+                let prompter = turn.prompter.take();
+                // The prompt's sender too, unless its session reports to it.
+                // A turn that continues an interrupted one is recorded begun
+                // from the start: its starter sent no prompt that was answered.
+                let sender = (!reports && !turn.began)
+                    .then(|| turn.starter.take())
+                    .flatten();
+                if prompter.or(sender).is_some() {
                     persist(&self.store, record);
                 }
             }
@@ -359,6 +367,9 @@ impl JobRegistry {
         if changed {
             persist(&self.store, record);
         }
+        drop(jobs);
+        // A linked machine is sent the notice right after.
+        self.wait_saved(id);
     }
 
     /// The session job `id`'s last turn tells of its end, if one does.
@@ -569,11 +580,11 @@ fn owed_as(turn: &TurnRecord, session: &Addressed) -> Option<OwedAs> {
 
 /// The job of each session's turns in `jobs`, the last one of a session
 /// that has several.
-pub(super) fn latest_session_jobs(
-    jobs: &BTreeMap<JobId, JobRecord>,
-) -> HashMap<&rho_sdk::SessionId, &JobRecord> {
+pub(super) fn latest_session_jobs<'a>(
+    jobs: impl IntoIterator<Item = &'a JobRecord>,
+) -> HashMap<&'a rho_sdk::SessionId, &'a JobRecord> {
     let mut latest: HashMap<&rho_sdk::SessionId, &JobRecord> = HashMap::new();
-    for record in jobs.values() {
+    for record in jobs {
         let JobSubject::Session { session } = &record.subject else {
             continue;
         };

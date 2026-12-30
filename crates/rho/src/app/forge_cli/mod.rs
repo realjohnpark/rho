@@ -21,23 +21,21 @@ use serde_json::Value;
 
 use self::format::{Findings, Format};
 use super::{
-    pull_requests::{
-        adapter::{
-            answer::{self, About, Offers},
-            run::{Adapter, Ready, Verb},
-            too_long, web_host, Links,
-        },
-        url_on_adapter, PrId, GITHUB,
-    },
     read_config_file,
     shutdown_signal::{ShutdownSignals, TerminalClosed},
 };
-use crate::{
-    cli::ForgeCommand,
-    config::{AdapterConfig, ForgeConfig, ForgeHost, ForgesConfig},
-    control_chars::{escape_controls, LineBreaks},
-    daemon::user_login::UserLogin,
+use crate::cli::ForgeCommand;
+use rho_host_process::user_login::UserLogin;
+use rho_other_agents::control_chars::{escape_controls, LineBreaks};
+use rho_pull_requests::{
+    adapter::{
+        answer::{self, About, Offers},
+        run::{Adapter, Ready, Verb},
+        too_long, web_host, Links,
+    },
+    url_on_adapter, PrId, GITHUB,
 };
+use rho_pull_requests::{AdapterConfig, ForgeConfig, ForgeHost, ForgesConfig};
 
 /// A branch no repository has, whose lookup must answer `null`.
 const NO_BRANCH: &str = "rho-forge-check/no-such-branch";
@@ -77,7 +75,9 @@ pub(super) async fn run(command: &ForgeCommand) -> anyhow::Result<()> {
     let entry = ForgeConfig::Adapter(config.clone());
     entry.may_serve(&entry_host).map_err(anyhow::Error::msg)?;
 
-    let login = Arc::new(UserLogin::of_this_account());
+    let login = Arc::new(UserLogin::of_this_account(
+        crate::caller_context::SESSION_NAMES,
+    ));
     let adapter = Adapter::new(host, config, login);
     // The adapter has a session of its own, which none of these reach:
     // dropping the check kills it.

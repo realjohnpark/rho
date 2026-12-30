@@ -26,13 +26,11 @@ use super::{
     text_input::{TextInput, TextInputTarget},
     App, ComposerMode, Entry, InlineChoice, InlineChoiceModal, InlineChoicePending, UiPicker,
 };
-use crate::{
-    app::{
-        daemon_client::Link,
-        machines_cli::{self, LinkCode, LinkFailure, OfferedKey, Others},
-    },
-    control_chars::{escape_controls, LineBreaks},
+use crate::app::{
+    daemon_client::Link,
+    machines_cli::{self, LinkCode, LinkFailure, OfferedKey, Others},
 };
+use rho_other_agents::control_chars::{escape_controls, LineBreaks};
 
 /// How soon the page reads the machines again while one is connecting: a
 /// person watches it, and each read, with the one of what syncs, asks only
@@ -570,7 +568,7 @@ fn folders(text: &str) -> Result<Vec<PathBuf>, String> {
     if words.is_empty() {
         return Err("enter at least one".into());
     }
-    let home = crate::paths::home_dir();
+    let home = rho_other_agents::paths::home_dir();
     (words.into_iter())
         .map(|word| {
             let under = match word.as_str() {

@@ -17,11 +17,11 @@ use crate::{
             },
             wire::session_to_wire,
         },
-        pull_requests::ScriptedForge,
         session_options::reasoning_to_wire,
     },
     config::Config,
 };
+use rho_pull_requests::ScriptedForge;
 
 /// A daemon's sessions with nothing loaded, recording jobs under `home`.
 fn new_sessions(home: &TempDir) -> Arc<Sessions> {
@@ -150,11 +150,12 @@ async fn admission_refuses_a_starter_deleted_after_choice_resolution() {
 // Owner: daemon session admission, shared by both kinds of engine.
 #[tokio::test]
 async fn admission_rechecks_the_mode_before_registering_a_follower() {
-    use crate::{caller_context::ModeCap, permission::PermissionMode::Supervised};
+    use rho_other_agents::grant_limits::ModeCap;
+    use rho_other_agents::permission::PermissionMode::Supervised;
 
     let refused = Err(Some(wire::ErrorCode::SessionOpenFailed));
     let supervised = r#"{"permission_mode":"supervised"}"#;
-    let explicit = Some(crate::permission::PermissionMode::Bypass);
+    let explicit = Some(rho_other_agents::permission::PermissionMode::Bypass);
     for (record, asked, cap, expected) in [
         (supervised, None, None, refused),
         ("{}", None, None, refused),
@@ -175,7 +176,7 @@ async fn admission_rechecks_the_mode_before_registering_a_follower() {
         )
         .await;
         job.grant.scope.max_mode = cap;
-        opened.config.permission_mode = crate::permission::PermissionMode::Bypass;
+        opened.config.permission_mode = rho_other_agents::permission::PermissionMode::Bypass;
         if asked.is_some() {
             opened.local_starter = Some(super::super::choices::LocalStarter::Explicit(
                 lead.id.clone(),
@@ -495,5 +496,52 @@ fn every_session_nobody_here_waits_at_shares_the_agent_budget() {
             [Admission::SharedBudget, Admission::SharedBudget],
             [Admission::Immediate, Admission::SharedBudget],
         ]
+    );
+}
+
+// Covers: a session whose opening waits for something else as the daemon
+// begins to stop is refused before it opens, which can take many seconds and
+// holds the stop. Its folder that is not there tells: opening finds it.
+// Owner: daemon session new.
+#[tokio::test]
+async fn a_session_that_waits_as_the_daemon_stops_is_not_opened() {
+    let (root, home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let sessions = new_sessions(&home);
+    let starter = load(&sessions, &root, Load::Saved).await;
+    let query = || {
+        let setup = wire::SessionSetup {
+            additional_directories: vec![root.path().join("missing")],
+            ..Default::default()
+        };
+        let params = wire::SessionNewParams {
+            cwd: root.path().to_path_buf(),
+            environment: Default::default(),
+            agent: None,
+            setup,
+            parent: Some(session_to_wire(starter.id.clone())),
+            grant: None,
+            worktree: false,
+        };
+        wire::SessionNewQuery::new(params, /*runtime*/ None)
+    };
+    let code = |opened: Result<wire::SessionNewResponse, wire::RpcError>| {
+        opened.err().and_then(|error| error.error_code())
+    };
+    let opened = code(sessions.open_new(query()).await);
+
+    let choosing = sessions.choices.opening.write().await;
+    let (waited, ()) = tokio::join!(sessions.open_new(query()), async {
+        // It counts itself in the same step as it finds no stop.
+        assert_eq!(sessions.being_opened(), 1);
+        sessions.begin_stop(wire::DetachReason::DaemonStopping);
+        drop(choosing);
+    });
+
+    assert_eq!(
+        (opened, code(waited)),
+        (
+            Some(wire::ErrorCode::InvalidParams),
+            Some(wire::ErrorCode::DaemonStopping)
+        )
     );
 }

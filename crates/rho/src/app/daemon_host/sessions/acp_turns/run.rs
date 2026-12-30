@@ -20,17 +20,26 @@ use super::{
     heard::{Told, TurnObserver},
     AcpTurns, UnsentPrompt,
 };
-use crate::{
+use crate::app::{agent_binding::CliRunInputs, session_events::ExternalEvents};
+use rho_other_agents::{
     acp_runtime::person::{Attendance, Heard, Person},
-    app::{agent_binding::CliRunInputs, session_events::ExternalEvents},
+    ambient::Ambient,
     cli_runtime::{status_sink::RunObserver, CliPrompt, PromptKind},
     permission::PermissionMode,
     run_artifacts::{JournalStart, PromptRecord},
-    session_environment::Ambient,
     subagent::{RunState, RunStatus, ATTACHMENT_FILE_NAME, RESULT_FILE_NAME},
 };
 
 impl AcpTurns {
+    /// The sink keeps a sender until its last write, even when it detached.
+    pub(in crate::app::daemon_host::sessions) fn writer(
+        &self,
+    ) -> Option<&tokio::sync::watch::Receiver<RunStatus>> {
+        self.writer
+            .as_ref()
+            .filter(|status| status.has_changed().is_ok())
+    }
+
     /// Runs the agent once on `prompt`, which its journal records as
     /// `record` says, delivering `background` into the run, showing what it
     /// records and putting what it asks to the person who attends the
@@ -53,6 +62,7 @@ impl AcpTurns {
         };
         let started = self.started();
         let (status_tx, status) = tokio::sync::watch::channel(started.clone());
+        self.writer = Some(status.clone());
         let cancellation = RunCancellation::new();
         let search_path = environment.path();
         let (news, mut heard) = mpsc::unbounded_channel();
@@ -115,7 +125,7 @@ impl AcpTurns {
         overrides.person = person;
         overrides.agent_tools = agent_tools;
         overrides.runtime_children = runtime_children;
-        overrides.background_work = crate::cli_runtime::BackgroundWork::Leave;
+        overrides.background_work = rho_other_agents::cli_runtime::BackgroundWork::Leave;
         // Only an agent of rho's has instructions that may name files.
         overrides.reread_after_compaction =
             self.agent.runtime().session_agent() != Some(self.agent.agent().id().as_str());
@@ -218,3 +228,7 @@ pub(super) struct RunEnd {
     /// agent took); or why it failed to run.
     pub(super) ended: Result<(RunStatus, Vec<Message>), wire::TurnError>,
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

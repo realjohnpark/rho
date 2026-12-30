@@ -1,27 +1,52 @@
 //! Every change to a loaded session's queue, which tells its clients in the
-//! order things happened: a message leaves the list before its turn shows
-//! it, and comes back before that turn's end.
+//! order things happened: a message leaves the list before a turn of its own
+//! shows it, or right after the turn under way does, and comes back before
+//! that turn's end.
 
 use std::{io, sync::Arc};
 
 use rho_protocol::TurnId;
+use rho_sdk::SessionId;
 
-use super::{Message, Owner, Place, Queue};
-use crate::app::daemon_host::{
-    jobs::{JobRecord, JobRegistry, TurnEnd},
-    sessions::{LoadedSession, TurnKind, TurnSlot},
+use super::{Message, Owner, Queue, ReadUpTo};
+use crate::app::{
+    daemon_host::{
+        jobs::{JobRecord, JobRegistry, TurnEnd},
+        sessions::{LoadedSession, TurnKind, TurnSlot},
+    },
+    mesh::addressed::Addressed,
 };
+
+impl super::Sessions {
+    /// Keep the sender waiting from admission until a turn takes over or
+    /// the queue is held. Acquire before locking the loaded map for a save.
+    pub(super) fn pending(&self, id: &SessionId, message: &Message) -> Option<super::Expectation> {
+        let sender = message.prompter().filter(|_| message.owed)?;
+        let loaded = self.loaded_at(sender)?;
+        Some(
+            loaded
+                .peer_wake
+                .inbox()?
+                .expect(Addressed::Here(id.clone())),
+        )
+    }
+}
 
 impl LoadedSession {
     /// Changes the queue and tells the session's clients what waits now,
     /// and what that makes of its activity.
     pub(super) fn change_queue<T>(&self, change: impl FnOnce(&Queue) -> T) -> T {
         let ran_on = self.queue.runs_on();
-        let changed = self.feed.update_queue(|| {
-            let changed = change(&self.queue);
-            (changed, self.queue.listed())
-        });
+        let steers = self.queue.steers();
+        let changed = change(&self.queue);
+        // After its file, as an earlier Rho reads only that.
+        let steers_now = self.queue.steers();
+        if steers_now != steers {
+            self.jobs.note_queued_steers(&self.job, steers_now);
+        }
+        self.feed.update_queue(|| self.queue.listed());
         self.queue.moved.notify_waiters();
+        self.jobs.work_moved(&self.job);
         self.report_activity();
         // Results that wait were left for the turn of a message that no
         // more starts one.
@@ -43,12 +68,13 @@ impl LoadedSession {
         &self,
         message: &Arc<Message>,
     ) -> io::Result<()> {
-        let place = match self.queue.lock().held && self.queue_releases(message) {
-            true => Place::FirstReleasing,
-            false => Place::Last,
-        };
-        self.save_file();
-        self.change_queue(|queue| queue.add(message, place))?;
+        self.save_file()?;
+        let pending = self
+            .queue
+            .sessions
+            .upgrade()
+            .and_then(|s| s.pending(&self.id, message));
+        self.change_queue(|queue| queue.enqueue(message, pending))?;
         self.queued_by(&message.owner);
         Ok(())
     }
@@ -62,13 +88,12 @@ impl LoadedSession {
 
     /// Message `turn`, which waits, was sent again by `owner`, who may not
     /// know that it was kept, as when the daemon was killed before it
-    /// answered. In a held queue it counts as any message sent now: it runs
-    /// first and sets the rest going, if `owner` may. Call under the turn
-    /// lock.
+    /// answered. A retry may release the queue just like a new message.
+    /// Call under the turn lock.
     pub(super) fn queue_sent_again(&self, turn: &TurnId, owner: &Owner) {
         self.queued_by(owner);
-        if self.queue.lock().held && self.queue.releases(owner) {
-            self.change_queue(|queue| queue.release_first(turn));
+        if self.queue.lock().held {
+            self.change_queue(|queue| queue.edit(|state| state.resume(owner, turn)));
         }
     }
 
@@ -82,7 +107,7 @@ impl LoadedSession {
         if message.owner == Owner::Bot || self.queue.holds(&message.turn) {
             return Ok(false);
         }
-        self.save_file();
+        self.save_file()?;
         self.change_queue(|queue| queue.add_starting(message))?;
         if let Some(sessions) = self.queue.sessions.upgrade() {
             sessions.jobs.turn_waits(&self.job, &message.turn);
@@ -101,13 +126,7 @@ impl LoadedSession {
         if self.queue.is_empty() {
             return;
         }
-        let releases = self.queue.releases(&message.owner);
-        self.change_queue(|queue| {
-            queue.starts(&message.turn);
-            if releases {
-                queue.release();
-            }
-        });
+        self.change_queue(|queue| queue.starts(message));
     }
 
     /// Takes out turn `turn`'s message, if it waited here: the turn began, so
@@ -128,6 +147,7 @@ impl LoadedSession {
         turn: &TurnId,
         end: &TurnEnd,
     ) {
+        self.turn_reads_no_more(ReadUpTo::TheEnd);
         match end {
             // The daemon is ending: the file says what the next one makes
             // of it.
@@ -178,25 +198,15 @@ impl LoadedSession {
                 jobs.turn_began(&job.id, &last.id, /*message*/ None);
             }
         }
-        self.feed.update_queue(|| {
-            self.queue.forget_begun(known);
-            ((), self.queue.listed())
-        });
+        self.queue.forget_begun(known);
+        self.feed.update_queue(|| self.queue.listed());
     }
 
     /// A message can only outlive the daemon in a session that can be
-    /// opened again.
-    fn save_file(&self) {
-        if let Err(error) = self.choice.ensure_file() {
-            tracing::warn!(
-                session = %self.id,
-                error = format!("{error:#}"),
-                "could not save the session a message waits in"
-            );
-        }
-    }
-
-    fn queue_releases(&self, message: &Message) -> bool {
-        self.queue.releases(&message.owner)
+    /// opened again, so its sender hears when that one could not be saved.
+    fn save_file(&self) -> io::Result<()> {
+        self.choice
+            .ensure_file()
+            .map_err(|error| io::Error::other(format!("{error:#}")))
     }
 }

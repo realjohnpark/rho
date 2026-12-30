@@ -9,15 +9,10 @@ use std::{
 };
 
 use {
-    crate::compaction::{CompactionConfig, CompactionLevels},
-    crate::model_aliases::ModelAliases,
-    crate::paths,
-    crate::permission::PermissionMode,
-    crate::tools::mcp::config::McpConfig,
-    rho_providers::credentials::CredentialStoreBackend,
-    rho_providers::model::catalog,
-    rho_providers::provider,
-    rho_providers::reasoning::ReasoningLevel,
+    crate::config::mcp::McpConfig, crate::model_aliases::ModelAliases,
+    rho_other_agents::permission::PermissionMode,
+    rho_providers::credentials::CredentialStoreBackend, rho_providers::model::catalog,
+    rho_providers::provider, rho_providers::reasoning::ReasoningLevel,
 };
 
 #[path = "provider_config.rs"]
@@ -30,6 +25,10 @@ pub(crate) use auth::{
     auth_to_run, filled_in_auth, provider_auth_with_credentials, provider_auths_with_credentials,
     provider_default_auth, stored_key_over_keyless, unchosen_auth, AuthOrigin,
 };
+
+#[path = "config_compaction.rs"]
+mod compaction_levels;
+pub(crate) use compaction_levels::{CompactionLevels, CompactionPercents, DEFAULT_AUTO_COMPACT};
 
 #[path = "config_conversation_model.rs"]
 mod conversation_model;
@@ -44,9 +43,12 @@ pub use streaming::StreamingMode;
 mod icons;
 pub use icons::IconMode;
 
+#[path = "config_agent_keys.rs"]
+pub(crate) mod agent_keys;
+
 #[path = "config_internal_agent.rs"]
 mod internal_agent;
-pub(crate) use internal_agent::{searches_x, AuthSource};
+pub(crate) use internal_agent::{searches_x, AuthSource, CLAUDE_EFFORT_LEVELS};
 pub use internal_agent::{
     InternalAgentModelConfig, InternalAgentTarget, ModelKind, RhoInternalAgentModel,
 };
@@ -62,9 +64,12 @@ pub(crate) mod entries;
 mod file_mode;
 pub(crate) use file_mode::{permission_mode_in, FileMode};
 
-#[path = "config_forges.rs"]
-mod forges;
-pub(crate) use forges::{AdapterConfig, ForgeConfig, ForgeHost, ForgeProgram, ForgesConfig};
+use rho_pull_requests::ForgesConfig;
+
+#[path = "config_mcp.rs"]
+pub(crate) mod mcp;
+#[path = "config_openapi.rs"]
+pub(crate) mod openapi;
 
 #[path = "config_mcp_servers.rs"]
 mod mcp_servers;
@@ -114,9 +119,6 @@ pub(crate) use upgrade_2x::upgrade_2x;
 mod upgrade_2x_note;
 pub(crate) use upgrade_2x_note::take_upgrade_note;
 
-/// `runtime` value that selects the Claude Code CLI for an internal agent.
-/// Matches the agent frontmatter vocabulary (`runtime: claude-cli`).
-pub(crate) const CLAUDE_CLI_RUNTIME_KEY: &str = "claude-cli";
 pub(crate) const RHO_RUNTIME_KEY: &str = "rho";
 
 #[cfg(test)]
@@ -293,7 +295,7 @@ pub struct Config {
     pub prompt_templates: crate::prompt_templates::PromptTemplates,
     pub(crate) providers: ProviderConfigs,
     pub(crate) mcp: McpConfig,
-    pub(crate) openapi: crate::tools::openapi::config::OpenApiConfig,
+    pub(crate) openapi: crate::config::openapi::OpenApiConfig,
     pub(crate) browser: crate::browser::config::BrowserConfig,
     pub(crate) forges: ForgesConfig,
 }
@@ -304,7 +306,6 @@ pub(crate) fn default_inline_shell() -> String {
 
 impl Default for Config {
     fn default() -> Self {
-        let compaction = CompactionConfig::default();
         Self {
             questionnaire: QuestionnaireConfig::default(),
             codemode: CodemodeConfig::default(),
@@ -314,7 +315,7 @@ impl Default for Config {
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             reasoning: ReasoningLevel::Medium,
             fast_mode: false,
-            auto_compact: compaction.auto_compact,
+            auto_compact: DEFAULT_AUTO_COMPACT,
             compact_threshold_percent: None,
             compact_target_percent: None,
             internal_agents: BTreeMap::new(),
@@ -587,7 +588,7 @@ const UNDEFINED_ALIAS: &str = "names an alias that [model.aliases] does not defi
 
 impl Config {
     pub fn default_path() -> anyhow::Result<PathBuf> {
-        Ok(paths::rho_dir()?.join("config.toml"))
+        Ok(rho_other_agents::paths::rho_dir()?.join("config.toml"))
     }
 
     /// Reads `config.toml`. A missing file is the defaults; reading never
@@ -628,7 +629,7 @@ impl Config {
     pub(crate) fn edit<T>(path: &Path, edit: impl FnOnce(&mut Config) -> T) -> anyhow::Result<T> {
         // Waits out a save under way before the lock, which refuses others.
         ConfigDocument::read(path)?;
-        let _lock = crate::config_writer::edit_lock::acquire_edit_lock(path)
+        let _lock = crate::edit_lock::acquire_edit_lock(path)
             .with_context(|| format!("could not save config file {}", path.display()))?;
         let mut doc = ConfigDocument::read(path)?;
         let (value, _) = apply_config_edit(&mut doc, edit).map_err(|error| match error {
@@ -842,7 +843,9 @@ impl Config {
         was: &Config,
         now: &Config,
     ) -> NextTurnChanges {
-        use crate::agent::{ADVISOR_AGENT_ID, COMPACTION_AGENT_ID, SESSION_TITLE_AGENT_ID};
+        use crate::config::agent_keys::{
+            ADVISOR_AGENT_ID, COMPACTION_AGENT_ID, SESSION_TITLE_AGENT_ID,
+        };
         let advisor = |config: &Config| {
             (
                 config.advisor_mode,
@@ -884,7 +887,7 @@ impl Config {
     /// Gives this config `from`'s advisor mode and model.
     pub(crate) fn take_advisor_settings(&mut self, from: &Config) {
         self.advisor_mode = from.advisor_mode;
-        self.take_internal_agent(from, crate::agent::ADVISOR_AGENT_ID);
+        self.take_internal_agent(from, crate::config::agent_keys::ADVISOR_AGENT_ID);
     }
 
     /// Gives this config `from`'s permission classifier and screen models,
@@ -903,7 +906,7 @@ impl Config {
         self.auto_compact = from.auto_compact;
         self.compact_threshold_percent = from.compact_threshold_percent;
         self.compact_target_percent = from.compact_target_percent;
-        self.take_internal_agent(from, crate::agent::COMPACTION_AGENT_ID);
+        self.take_internal_agent(from, crate::config::agent_keys::COMPACTION_AGENT_ID);
     }
 
     /// Gives this config the model `from` has for internal agent `id`, or
@@ -927,8 +930,8 @@ pub(crate) fn take_permission_classifier_models(
     from: &Config,
 ) {
     for id in [
-        crate::agent::PERMISSION_CLASSIFIER_AGENT_ID,
-        crate::permission_classifier::DECISION_SCREEN_ID,
+        crate::config::agent_keys::PERMISSION_CLASSIFIER_AGENT_ID,
+        crate::config::agent_keys::DECISION_SCREEN_ID,
     ] {
         match from.internal_agents.get(id) {
             Some(selection) => {
@@ -937,27 +940,6 @@ pub(crate) fn take_permission_classifier_models(
             None => {
                 agents.remove(id);
             }
-        }
-    }
-}
-
-impl From<&Config> for CompactionConfig {
-    fn from(config: &Config) -> Self {
-        let summarizer = config
-            .internal_agent_model(crate::agent::COMPACTION_AGENT_ID)
-            .and_then(|selection| {
-                // The compaction agent cannot delegate, so config load keeps
-                // every selection on Rho's stack.
-                crate::agent::ResolvedRhoModel::for_agent(
-                    crate::agent::COMPACTION_AGENT_ID,
-                    &config.providers,
-                    selection,
-                )
-            });
-        Self {
-            auto_compact: config.auto_compact,
-            levels: config.compaction_levels(),
-            summarizer,
         }
     }
 }

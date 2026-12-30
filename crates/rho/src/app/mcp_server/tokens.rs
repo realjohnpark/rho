@@ -22,8 +22,9 @@ use crate::{
         http_guard::{find_by_secret, new_secret, sha256_hex, validate_name},
         session_control::OutsideGrant,
     },
-    caller_context::{Access, Scope, Workspaces},
+    caller_context::{Access, Scope},
 };
+use rho_other_agents::grant_limits::Workspaces;
 
 /// The credential-store account that holds the token set.
 pub(crate) const ACCOUNT: &str = "mcp-serve-tokens";
@@ -101,7 +102,7 @@ impl std::str::FromStr for MachineArgument {
         let folder = folder
             .map(|folder| {
                 let path = PathBuf::from(folder);
-                if crate::paths::may_be_plain_absolute(&path) {
+                if rho_other_agents::paths::may_be_plain_absolute(&path) {
                     Ok(path)
                 } else {
                     Err(format!(

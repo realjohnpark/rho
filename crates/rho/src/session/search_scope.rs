@@ -13,7 +13,7 @@ use super::{
     search_dates::Period,
     workspace_scope::Workspace,
 };
-use crate::paths::{bot_address, BotPlace, BotRoot};
+use rho_bot::paths::{bot_address, BotPlace, BotRoot};
 
 /// The `files.bot` value shared by one bot's channels. Preserve legacy rows.
 pub(super) fn channel_key(root: BotRoot) -> String {
@@ -225,7 +225,9 @@ impl Places {
     /// search is wider.
     pub fn searched(&self, scope: Scope, period: Option<Period>) -> Option<Searched> {
         let shown = |place: &Path| {
-            crate::paths::display(&crate::paths::without_verbatim_prefix(place.to_path_buf()))
+            rho_other_agents::paths::display(&rho_other_agents::paths::without_verbatim_prefix(
+                place.to_path_buf(),
+            ))
         };
         let (searched, hint) = match scope {
             Scope::Repo => (

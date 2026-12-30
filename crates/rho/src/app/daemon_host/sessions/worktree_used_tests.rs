@@ -9,22 +9,20 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    app::{
-        daemon_host::{
-            jobs::{JobId, JobRegistry, JobStore},
-            sessions::{
-                unattended::SavedOpening,
-                worktree::{Act, Pass, Prune, Restore, Restored},
-                worktree_delete::Step,
-            },
+    app::daemon_host::{
+        jobs::{JobId, JobRegistry, JobStore},
+        sessions::{
+            unattended::SavedOpening,
+            worktree::{Act, Pass, Prune, Restore, Restored},
+            worktree_delete::Step,
         },
-        pull_requests::ScriptedForge,
     },
     git::test_git::git,
-    permission::PermissionMode,
     workspace::{ProjectTrust, ProjectTrusts},
     worktree::Start,
 };
+use rho_other_agents::permission::PermissionMode;
+use rho_pull_requests::ScriptedForge;
 
 const HOUR: u64 = 60 * 60;
 
@@ -45,7 +43,7 @@ impl Fixture {
         std::fs::create_dir_all(home.path().join("sessions/elsewhere")).unwrap();
         let repository = home.path().join("repo");
         std::fs::create_dir(&repository).unwrap();
-        let repository = crate::paths::canonicalize(&repository).unwrap();
+        let repository = rho_other_agents::paths::canonicalize(&repository).unwrap();
         git(&repository, &["init", "--quiet", "--initial-branch=main"]);
         git(&repository, &["config", "core.autocrlf", "false"]);
         std::fs::write(repository.join(".gitignore"), "ignored.txt\n").unwrap();
@@ -98,7 +96,7 @@ impl Fixture {
         let below = self.path.join("below");
         // Git does not see an empty folder.
         std::fs::create_dir_all(&below).unwrap();
-        let below = crate::paths::canonicalize(&below).unwrap();
+        let below = rho_other_agents::paths::canonicalize(&below).unwrap();
         let root = self.home.path().join("sessions");
         let saved = StoredSession::create_in_root(&root, &below).unwrap();
         let path = saved.path().to_owned();
