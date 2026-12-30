@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
 
 use futures_util::FutureExt as _;
 use pretty_assertions::assert_eq;
@@ -23,7 +26,7 @@ use crate::app::pull_requests::{
         Rollup,
     },
     record::LinkOrigin,
-    service::{AllMerged, Detailed, PullRequests, ShowRead, ShowTarget},
+    service::{Detailed, PullRequests, ShowRead, ShowTarget, Standing},
     state::{Change, CheckRef, CheckTally, End, Failure, Gate, News},
     test_forge::{ScriptedForge, DEFAULT_BRANCH},
 };
@@ -60,6 +63,7 @@ impl Fixture {
 
     /// A second service over the same records, as after a daemon restart.
     fn reopen(&self) -> PullRequests {
+        self.service.all_saved();
         PullRequests::open(self.dir.path(), ScriptedForge::new())
     }
 }
@@ -577,6 +581,115 @@ async fn news_on_a_new_head_says_new_commits_came() {
     }
 }
 
+// Covers: while the disk answers nothing, a poll that saves records ends, and a
+// turn asks for its news, takes and acknowledges it, and a list reads how the
+// pull requests stand. One that waits holds up prompts for as long as the
+// records of all sessions take.
+// Owner: PR service
+#[test]
+fn a_disk_that_hangs_holds_up_no_turn() {
+    let runtime = || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_all().build().unwrap()
+    };
+    let fixture = Fixture::new();
+    let (session, service) = (SessionId::new(), fixture.service.clone());
+    let inbox = fixture.inbox(&session);
+    fixture.forge.set(open(12, CheckStatus::Running));
+    runtime().block_on(inbox.watch(&target(12), NOW)).unwrap();
+    fixture.forge.set(open(12, CheckStatus::Failed));
+    let (mut saves, disk) = service.hold_next_save();
+    let (done, turn) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        runtime().block_on(service.tick(TICK));
+        drop(inbox.news_owned());
+        let had = inbox.has_news();
+        let news = inbox.take_news();
+        inbox.acknowledge(&news);
+        let unmerged = service.standings()[&session].unmerged;
+        done.send((had, news, inbox.has_news(), unmerged)).unwrap();
+    });
+
+    let turn = turn.recv_timeout(Duration::from_secs(30));
+    let saving = saves.blocking_recv();
+    drop(disk);
+
+    let expected = (true, batch(vec![ci_failed(12, 0)]), false, true);
+    assert_eq!(turn.expect("it waits for the disk"), expected);
+    assert_eq!(saving, Some(()));
+}
+
+// Covers: who tells that a link, a watch or their end is kept, or that a
+// session is deleted, waits for the disk, and a poll and a turn that took its
+// news do not. One told too early is lost, or back, after a crash.
+// Owner: PR service
+#[tokio::test]
+async fn only_who_promises_that_a_change_is_kept_waits_for_it() {
+    let fixture = Fixture::new();
+    let session = SessionId::new();
+    let (service, inbox) = (&fixture.service, fixture.inbox(&session));
+    fixture.forge.set(open(12, CheckStatus::Running));
+    let waits = service.count_waits();
+    let waited = || waits.swap(0, Ordering::Relaxed) > 0;
+    let mut steps = Vec::new();
+
+    let linked = inbox.link(&target(12), LinkOrigin::Agent, NOW).await;
+    linked.unwrap();
+    steps.push(("link", waited()));
+    inbox.watch(&target(12), NOW).await.unwrap();
+    steps.push(("watch", waited()));
+    fixture.forge.set(open(12, CheckStatus::Failed));
+    service.tick(TICK).await;
+    steps.push(("poll", waited()));
+    inbox.acknowledge(&inbox.take_news());
+    steps.push(("take news", waited()));
+    inbox.unwatch(&target(12)).await.unwrap();
+    steps.push(("unwatch", waited()));
+    service.end_watches(&session);
+    steps.push(("end watches", waited()));
+    inbox.unlink(&target(12)).await.unwrap();
+    steps.push(("unlink", waited()));
+    service.forget(&session);
+    steps.push(("delete", waited()));
+
+    let expected = [
+        ("link", true),
+        ("watch", true),
+        ("poll", false),
+        ("take news", false),
+        ("unwatch", true),
+        ("end watches", true),
+        ("unlink", true),
+        ("delete", true),
+    ];
+    assert_eq!(steps, expected);
+}
+
+// Covers: a link whose save failed is refused, and linking again saves it,
+// though it stands in memory. One told as linked already would be gone after a
+// restart.
+// Owner: PR service
+#[tokio::test]
+async fn a_link_that_could_not_be_saved_is_saved_when_asked_again() {
+    let fixture = Fixture::new();
+    let session = SessionId::new();
+    let inbox = fixture.inbox(&session);
+    // A directory in the way of the file makes the write fail.
+    let file = format!("pull-requests/{session}.json");
+    let file = fixture.dir.path().join(file);
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    let target = target(12);
+    let link = || inbox.link(&target, LinkOrigin::User, NOW);
+
+    let refused = link().await;
+    std::fs::remove_dir_all(&file).unwrap();
+    link().await.unwrap();
+
+    assert!(matches!(refused, Err(PullRequestError::Store(_))));
+    let restarted = fixture.reopen();
+    assert!(restarted.standings()[&session].unmerged);
+}
+
 // Covers: news survives a daemon restart until a turn that carried it was
 // applied; a turn that did not deliver it puts it back
 // Owner: PR service
@@ -600,6 +713,7 @@ async fn news_stays_queued_on_disk_until_acknowledged() {
     inbox.restore_news(&taken);
     let taken_again = inbox.take_news();
     inbox.acknowledge(&taken_again);
+    restarted.all_saved();
     let after_acknowledge = fixture
         .reopen()
         .inbox(&session, fixture.dir.path())
@@ -756,29 +870,26 @@ async fn an_end_drops_the_watch_and_keeps_the_link() {
     );
 }
 
-// Covers: the merge that leaves every pull request linked to a session
-// merged is told to the daemon, once, with when rho found it, and counts
-// as told to the agent once the turn that took its news acknowledged it,
-// once. A merge beside a linked pull request that is open, watched or
-// not, or closed, is told to neither, so a session with work left is not
-// marked done; the open one's merge then is, though nobody watches it.
-// Owner: PR service
+// Covers: a session's linked pull requests have all merged as of when rho
+// found the last merge, watched or not, and not while one beside it is open or
+// closed. Owner: PR service
 #[tokio::test]
-async fn a_merge_is_told_once_every_linked_pull_request_has_merged() {
+async fn a_session_has_all_merged_once_every_linked_pull_request_has() {
     let fixture = Fixture::new();
-    let mut merges = fixture.service.take_all_merged().unwrap();
-    let (alone, beside_open, beside_closed) =
-        (SessionId::new(), SessionId::new(), SessionId::new());
-    let inboxes = [&alone, &beside_open, &beside_closed].map(|session| fixture.inbox(session));
-    for (inbox, numbers) in inboxes.iter().zip([vec![12], vec![13, 14], vec![15, 16]]) {
+    let sessions = [(); 3].map(|()| SessionId::new());
+    for (session, numbers) in sessions.iter().zip([vec![12], vec![13, 14], vec![15, 16]]) {
         for number in numbers {
             fixture.forge.set(open(number, CheckStatus::Passed));
+            let inbox = fixture.inbox(session);
             inbox.watch(&target(number), NOW).await.unwrap();
         }
     }
-    inboxes[1].unwatch(&target(14)).await.unwrap();
-    let mut merges_told = || std::iter::from_fn(|| merges.try_recv().ok()).collect::<Vec<_>>();
-    let mut told = Vec::new();
+    let unwatched = fixture.inbox(&sessions[1]);
+    unwatched.unwatch(&target(14)).await.unwrap();
+    let merged_at = || {
+        let service = &fixture.service;
+        (sessions.each_ref()).map(|session| service.standing(session).all_merged_at)
+    };
 
     for number in [12, 13, 15] {
         fixture.forge.set(merged(open(number, CheckStatus::Passed)));
@@ -787,47 +898,14 @@ async fn a_merge_is_told_once_every_linked_pull_request_has_merged() {
     closed.summary.state = PrState::Closed;
     fixture.forge.set(closed);
     fixture.service.tick(TICK).await;
-    let news = inboxes.each_ref().map(PullRequestInbox::take_news);
-    let in_flight = inboxes[0].take_merge_told();
-    for (inbox, news) in inboxes.iter().zip(&news) {
-        inbox.acknowledge(news);
-    }
-    let acknowledged = inboxes.each_ref().map(PullRequestInbox::take_merge_told);
-    told.push((merges_told(), in_flight, acknowledged));
-
+    let first = merged_at();
     let later = TICK + millis(LINKED_POLL);
     fixture.forge.set(merged(open(14, CheckStatus::Passed)));
     fixture.service.tick(later).await;
-    let news = inboxes[1].has_news();
-    told.push((
-        merges_told(),
-        None,
-        inboxes.each_ref().map(PullRequestInbox::take_merge_told),
-    ));
 
     assert_eq!(
-        (told, news),
-        (
-            vec![
-                (
-                    vec![AllMerged {
-                        session: alone,
-                        at: TICK,
-                    }],
-                    None,
-                    [Some(TICK), None, None],
-                ),
-                (
-                    vec![AllMerged {
-                        session: beside_open,
-                        at: later,
-                    }],
-                    None,
-                    [None, None, None],
-                ),
-            ],
-            false,
-        )
+        (first, merged_at()),
+        ([Some(TICK), None, None], [Some(TICK), Some(later), None])
     );
 }
 
@@ -838,7 +916,6 @@ async fn a_merge_is_told_once_every_linked_pull_request_has_merged() {
 #[tokio::test]
 async fn a_pull_request_linked_after_it_merged_is_no_merge_found() {
     let fixture = Fixture::new();
-    let mut merges = fixture.service.take_all_merged().unwrap();
     let (worked_on, reference, late_reference) =
         (SessionId::new(), SessionId::new(), SessionId::new());
     let link = async |session: &SessionId, number: u32, now: u64| {
@@ -863,14 +940,9 @@ async fn a_pull_request_linked_after_it_merged_is_no_merge_found() {
     fixture.service.tick(found_at).await;
 
     assert_eq!(
-        (merges.try_recv().ok(), merges.try_recv().ok()),
-        (
-            Some(AllMerged {
-                session: worked_on,
-                at: found_at,
-            }),
-            None,
-        )
+        [worked_on, reference, late_reference]
+            .map(|session| fixture.service.standing(&session).all_merged_at),
+        [Some(found_at), None, None]
     );
 }
 
@@ -880,7 +952,6 @@ async fn a_pull_request_linked_after_it_merged_is_no_merge_found() {
 #[tokio::test]
 async fn a_read_as_a_pull_request_is_linked_counts_as_read_unmerged() {
     let fixture = Fixture::new();
-    let mut merges = fixture.service.take_all_merged().unwrap();
     let session = SessionId::new();
     fixture.forge.set(open(12, CheckStatus::Passed));
     fixture
@@ -895,16 +966,14 @@ async fn a_read_as_a_pull_request_is_linked_counts_as_read_unmerged() {
     fixture.service.tick(found_at).await;
 
     assert_eq!(
-        merges.try_recv().ok(),
-        Some(AllMerged {
-            session,
-            at: found_at,
-        })
+        fixture.service.standing(&session).all_merged_at,
+        Some(found_at)
     );
 }
 
 // Covers: how a linked pull request stood is saved, so a merge that came
-// while the daemon was down is found by the one started after.
+// while the daemon was down is found by the one started after, which also keeps
+// when it merged. Work cut off in between would otherwise count as done.
 // Owner: PR service
 #[tokio::test]
 async fn a_merge_while_the_daemon_was_down_is_found_after_it_restarts() {
@@ -919,18 +988,22 @@ async fn a_merge_while_the_daemon_was_down_is_found_after_it_restarts() {
     fixture.service.tick(TICK).await;
 
     let forge = ScriptedForge::new();
-    forge.set(merged(open(12, CheckStatus::Passed)));
+    let mut landed = merged(open(12, CheckStatus::Passed));
+    landed.summary.merged_at = Some(i64::try_from(TICK / 1000 + 1).unwrap());
+    forge.set(landed);
+    fixture.service.all_saved();
     let restarted = PullRequests::open(fixture.dir.path(), forge);
-    let mut merges = restarted.take_all_merged().unwrap();
     restarted.tick(TICK + MINUTE).await;
 
-    assert_eq!(
-        merges.try_recv().ok(),
-        Some(AllMerged {
-            session,
-            at: TICK + MINUTE,
-        })
-    );
+    let found = Standing {
+        all_merged_at: Some(TICK + MINUTE),
+        last_forge_merged_at: Some(TICK + 1000),
+        unmerged: false,
+    };
+    assert_eq!(restarted.standing(&session), found);
+    restarted.all_saved();
+    let restarted = fixture.reopen();
+    assert_eq!(restarted.standing(&session), found);
 }
 
 // Covers: watching a watched PR again reports it and keeps its watch, so
@@ -1478,6 +1551,7 @@ async fn a_failed_show_after_a_restart_waits_before_reading_again() {
     let forge = ScriptedForge::new();
     forge.set(open(12, CheckStatus::Passed));
     forge.fail_next(ReadError::Failed("timed out".into()));
+    fixture.service.all_saved();
     let restarted = PullRequests::open(fixture.dir.path(), forge.clone());
 
     let failed = restarted
@@ -1584,7 +1658,6 @@ async fn a_shown_branch_that_finds_a_pull_request_reads_its_detail() {
 #[tokio::test]
 async fn each_open_pull_request_of_a_listed_branch_counts_until_it_merges_or_closes() {
     let fixture = Fixture::new();
-    let mut merges = fixture.service.take_all_merged().unwrap();
     let (worked_on, finished, on_default) = (SessionId::new(), SessionId::new(), SessionId::new());
     let (landed, undated, unknown) = (SessionId::new(), SessionId::new(), SessionId::new());
     // An hour before the first list.
@@ -1645,9 +1718,10 @@ async fn each_open_pull_request_of_a_listed_branch_counts_until_it_merges_or_clo
             .service
             .list(&on_default, checkout(DEFAULT_BRANCH), now);
         fixture.service.tick(now).await;
-        let mut merged: Vec<_> = std::iter::from_fn(|| merges.try_recv().ok()).collect();
-        merged.sort_by_key(|merge| merge.session.to_string());
-        told.push(merged);
+        told.push(
+            [&worked_on, &landed, &undated]
+                .map(|session| fixture.service.standing(session).all_merged_at),
+        );
     }
 
     let linked = |session: &SessionId| -> Vec<(u32, LinkOrigin)> {
@@ -1657,22 +1731,9 @@ async fn each_open_pull_request_of_a_listed_branch_counts_until_it_merges_or_clo
             .map(|listed| (listed.pr.number, listed.origin))
             .collect()
     };
-    let mut first_tick = vec![
-        AllMerged {
-            session: landed.clone(),
-            at: landed_at * 1000,
-        },
-        AllMerged {
-            session: undated.clone(),
-            at: NOW,
-        },
-    ];
-    first_tick.sort_by_key(|merge| merge.session.to_string());
-    let merged_at = |session: &SessionId, step: u64| {
-        vec![AllMerged {
-            session: session.clone(),
-            at: NOW + step * millis(LISTED_POLL),
-        }]
+    let as_of = |step: Option<u64>| {
+        let worked_on = step.map(|step| NOW + step * millis(LISTED_POLL));
+        [worked_on, Some(landed_at * 1000), Some(NOW)]
     };
     assert_eq!(
         (
@@ -1686,12 +1747,12 @@ async fn each_open_pull_request_of_a_listed_branch_counts_until_it_merges_or_clo
         ),
         (
             vec![
-                first_tick,
-                vec![],
-                vec![],
-                merged_at(&worked_on, 3),
-                vec![],
-                merged_at(&worked_on, 5),
+                as_of(None),
+                as_of(None),
+                as_of(None),
+                as_of(Some(3)),
+                as_of(None),
+                as_of(Some(5)),
             ],
             vec![
                 (12, LinkOrigin::Branch),

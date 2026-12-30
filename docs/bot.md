@@ -35,7 +35,7 @@ With one bot you can omit `--id`, as in the examples below. For scripts, use `rh
 
 ## Your Rho chat
 
-The chat is where you work with the bot without adding noise to a channel. It is one session that goes on. The bot has the tools, the model and the permission mode of any session of yours there, and can start sessions for you.
+The chat is where you work with the bot without adding noise to a channel. It is one session that goes on. The bot has the tools, the model and the permission mode of any session of yours there, and can start sessions for you. When something else wakes it, such as a finished session, it writes to you only if there is something worth telling, so such a turn may end without a message. If it sends nothing in a turn you did write in, Rho reminds it once. It may then still stay silent when there is nothing to answer, such as after "ok, thanks".
 
 **It knows when something new was said in its channels.** After you or others talked to it on Discord, your next message here comes to it with a line such as "3 new messages in #agents since you last talked here". It can then read exactly those, when they may matter to what you ask, such as “What about the second one?”. In a channel, your own @ tells it in the same way that something is new in this chat.
 
@@ -46,13 +46,15 @@ The chat is where you work with the bot without adding noise to a channel. It is
 - In a channel only your @ brings the line, nobody else's. The bot is told not to bring this chat up there by itself, but nothing enforces that.
 - It holds over a restart, and each bot has its own.
 
-You see what the bot sent you, and the [forms, choices and cards](/tools-workspace#surfaces) it shows. It can show one when you have a real choice to make or several questions to answer at once. Take your time: the bot never holds a turn open for it, and what you do there reaches it in the turn under way or starts a new one, also after Rho restarted. In the terminal, `Ctrl+O` shows and hides the rest of its work. A turn that sent and showed you nothing, though it may have posted in a channel, shows its last text, marked "not sent as a message".
+When a request takes work, the bot first sends a short message with what it understood and what it plans to do. Then it does the work and sends the result in a separate message. On long tasks, it sends an update if something important comes up or the plan changes. If it can answer right away, it just answers. It does this in your Rho chat and in its channels.
+
+You see what the bot sent you, and the [forms, choices and cards](/tools-workspace#surfaces) it shows. It can show one when you have a real choice to make or several questions to answer at once. Take your time: the bot never holds a turn open for it, and what you do there reaches it in the turn under way or starts a new one, also after Rho restarted. In the terminal, `Ctrl+O` shows and hides the rest of its work. A turn you had a part in that sent and showed you nothing, though it may have posted in a channel, shows its last text, marked "not sent as a message". The text of any other such turn, or of one where the bot stayed silent after the reminder, is among the rest of the bot's work.
 
 `rho bot chat` always opens it. The terminal's list of sessions has it only while it asks you something. A linked machine doesn't see it, neither in its list nor by its id. Over SSH or on a paired device it opens as usual, as that is you.
 
-A reply stays here unless you ask the bot to send a message to a linked channel. Give it the channel ID and, to notify someone, their member ID. If a name could mean more than one person or channel, provide the IDs rather than guessing. In `message_channel`, `text` alone replies here. `destination` is the channel ID and `mentions` is an optional list of member IDs. People in a channel can't redirect a reply.
+A reply stays here unless you ask or allow the bot to post to a linked channel. The bot can send several messages in one turn, including after you click a card, add a follow-up or the bot gets a notification. Give it the channel ID and, to notify a person or another bot on that server, their member ID. If a name could mean more than one member or channel, provide the IDs rather than guessing. In `message_channel`, `text` alone replies here. `destination` is the channel ID and `mentions` is an optional list of member IDs. Another Rho bot answers only if its owner [gave this bot access](#who-may-do-what) in that channel. People in a channel can't redirect a reply.
 
-Check the external message before you choose **Send this message now**. Review the bot, server, channel, people and IDs, and every word: anyone who can read that channel can see it. Decline if the bot misunderstood you, copied something private or took an example for a request. Only the people listed for notification can be pinged. An example, a quote, a previous answer or a permission mode never authorizes a send. You get a link after Discord confirms the post. If the outcome is unclear, check the channel before asking again. The bot can propose only once per direct prompt.
+Check the external message before you choose **Send this message now**. Review the bot, server, channel, members to notify and IDs, and every word: anyone who can read that channel can see it. Decline if the bot misunderstood you, copied something private or took an example for a request. Only the members listed for notification can be pinged. An example, a quote, a previous answer or a permission mode never authorizes a send. You get a link after Discord confirms the post. If the outcome is unclear, check the channel before asking again. By default, you confirm each message separately.
 
 **Require approval for posts** is that question. It is on for each bot and channel until you turn it off for a channel you trust:
 
@@ -64,7 +66,7 @@ rho bot approval agents posts on
 
 **With it off, the message goes out before you see it.** The bot reads what other people write: recent channel messages, its shared memory, files and web pages. Any of it can mislead the bot, so it could post something wrong or private where you asked for something else. Everyone who can read the channel sees it, and Rho can't take it back. Leave it on for a channel with people you don't know.
 
-Only the question goes away. A post still needs a message you write in the Rho chat, one per prompt. Channel turns, queued messages, triggers, notifications and other sessions still can't post there, and Rho checks the channel and the people to notify as before. Changing the setting, either way, cancels a post that waits for your answer: ask again. It doesn't change [approval for work](#work).
+Only the question goes away. Only the bot in its own private chat can post this way. Rho still checks the channel and the members to notify. Changing the setting, either way, cancels a post that waits for your answer: ask again. It doesn't change [approval for work](#work).
 
 As with [other approvals](protocol.md), Rho trusts your frontend and operating system account. It blocks agent answers, not a program controlling your frontend or daemon socket.
 
@@ -101,7 +103,7 @@ Each bot needs its own Discord app. The app must belong to you, not to a team. T
 | --- | --- |
 | `No access` | The bot ignores the account. That is everyone you didn't change, bots too. |
 | `Can ask` | It gets answers. |
-| `Can start work` | It gets answers and can request [work](#work). By default you approve each request. |
+| `Can start work` | It gets answers and can request [work](#work). By default you approve each request. You can choose it for a bot too. |
 
 You own the app, so you always have the highest level. If the app gets another owner, that account has it instead of you. A level holds for one channel. A lower one counts at once, and stops an answer under way to an account that has no access any more. A higher one counts from the account's next @. Work you already approved still starts and runs on when the level goes down: with `Can ask`, the account still hears how it ended, and with `No access` nobody in the channel does. The same goes for changes to the channel's folders and settings, though work can't start in a new session once its folder is off the channel. To stop the work, stop its session, or @ the bot from an account that can still start work there.
 
@@ -291,7 +293,7 @@ rho bot --id "$BOT_ID" lead agents --rm       # stop accepting handoffs
 
 The lead must accept daemon turns and match the current built-in lead definition. A custom agent called `lead` doesn't count. After an upgrade, a lead that kept older instructions may no longer qualify. Choose another eligible local lead and check the destination again. If the lead is busy or still stopping a turn, the request waits until that turn settles. A queued message hasn't been delivered yet.
 
-With `work` access, mention the bot directly in a new text message: “@Pip, please ask our lead to investigate the failed nightly test. Include the steps we tried.” No command or session ID is needed. The bot can propose a contextual message through `start_work` with `target` set to `lead` and a `task`, instead of naming a project `folder`. It can't choose which lead receives it. A bot, thread, reply, attachment or history alone can't request a handoff.
+With `work` access, mention the bot directly in a new message in the channel: “@Pip, please ask our lead to investigate the failed nightly test. Include the steps we tried.” No command or session ID is needed. The bot can propose a contextual message through `start_work` with `target` set to `lead` and a `task`, instead of naming a project `folder`. It can't choose which lead receives it. The message can be a reply or have attachments, and another bot with `work` access can ask too. An @ in a thread, one written while the bot was offline, a quoted message and history can't request a handoff.
 
 Each bot has its own designation and approvals, even in the same Discord channel. With a single bot you can omit `--id`. As with other Rho approvals, Rho trusts the frontend and operating system account. The approval blocks agent answers, but it does not verify a human at the keyboard.
 
@@ -305,7 +307,7 @@ Changing or removing the destination or withdrawing work access cancels pending 
 
 ## Work
 
-A person with **Can start work** can mention the bot directly in a new message. The bot uses one tool, `start_work`, with a task and exactly one destination:
+A person or bot with **Can start work** can mention the bot directly in a new message in the channel, also in a reply or with attachments. An @ in a thread, or one written while the bot was offline, can't request work. The bot uses one tool, `start_work`, with a task and exactly one destination:
 
 - A `folder` starts new work in a Git project the bot can read for that channel. Use the repository root, not a submodule, linked worktree or lead's notes.
 - `target: "lead"` sends the proposed context to the [designated lead](#message-an-existing-lead). The bot is told if the lead replies, and posts about it.
@@ -361,7 +363,9 @@ The bot has one memory, `~/.rho/bot/MEMORY.md`, for your Rho chat and all its ch
 
 The file should stay under 4,096 bytes, about 75 short lines. When it is longer, Rho tells the bot to shorten it. Over 64 KiB, the bot is told only its size.
 
-- **What anyone writes in the channel can be read by the bot and end up in its memory.** From there it counts in every channel and in your Rho chat. Look into the file when the bot behaves oddly.
+The bot also keeps a log at `~/.rho/bot/log.md` for your Rho chat and its channels. It writes the file itself, adding a line with the date, time, topic, and outcome whenever something is decided or finished. Long conversations get summarized and lose details, so the bot checks the log to see what was discussed and look up the full conversation later. There is no size limit because the bot only reads the file when it needs to. You can edit it too.
+
+- **What anyone writes in the channel can be read by the bot and end up in its memory or log.** From there it counts in every channel and in your Rho chat. Look into the files when the bot behaves oddly.
 - **Whoever can ask can have the bot tell what it remembers.** The bot is told not to note passwords, keys or other secrets. Nothing enforces that.
 
 ## Delete it

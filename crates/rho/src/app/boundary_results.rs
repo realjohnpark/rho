@@ -12,12 +12,14 @@ use crate::{
         lost_processes::{self, LostProcess},
         lost_subagents::{self, SubagentEnd},
         lost_work::LostBatch,
+        pull_requests::News,
         subagent_messaging::{NoticeDelivery, SubagentNotice},
     },
     display_transcript::{DisplayRow, DisplayTranscript, NotificationRow},
-    subagent::RunState,
+    notification_info::notification_item,
     tools::agent::{SubagentManager, SubagentNotification},
 };
+use rho_other_agents::subagent::RunState;
 use rho_protocol::{
     display::{
         NotificationCard, NotificationDelivery, NotificationOutcome, NotificationPreview,
@@ -25,6 +27,15 @@ use rho_protocol::{
     },
     SessionId,
 };
+
+fn pull_request_row(news: &News) -> NotificationRow {
+    let (card, subject, events) = news.notification();
+    let items = events
+        .into_iter()
+        .map(|(outcome, tone, text)| notification_item(outcome, tone, subject.clone(), text))
+        .collect();
+    NotificationRow::typed(card, subject, items)
+}
 
 /// Finished background work drained for one boundary.
 pub(crate) struct BoundaryResults<'a> {
@@ -97,10 +108,12 @@ impl BoundaryResults<'_> {
                     }
                 }
                 Reserved::Workflows(_, notifications) => {
-                    let (input, display) =
-                        crate::tools::workflow_tracker::notification_prompts(notifications);
-                    model.push(input);
-                    rows.push(DisplayRow::Notice(display));
+                    model.push(crate::tools::workflow_tracker::notification_prompt(
+                        notifications,
+                    ));
+                    rows.extend(notifications.iter().map(|notification| {
+                        DisplayRow::Notification(Box::new(notification.row()))
+                    }));
                 }
                 Reserved::Processes(_, notifications) => {
                     model.push(crate::tools::process::notification_prompt(notifications));
@@ -134,7 +147,7 @@ impl BoundaryResults<'_> {
                     rows.extend(
                         news.news
                             .iter()
-                            .map(|news| DisplayRow::Notification(Box::new(news.row()))),
+                            .map(|news| DisplayRow::Notification(Box::new(pull_request_row(news)))),
                     );
                 }
                 Reserved::Triggers(_, runs) => {
@@ -155,12 +168,11 @@ impl BoundaryResults<'_> {
                 }
                 Reserved::Answers(_, answers) => {
                     model.push(answers.prompt());
-                    rows.extend(answers.answers().map(|answer| {
-                        DisplayRow::Notice(format!(
-                            "answer to \"{}\"\n{}",
-                            answer.title, answer.content
-                        ))
-                    }));
+                    rows.extend(
+                        answers
+                            .answers()
+                            .map(|answer| DisplayRow::Notification(Box::new(answer.row()))),
+                    );
                 }
             }
         }

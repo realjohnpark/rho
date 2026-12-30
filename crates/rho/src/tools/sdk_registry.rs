@@ -897,15 +897,16 @@ impl AppToolSet {
 
     pub(crate) fn set_plan_exit_registered(
         &mut self,
-        mode: crate::permission::PermissionMode,
+        mode: rho_other_agents::permission::PermissionMode,
     ) -> bool {
         let Some(plan_exit) = self.plan_exit.as_mut() else {
             return false;
         };
         self.inventory.mutate(|tools| {
-            plan_exit
-                .registration
-                .set_registered(tools, mode == crate::permission::PermissionMode::Plan)
+            plan_exit.registration.set_registered(
+                tools,
+                mode == rho_other_agents::permission::PermissionMode::Plan,
+            )
         })
     }
 
@@ -938,6 +939,19 @@ impl AppToolSet {
     ) {
         self.processes = Some(super::process::ProcessManager::new(Default::default()));
         self.pull_requests = Some(inbox);
+    }
+
+    /// Gives a tool set built without a config a session's side of the
+    /// triggers.
+    #[cfg(test)]
+    pub(crate) fn set_triggers_for_tests(&mut self, inbox: crate::app::triggers::TriggerInbox) {
+        self.triggers = Some(inbox);
+    }
+
+    /// Gives a tool set built without a config a session's surfaces.
+    #[cfg(test)]
+    pub(crate) fn set_surfaces_for_tests(&mut self, surfaces: super::ui::SurfaceHost) {
+        self.surfaces = Some(surfaces);
     }
 
     pub fn processes(&self) -> Option<&super::process::ProcessManager> {
