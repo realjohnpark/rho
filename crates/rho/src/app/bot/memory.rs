@@ -13,6 +13,10 @@ use super::session::as_resolved;
 /// The file's name.
 pub(super) const FILE: &str = "MEMORY.md";
 
+/// The bot's log of what was discussed, one line per topic, in the same folder.
+/// The bot opens it when it needs it; its text is not in the prompt.
+pub(super) const LOG: &str = "log.md";
+
 /// The bytes one should have at most.
 //
 // 22 realistic entries were 1,191 bytes, so about 75 fit, in roughly 1,000

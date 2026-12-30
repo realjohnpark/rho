@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::{config::Config, tools::mcp::config::McpConfig};
+use crate::{config::mcp::McpConfig, config::Config};
 
 /// The `[mcp]` servers a config file names now.
 pub(crate) struct CurrentMcp {
@@ -29,7 +29,8 @@ impl CurrentMcp {
             // Names the command rather than list every problem of the file,
             // most of which do not concern `[mcp]`.
             Err(error) => {
-                let path = crate::paths::without_verbatim_prefix(config_path.to_path_buf());
+                let path =
+                    rho_other_agents::paths::without_verbatim_prefix(config_path.to_path_buf());
                 let path = path.display();
                 let why = if crate::settled_file::is_still_saving(&error) {
                     format!("{path} is still being saved")

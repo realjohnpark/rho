@@ -21,25 +21,20 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use serde::{Deserialize, Serialize};
+use rho_protocol::{
+    display::{
+        NotificationAnswer, NotificationCard, NotificationDelivery, NotificationOutcome,
+        NotificationPreview, NotificationSubject, NotificationTone, NotificationVisibility,
+    },
+    Resolution,
+};
 use tokio::sync::{mpsc, Notify};
 
 use super::peer_sessions::Receipt;
-
-/// Names one question a session asked of itself, across daemons.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct QuestionId(String);
-
-impl QuestionId {
-    pub(crate) fn generate() -> Self {
-        Self(uuid::Uuid::new_v4().to_string())
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+use crate::display_transcript::NotificationRow;
+use crate::question_id::QuestionId;
+use crate::questionnaire::{answer_text, QuestionnaireResponse};
+use crate::tools::ui::escaped;
 
 /// A form a session asks: the `questionnaire` call's arguments, which open
 /// it again after a restart, the request they make, and what it asks in a
@@ -139,6 +134,16 @@ struct State {
     open: usize,
 }
 
+/// A form's answers as a client shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FormAnswers {
+    /// Each question answered, with the reply in the words the form showed;
+    /// empty when nobody answered.
+    pub(crate) answers: Vec<NotificationAnswer>,
+    /// Who or what gave them, when no person did.
+    pub(crate) resolution: Option<Resolution>,
+}
+
 /// One answer, as the model reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Answer {
@@ -146,6 +151,67 @@ pub(crate) struct Answer {
     pub(crate) title: String,
     /// The answer, as the `questionnaire` tool reads one back.
     pub(crate) content: String,
+    /// The same for a client: each question with its reply.
+    pub(crate) given: FormAnswers,
+}
+
+impl Answer {
+    /// The card's text: Markdown that shows each question and reply as it was
+    /// written.
+    fn body(&self) -> String {
+        let mut lines = Vec::new();
+        for answer in &self.given.answers {
+            let question = answer.question.as_deref().unwrap_or(&self.title);
+            lines.push(format!("{question} → {}", answer.reply));
+        }
+        if lines.is_empty() {
+            // A saved reply may outlive the form that supplied its labels.
+            let Ok(response) = serde_json::from_str::<QuestionnaireResponse>(&self.content) else {
+                return self.content.clone(); // Declined or dismissed.
+            };
+            for answer in response.answers {
+                let reply = answer_text(&answer.answer);
+                if !reply.is_empty() {
+                    lines.push(format!("{} → {reply}", answer.id));
+                }
+            }
+            if lines.is_empty() {
+                return "no answer".into();
+            }
+        }
+        match self.given.resolution {
+            Some(Resolution::TimedOut) => lines.push("no answer in time".into()),
+            Some(_) => lines.push("answered by another agent".into()),
+            None => {}
+        }
+        let lines = lines.iter().flat_map(|line| line.lines());
+        lines.map(escaped).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The answer as a card, which its question titles. It is finished work, as
+    /// a subagent's is, where an answer on a surface is routine.
+    pub(crate) fn row(&self) -> NotificationRow {
+        let card = NotificationCard {
+            title: self.title.clone(),
+            sender: "answer".into(),
+            recipient: "session".into(),
+            delivery: NotificationDelivery::Received,
+            tone: NotificationTone::Neutral,
+            preview: NotificationPreview::Truncated,
+            visibility: NotificationVisibility::Conversation,
+            reference: None,
+            subtitle: None,
+            body: self.body(),
+            output: None,
+            details: Vec::new(),
+        };
+        NotificationRow::single(
+            card,
+            NotificationSubject::Answer,
+            NotificationOutcome::Completed,
+        )
+        .with_answers(self.given.answers.clone(), self.given.resolution)
+    }
 }
 
 impl AnswerInbox {
@@ -233,7 +299,7 @@ impl AnswerBatch {
     /// What the model reads of the answers.
     pub(crate) fn prompt(&self) -> String {
         self.answers()
-            .map(|Answer { title, content }| {
+            .map(|Answer { title, content, .. }| {
                 format!("The answer to the question you asked, \"{title}\":\n\n{content}")
             })
             .collect::<Vec<_>>()

@@ -317,7 +317,7 @@ fn read_definitions(
     source: HookSource,
     project_root: Option<&Path>,
 ) -> Result<Option<ParsedHooks>, HookConfigError> {
-    let contents = match std::fs::read_to_string(path) {
+    let contents = match rho_atomic_file::read_replaceable(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -347,7 +347,7 @@ pub(super) fn spawn_contract(hook: &HookDefinition) -> HookSpawnContract {
         timeout: hook.timeout(),
         // The names `build_command` gives the child: the base set, where the
         // daemon listens, Rho's own marker, and the hook's allowlist.
-        environment: crate::child_env::base_names()
+        environment: rho_host_process::child_env::base_names()
             .chain([crate::daemon::DaemonPaths::RUNTIME_ENV, super::IN_HOOK_ENV])
             .map(str::to_owned)
             .chain(hook.env().iter().cloned())

@@ -660,7 +660,8 @@ fn smoke_minimal_mode() {
 }
 
 // Covers: an interactive workflow must use its own resizable screen, show typed parallel and
-// exclusive node states, and restore the terminal after a durable completion.
+// exclusive node states, keep log lines off that screen, and restore the terminal after a
+// durable completion.
 // Owner: interactive TUI
 #[test]
 fn workflow_run_uses_separate_terminal_mode() {
@@ -1338,6 +1339,15 @@ fn triggers_are_paused_and_deleted_from_their_list() {
 #[test]
 fn process_rail_click_opens_peek_and_q_returns() {
     assert_pass("process_rail_peek");
+}
+
+// Covers: the bot's own notes stay out of the plain view of its chat, and its
+// unsent answer to the person shows there
+// Owner: interactive TUI
+#[cfg(unix)]
+#[test]
+fn bot_chat_shows_unsent_text_only_of_the_persons_turns() {
+    assert_pass("bot_chat_silent_turns");
 }
 
 // Covers: a waiting `ui` call's surface draws under its card and takes the

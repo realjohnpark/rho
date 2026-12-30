@@ -17,13 +17,13 @@ use rho_protocol::{
 use serde::{de::IgnoredAny, Serialize};
 use tokio::process::Command;
 
-use crate::{
+use crate::config::{AdapterConfig, ForgeProgram};
+use rho_host_process::supervised_command::{supervised_output_capped, CappedError, OutputCaps};
+use rho_host_process::user_login::{Origin, UserLogin};
+use rho_other_agents::{
+    ambient::Ambient,
     client_variables::ClientVariables,
-    config::{AdapterConfig, ForgeProgram},
-    daemon::user_login::{Origin, UserLogin},
     executable::{find_on, is_executable_file},
-    process_tree::{supervised_output_capped, CappedError, OutputCaps},
-    session_environment::Ambient,
 };
 
 /// How long one call may take, as the format says.
@@ -195,7 +195,7 @@ impl Adapter {
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect();
         let environment = Ambient::Client(Arc::new(variables));
-        let home = crate::paths::home_dir_from_env(|name| environment.read_os(name))
+        let home = rho_other_agents::paths::home_dir_from_env(|name| environment.read_os(name))
             .filter(|home| home.is_absolute())
             .ok_or_else(|| {
                 let why = "Your login environment names no home folder (HOME).";
@@ -240,7 +240,7 @@ impl Adapter {
             home,
             environment,
             named,
-            rho_home: crate::child_env::rho_home(),
+            rho_home: rho_host_process::child_env::rho_home(),
         })
     }
 }
@@ -307,8 +307,9 @@ impl Ready<'_> {
         })?;
         let mut command = Command::new(&self.program);
         // First: it clears the environment.
-        self.environment
-            .apply_base(&mut command, self.rho_home.as_deref());
+        rho_host_process::child_env::apply_base(&mut command, self.rho_home.as_deref(), |name| {
+            self.environment.read_os(name)
+        });
         command
             .envs(self.named.iter().map(|(name, value)| (name, value)))
             .args(&self.adapter.config.args)

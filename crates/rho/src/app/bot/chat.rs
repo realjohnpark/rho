@@ -1,8 +1,8 @@
 //! The bot's Rho chat with the machine's person: a session like any
 //! other of theirs, but that they see what the bot sends with
 //! `message_channel`, as people in a channel do, and the surfaces it shows.
-//! Only a direct turn can ask to post elsewhere.
 
+use rho_gateways::discord::ids::ChannelId;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -15,20 +15,14 @@ use rho_sdk::{
 use rho_tools::SeenFiles;
 
 use super::{
-    ids::ChannelId,
     memory,
     outbound::Outbound,
     prompts,
-    reminder::Reminder,
     service::{Bots, Refused},
     session::{Asker, ChannelSession},
 };
-use crate::{
-    agent::PromptPolicy,
-    app::prompt_content::PromptContext,
-    paths::BotPlace,
-    prompt::{HostPrompt, HostPromptMode},
-};
+use crate::paths::BotPlace;
+use rho_other_agents::prompt_policy::PromptPolicy;
 
 /// A session of the bot, by where it talks.
 #[derive(Clone)]
@@ -96,24 +90,22 @@ impl BotSession {
         }
     }
 
-    /// Whether the turn did something its people see, so that a model with no
-    /// more to say may just end it.
+    /// Whether a model with no more to say may just end the turn: in the chat
+    /// always, as one that owes its owner something is reminded first, and in
+    /// a channel once it did something people see.
     pub(crate) fn may_end(&self) -> bool {
         match self {
-            Self::Chat(chat) => {
-                let turn = chat.turn();
-                turn.answered || turn.posted
-            }
+            Self::Chat(_) => true,
             Self::Channel(channel) => channel.may_end(),
         }
     }
 
     /// What its turns are told of the place, as it is now. What it is told of
     /// files, its agent has `seen`.
-    pub(crate) fn host_prompt(&self, seen: &SeenFiles) -> HostPrompt {
+    pub(crate) fn turn_text(&self, seen: &SeenFiles, shell_name: &str) -> String {
         match self {
-            Self::Chat(chat) => chat.host_prompt(seen),
-            Self::Channel(channel) => channel.host_prompt(seen),
+            Self::Chat(chat) => chat.turn_text(seen),
+            Self::Channel(channel) => channel.turn_text(seen, shell_name),
         }
     }
 }
@@ -132,13 +124,14 @@ struct Inner {
 /// The turn under way, or the last one.
 #[derive(Default)]
 struct Turn {
-    /// Whether it sent its owner a message or showed a surface.
-    answered: bool,
-    /// Whether it posted in a channel, which is no answer to its owner.
-    posted: bool,
-    reminder: Reminder,
-    proposal: Option<Box<dyn Fn() -> bool + Send + Sync>>,
-    steered: bool,
+    /// Whether its owner wrote or acted in it, and it has since neither sent
+    /// them a message, nor shown a surface, nor been reminded that it didn't:
+    /// silence after that is its answer.
+    owed: bool,
+    /// Whether it sent its owner a message or showed them a surface.
+    told: bool,
+    /// Whether its owner did nothing since the reminder on its way was due.
+    reminding: bool,
 }
 
 impl Bots {
@@ -238,7 +231,7 @@ impl Bots {
 
 impl ChatSession {
     /// What a prompt of its owner is told first (see [`super::news`]).
-    pub(crate) fn news(&self) -> PromptContext {
+    pub(crate) fn news(&self) -> Vec<String> {
         self.0.bots.chat_news(&self.0.session)
     }
 
@@ -256,35 +249,34 @@ impl ChatSession {
         if text.trim().is_empty() {
             return Err("There is no text to send.".to_owned());
         }
-        self.turn().answered = true;
+        self.tell();
         Ok(())
     }
 
     /// The `ui` tool showed a surface, which clients show as they do a message.
     pub(crate) fn showed_surface(&self) {
-        self.turn().answered = true;
+        self.tell();
     }
 
-    /// Only the daemon running a direct prompt holds the turn open. Neither
-    /// the tool nor a pending confirmation keeps that authority alive.
-    pub(crate) fn owner_turn(&self, active: impl Fn() -> bool + Send + Sync + 'static) -> Arc<()> {
-        let turn = Arc::new(());
-        let live = Arc::downgrade(&turn);
-        self.turn().proposal = Some(Box::new(move || live.upgrade().is_some() && active()));
-        turn
-    }
-
-    /// The owner acts on a surface, which may change what they asked for as a
-    /// steer does, and is owed an answer.
-    pub(crate) fn acted_on(&self) {
+    fn tell(&self) {
         let mut turn = self.turn();
-        turn.steered = true;
-        turn.answered = false;
-        turn.posted = false;
+        turn.owed = false;
+        turn.told = true;
     }
 
-    pub(crate) fn steered(&self) {
-        self.turn().steered = true;
+    /// Whether the turn that ends told its owner anything. The next to end may
+    /// never have begun here, as one cancelled while it waited.
+    pub(crate) fn take_told(&self) -> bool {
+        std::mem::take(&mut self.turn().told)
+    }
+
+    /// The owner has a part in the turn: they started it, wrote in it or acted
+    /// on a surface. They are owed an answer from here on, whatever they had
+    /// before.
+    pub(crate) fn owner_joined(&self) {
+        let mut turn = self.turn();
+        turn.owed = true;
+        turn.reminding = false;
     }
 
     pub(crate) async fn send(
@@ -295,20 +287,9 @@ impl ChatSession {
         context: &ToolContext,
     ) -> Result<String, String> {
         if context.invocation_source() != ToolInvocationSource::Model {
-            return Err("Only the bot in a direct turn of this chat can propose a message.".into());
+            return Err("Only the bot in this private chat can post to a channel.".into());
         }
-        // Consume before the first await. Even a lost response must not lead
-        // to a second attempt with a new nonce.
-        let current =
-            self.turn().proposal.take().ok_or(
-                "Ask your owner here. Only one proposal is possible per direct owner prompt.",
-            )?;
-        let current = || {
-            current()
-                && !context.cancellation().is_cancelled()
-                && !self.turn().steered
-                && self.is_current()
-        };
+        let current = || !context.cancellation().is_cancelled() && self.is_current();
         if !current() {
             return Err(EXPIRED.into());
         }
@@ -323,38 +304,37 @@ impl ChatSession {
         if !current() {
             return Err(EXPIRED.into());
         }
-        let link = post.send(current).await?;
-        self.turn().posted = true;
-        Ok(link)
+        post.send(current).await
     }
 
     fn reminder(&self) -> Option<String> {
         let mut turn = self.turn();
-        let owed = !turn.answered;
-        let due = owed && turn.reminder.due(&self.0.bots.0.reminded.chat, "chat");
-        due.then(|| {
-            "[Rho] Your owner has no answer yet, and doesn't see what you write here. Answer with message_channel.".to_owned()
-        })
+        turn.reminding = turn.owed;
+        turn.owed.then(|| REMINDER.to_owned())
     }
 
     fn reminded(&self) {
-        let tally = &self.0.bots.0.reminded.chat;
-        self.turn().reminder.given(tally, "chat");
+        self.0.bots.0.reminded.count_chat();
+        let mut turn = self.turn();
+        // What they did while it was on its way is owed a word of its own.
+        if std::mem::take(&mut turn.reminding) {
+            turn.owed = false;
+        }
     }
 
-    fn host_prompt(&self, seen: &SeenFiles) -> HostPrompt {
+    fn turn_text(&self, seen: &SeenFiles) -> String {
         let bots = &self.0.bots;
         let memory = memory::read(&bots.chat_folder(), seen);
         let state = bots.state();
         let bot = state.record.bot.as_ref();
-        HostPrompt {
-            mode: HostPromptMode::Append,
-            text: bot.map_or_else(String::new, |bot| {
-                prompts::chat(&bot.name, bot.discord.as_ref(), &memory)
-            }),
-        }
+        bot.map_or_else(String::new, |bot| {
+            prompts::chat(&bot.name, bot.discord.as_ref(), &memory)
+        })
     }
 }
+
+/// Leaves it to the model whether an answer is needed.
+pub(crate) const REMINDER: &str = "[Rho] You have sent your owner nothing since their last message. If they asked for or need something, send it with message_channel. If there is nothing to answer, such as after \"ok, thanks\", end the turn without a message.";
 
 const EXPIRED: &str = "That turn ended. Do not retry.";
 
